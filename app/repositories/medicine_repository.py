@@ -18,8 +18,10 @@ class MedicineRepository:
         )
         return self.db.execute(stmt).unique().scalar_one_or_none()
 
-    def get_by_code(self, medicine_code: str) -> Optional[Medicine]:
+    def get_by_code(self, medicine_code: str, pharmacy_id: Optional[uuid.UUID] = None) -> Optional[Medicine]:
         stmt = select(Medicine).where(func.lower(Medicine.medicine_code) == func.lower(medicine_code.strip()))
+        if pharmacy_id is not None:
+            stmt = stmt.where(Medicine.pharmacy_id == pharmacy_id)
         return self.db.execute(stmt).scalar_one_or_none()
 
     def list_all(
@@ -28,42 +30,35 @@ class MedicineRepository:
         limit: int = 100,
         search: Optional[str] = None,
         category_id: Optional[uuid.UUID] = None,
-        is_active: Optional[bool] = None
+        is_active: Optional[bool] = None,
+        pharmacy_id: Optional[uuid.UUID] = None
     ) -> Tuple[List[Medicine], int]:
         stmt = select(Medicine).options(joinedload(Medicine.category), joinedload(Medicine.batches))
+        count_stmt = select(func.count(Medicine.id))
+
+        if pharmacy_id is not None:
+            stmt = stmt.where(Medicine.pharmacy_id == pharmacy_id)
+            count_stmt = count_stmt.where(Medicine.pharmacy_id == pharmacy_id)
 
         # Search filter (name, code, or generic name)
         if search:
             search_term = f"%{search.strip().lower()}%"
-            stmt = stmt.where(
-                or_(
-                    func.lower(Medicine.name).like(search_term),
-                    func.lower(Medicine.medicine_code).like(search_term),
-                    func.lower(Medicine.generic_name).like(search_term),
-                )
+            search_clause = or_(
+                func.lower(Medicine.name).like(search_term),
+                func.lower(Medicine.medicine_code).like(search_term),
+                func.lower(Medicine.generic_name).like(search_term),
             )
+            stmt = stmt.where(search_clause)
+            count_stmt = count_stmt.where(search_clause)
 
         # Category filter
         if category_id:
             stmt = stmt.where(Medicine.category_id == category_id)
+            count_stmt = count_stmt.where(Medicine.category_id == category_id)
 
         # Active status filter
         if is_active is not None:
             stmt = stmt.where(Medicine.is_active == is_active)
-
-        # Count total
-        count_stmt = select(func.count(Medicine.id))
-        if search:
-            count_stmt = count_stmt.where(
-                or_(
-                    func.lower(Medicine.name).like(search_term),
-                    func.lower(Medicine.medicine_code).like(search_term),
-                    func.lower(Medicine.generic_name).like(search_term),
-                )
-            )
-        if category_id:
-            count_stmt = count_stmt.where(Medicine.category_id == category_id)
-        if is_active is not None:
             count_stmt = count_stmt.where(Medicine.is_active == is_active)
 
         total = self.db.execute(count_stmt).scalar() or 0

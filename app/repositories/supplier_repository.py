@@ -12,12 +12,22 @@ class SupplierRepository:
     def get_by_id(self, supplier_id: uuid.UUID) -> Optional[Supplier]:
         return self.db.get(Supplier, supplier_id)
 
-    def get_by_name(self, name: str) -> Optional[Supplier]:
+    def get_by_name(self, name: str, pharmacy_id: Optional[uuid.UUID] = None) -> Optional[Supplier]:
         stmt = select(Supplier).where(Supplier.name.ilike(name.strip()))
+        if pharmacy_id is not None:
+            stmt = stmt.where(Supplier.pharmacy_id == pharmacy_id)
         return self.db.scalars(stmt).first()
 
-    def list_suppliers(self, search: Optional[str] = None, skip: int = 0, limit: int = 200) -> List[Supplier]:
+    def list_suppliers(
+        self,
+        search: Optional[str] = None,
+        skip: int = 0,
+        limit: int = 200,
+        pharmacy_id: Optional[uuid.UUID] = None
+    ) -> List[Supplier]:
         stmt = select(Supplier)
+        if pharmacy_id is not None:
+            stmt = stmt.where(Supplier.pharmacy_id == pharmacy_id)
         if search:
             q = f"%{search.strip()}%"
             stmt = stmt.where(or_(Supplier.name.ilike(q), Supplier.contact_person.ilike(q), Supplier.phone.ilike(q)))

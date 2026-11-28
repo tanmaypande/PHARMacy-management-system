@@ -3,11 +3,9 @@ from typing import Dict, Any, List, Optional
 from decimal import Decimal
 from sqlalchemy.orm import Session
 from sqlalchemy import func
-from app.models.supplier import Supplier
 from app.models.purchase_order import PurchaseOrder
 from app.models.purchase import Purchase
 from app.models.batch import MedicineBatch
-from app.models.medicine import Medicine
 
 
 class SupplierPortalService:
@@ -15,11 +13,7 @@ class SupplierPortalService:
         self.db = db
 
     def get_dashboard_metrics(self, supplier_id: Optional[str] = None) -> Dict[str, Any]:
-        s_id = uuid.UUID(supplier_id) if supplier_id else None
-        if not s_id:
-            first_supp = self.db.query(Supplier).first()
-            s_id = first_supp.id if first_supp else None
-
+        s_id = uuid.UUID(str(supplier_id)) if supplier_id else None
         if not s_id:
             return {
                 "assigned_orders": 0,
@@ -46,11 +40,7 @@ class SupplierPortalService:
         }
 
     def list_orders(self, supplier_id: Optional[str] = None) -> List[Dict[str, Any]]:
-        s_id = uuid.UUID(supplier_id) if supplier_id else None
-        if not s_id:
-            first_supp = self.db.query(Supplier).first()
-            s_id = first_supp.id if first_supp else None
-
+        s_id = uuid.UUID(str(supplier_id)) if supplier_id else None
         if not s_id:
             return []
 
@@ -75,11 +65,7 @@ class SupplierPortalService:
         ]
 
     def get_supplied_catalog(self, supplier_id: Optional[str] = None) -> List[Dict[str, Any]]:
-        s_id = uuid.UUID(supplier_id) if supplier_id else None
-        if not s_id:
-            first_supp = self.db.query(Supplier).first()
-            s_id = first_supp.id if first_supp else None
-
+        s_id = uuid.UUID(str(supplier_id)) if supplier_id else None
         if not s_id:
             return []
 
@@ -102,11 +88,7 @@ class SupplierPortalService:
         return result
 
     def get_payment_ledger(self, supplier_id: Optional[str] = None) -> List[Dict[str, Any]]:
-        s_id = uuid.UUID(supplier_id) if supplier_id else None
-        if not s_id:
-            first_supp = self.db.query(Supplier).first()
-            s_id = first_supp.id if first_supp else None
-
+        s_id = uuid.UUID(str(supplier_id)) if supplier_id else None
         if not s_id:
             return []
 

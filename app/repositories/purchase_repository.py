@@ -12,12 +12,17 @@ class PurchaseRepository:
     def get_by_id(self, purchase_id: uuid.UUID) -> Optional[Purchase]:
         return self.db.get(Purchase, purchase_id)
 
-    def get_by_invoice_number(self, invoice_number: str) -> Optional[Purchase]:
+    def get_by_invoice_number(self, invoice_number: str, pharmacy_id: Optional[uuid.UUID] = None) -> Optional[Purchase]:
         stmt = select(Purchase).where(Purchase.invoice_number == invoice_number.strip())
+        if pharmacy_id is not None:
+            stmt = stmt.where(Purchase.pharmacy_id == pharmacy_id)
         return self.db.scalars(stmt).first()
 
-    def list_purchases(self, skip: int = 0, limit: int = 200) -> List[Purchase]:
-        stmt = select(Purchase).order_by(Purchase.purchase_date.desc()).offset(skip).limit(limit)
+    def list_purchases(self, skip: int = 0, limit: int = 200, pharmacy_id: Optional[uuid.UUID] = None) -> List[Purchase]:
+        stmt = select(Purchase)
+        if pharmacy_id is not None:
+            stmt = stmt.where(Purchase.pharmacy_id == pharmacy_id)
+        stmt = stmt.order_by(Purchase.purchase_date.desc()).offset(skip).limit(limit)
         return list(self.db.scalars(stmt).unique().all())
 
     def create(self, purchase: Purchase) -> Purchase:

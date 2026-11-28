@@ -12,8 +12,18 @@ class PolicyRepository:
     def get_by_id(self, policy_id: uuid.UUID) -> Optional[Policy]:
         return self.db.get(Policy, policy_id)
 
-    def list_policies(self, search: Optional[str] = None, category: Optional[str] = None, active_only: bool = False, limit: int = 100, skip: int = 0) -> List[Policy]:
+    def list_policies(
+        self,
+        search: Optional[str] = None,
+        category: Optional[str] = None,
+        active_only: bool = False,
+        limit: int = 100,
+        skip: int = 0,
+        pharmacy_id: Optional[uuid.UUID] = None
+    ) -> List[Policy]:
         stmt = select(Policy)
+        if pharmacy_id is not None:
+            stmt = stmt.where((Policy.pharmacy_id == pharmacy_id) | (Policy.pharmacy_id.is_(None)))
         if category and category != "All Categories":
             stmt = stmt.where(Policy.category == category)
         if active_only:

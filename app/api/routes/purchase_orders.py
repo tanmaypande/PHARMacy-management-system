@@ -1,11 +1,13 @@
-from typing import Optional, List, Dict, Any
+import uuid
+from typing import Optional, List
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
+from app.core.permissions import require_roles, resolve_tenant_pharmacy_id
+from app.models.user import User
 from app.services.purchase_order_service import PurchaseOrderService
 from app.services.inventory_service import InventoryService
-import uuid
 
 router = APIRouter(prefix="/api/v1/purchase-orders", tags=["Purchase Orders & Wholesale"])
 
@@ -43,64 +45,120 @@ class StockAdjustmentRequest(BaseModel):
     pharmacy_id: Optional[str] = None
 
 
+@router.get("/inventory/dashboard")
+def get_inventory_manager_dashboard(
+    pharmacy_id: Optional[str] = None,
+    current_user: User = Depends(require_roles("super_admin", "owner", "inventory_manager")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user, pharmacy_id)
+    svc = InventoryService(db)
+    return svc.get_inventory_manager_dashboard(pharmacy_id=p_id)
+
+
 @router.get("")
 def list_purchase_orders(
     pharmacy_id: Optional[str] = None,
     supplier_id: Optional[str] = None,
     status: Optional[str] = None,
+    current_user: User = Depends(require_roles("super_admin", "owner", "inventory_manager", "pharmacist")),
     db: Session = Depends(get_db)
 ):
+    p_id = resolve_tenant_pharmacy_id(current_user, pharmacy_id)
     svc = PurchaseOrderService(db)
-    return svc.list_orders(pharmacy_id=pharmacy_id, supplier_id=supplier_id, status=status)
+    return svc.list_orders(
+        pharmacy_id=str(p_id) if p_id else None,
+        supplier_id=supplier_id,
+        status=status
+    )
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
-def create_purchase_order(req: CreatePORequest, db: Session = Depends(get_db)):
+def create_purchase_order(
+    req: CreatePORequest,
+    current_user: User = Depends(require_roles("super_admin", "owner", "inventory_manager")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user, req.pharmacy_id)
     svc = PurchaseOrderService(db)
     try:
         return svc.create_purchase_order(
             supplier_id=req.supplier_id,
             items=[i.model_dump() for i in req.items],
             notes=req.notes,
-            pharmacy_id=req.pharmacy_id
+            pharmacy_id=str(p_id) if p_id else None,
+            created_by=current_user.username
         )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.get("/{po_id}")
-def get_order_details(po_id: str, db: Session = Depends(get_db)):
+def get_order_details(
+    po_id: str,
+    current_user: User = Depends(require_roles("super_admin", "owner", "inventory_manager", "pharmacist", "supplier")),
+    db: Session = Depends(get_db)
+):
+    p_id = None if current_user.role == "super_admin" else current_user.pharmacy_id
+    s_id = current_user.supplier_id if current_user.role == "supplier" else None
     svc = PurchaseOrderService(db)
     try:
-        return svc.get_order_details(po_id)
+        return svc.get_order_details(po_id, pharmacy_id=p_id, supplier_id=s_id)
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
 @router.post("/{po_id}/receive")
-def receive_order_goods(po_id: str, req: ReceivePORequest, db: Session = Depends(get_db)):
+def receive_order_goods(
+    po_id: str,
+    req: ReceivePORequest,
+    current_user: User = Depends(require_roles("super_admin", "owner", "inventory_manager")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
     svc = PurchaseOrderService(db)
     try:
-        return svc.receive_order_goods(po_id, [b.model_dump() for b in req.batches])
+        return svc.receive_order_goods(
+            po_id,
+            [b.model_dump() for b in req.batches],
+            actor_username=current_user.username,
+            pharmacy_id=p_id
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.post("/inventory/adjust")
-def adjust_inventory_stock(req: StockAdjustmentRequest, db: Session = Depends(get_db)):
+def adjust_inventory_stock(
+    req: StockAdjustmentRequest,
+    current_user: User = Depends(require_roles("super_admin", "owner", "inventory_manager")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user, req.pharmacy_id)
     svc = InventoryService(db)
-    p_id = uuid.UUID(req.pharmacy_id) if req.pharmacy_id else None
     return svc.adjust_stock(
         batch_id=uuid.UUID(req.batch_id),
         new_quantity=req.new_quantity,
         reason=req.reason,
+        performed_by=current_user.username,
         pharmacy_id=p_id
     )
 
 
 @router.get("/inventory/movements")
-def list_stock_movements(pharmacy_id: Optional[str] = None, batch_id: Optional[str] = None, db: Session = Depends(get_db)):
+def list_stock_movements(
+    pharmacy_id: Optional[str] = None,
+    batch_id: Optional[str] = None,
+    current_user: User = Depends(require_roles("super_admin", "owner", "inventory_manager", "pharmacist")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user, pharmacy_id)
     svc = InventoryService(db)
-    p_id = uuid.UUID(pharmacy_id) if pharmacy_id else None
     b_id = uuid.UUID(batch_id) if batch_id else None
     return svc.list_movements(pharmacy_id=p_id, batch_id=b_id)

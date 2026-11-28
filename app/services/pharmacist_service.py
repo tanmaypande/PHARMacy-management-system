@@ -1,11 +1,12 @@
 import uuid
 from typing import Dict, Any, List, Optional
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone, timedelta, date
 from sqlalchemy.orm import Session
 from app.models.prescription import Prescription
 from app.models.customer import Customer
+from app.models.medicine import Medicine
 from app.models.batch import MedicineBatch
-from app.models.sale import Sale, SaleItem
+from app.models.sale import Sale
 from app.repositories.audit_repository import AuditRepository
 
 
@@ -15,35 +16,67 @@ class PharmacistService:
         self.audit_repo = AuditRepository(db)
 
     def get_dashboard_metrics(self, pharmacy_id: Optional[str] = None) -> Dict[str, Any]:
-        p_id = uuid.UUID(pharmacy_id) if pharmacy_id else None
+        p_id = uuid.UUID(str(pharmacy_id)) if pharmacy_id else None
+        today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        today = date.today()
+        soon_thresh = today + timedelta(days=30)
 
         rx_q = self.db.query(Prescription)
         if p_id:
             rx_q = rx_q.filter(Prescription.pharmacy_id == p_id)
 
+        today_prescriptions = rx_q.filter(Prescription.created_at >= today_start).count()
         pending = rx_q.filter(Prescription.status == "Pending").count()
         verified = rx_q.filter(Prescription.status == "Verified").count()
         dispensed = rx_q.filter(Prescription.status == "Dispensed").count()
         rejected = rx_q.filter(Prescription.status == "Rejected").count()
 
-        # Near expiry batches
-        today = datetime.now(timezone.utc).date()
-        exp_soon = (
-            self.db.query(MedicineBatch)
-            .filter(MedicineBatch.expiry_date <= today + timedelta(days=30), MedicineBatch.quantity > 0)
-            .count()
+        batch_q = self.db.query(MedicineBatch).filter(
+            MedicineBatch.is_active == True,
+            MedicineBatch.expiry_date <= soon_thresh,
+            MedicineBatch.quantity > 0
         )
+        if p_id:
+            batch_q = batch_q.filter(MedicineBatch.pharmacy_id == p_id)
+        exp_soon = batch_q.count()
+
+        med_q = self.db.query(Medicine).filter(Medicine.is_active == True)
+        if p_id:
+            med_q = med_q.filter(Medicine.pharmacy_id == p_id)
+        low_stock_alerts = 0
+        for m in med_q.all():
+            stock = sum(b.quantity for b in m.batches if b.is_active and b.expiry_date >= today)
+            if stock <= m.reorder_level:
+                low_stock_alerts += 1
+
+        sale_q = self.db.query(Sale)
+        if p_id:
+            sale_q = sale_q.filter(Sale.pharmacy_id == p_id)
+        recent_sales_objs = sale_q.order_by(Sale.created_at.desc()).limit(8).all()
+        recent_sales = [
+            {
+                "invoice_number": s.invoice_number,
+                "customer_name": s.customer_name,
+                "total_amount": float(s.total_amount),
+                "payment_status": s.payment_status,
+                "created_at": s.created_at.strftime("%Y-%m-%d %H:%M")
+            }
+            for s in recent_sales_objs
+        ]
 
         return {
+            "today_prescriptions": today_prescriptions,
             "pending_prescriptions": pending,
             "verified_prescriptions": verified,
             "dispensed_prescriptions": dispensed,
             "rejected_prescriptions": rejected,
-            "near_expiry_batches": exp_soon
+            "near_expiry_batches": exp_soon,
+            "low_stock_alerts": low_stock_alerts,
+            "recent_sales": recent_sales
         }
 
     def list_prescriptions(self, pharmacy_id: Optional[str] = None, status: Optional[str] = None) -> List[Dict[str, Any]]:
-        p_id = uuid.UUID(pharmacy_id) if pharmacy_id else None
+        p_id = uuid.UUID(str(pharmacy_id)) if pharmacy_id else None
         query = self.db.query(Prescription)
         if p_id:
             query = query.filter(Prescription.pharmacy_id == p_id)
@@ -73,11 +106,14 @@ class PharmacistService:
         self,
         prescription_id: str,
         dispensing_notes: str,
-        pharmacist_username: str = "pharmacist"
+        pharmacist_username: str = "pharmacist",
+        pharmacy_id: Optional[uuid.UUID] = None
     ) -> Dict[str, Any]:
         rx = self.db.query(Prescription).filter(Prescription.id == uuid.UUID(prescription_id)).first()
         if not rx:
             raise ValueError("Prescription not found.")
+        if pharmacy_id is not None and rx.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied: prescription belongs to a different pharmacy.")
 
         rx.status = "Verified"
         rx.verified_by = pharmacist_username
@@ -90,7 +126,8 @@ class PharmacistService:
             "VERIFY_PRESCRIPTION",
             "Prescription",
             str(rx.id),
-            f"Pharmacist verified Rx {rx.prescription_number}. Notes: {dispensing_notes}"
+            f"Pharmacist verified Rx {rx.prescription_number}. Notes: {dispensing_notes}",
+            pharmacy_id=rx.pharmacy_id
         )
         return {
             "id": str(rx.id),
@@ -104,11 +141,14 @@ class PharmacistService:
         self,
         prescription_id: str,
         reason: str,
-        pharmacist_username: str = "pharmacist"
+        pharmacist_username: str = "pharmacist",
+        pharmacy_id: Optional[uuid.UUID] = None
     ) -> Dict[str, Any]:
         rx = self.db.query(Prescription).filter(Prescription.id == uuid.UUID(prescription_id)).first()
         if not rx:
             raise ValueError("Prescription not found.")
+        if pharmacy_id is not None and rx.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied: prescription belongs to a different pharmacy.")
 
         rx.status = "Rejected"
         rx.verified_by = pharmacist_username
@@ -121,7 +161,8 @@ class PharmacistService:
             "REJECT_PRESCRIPTION",
             "Prescription",
             str(rx.id),
-            f"Rejected Rx {rx.prescription_number} due to: {reason}"
+            f"Rejected Rx {rx.prescription_number} due to: {reason}",
+            pharmacy_id=rx.pharmacy_id
         )
         return {
             "id": str(rx.id),
@@ -133,11 +174,14 @@ class PharmacistService:
     def dispense_prescription(
         self,
         prescription_id: str,
-        pharmacist_username: str = "pharmacist"
+        pharmacist_username: str = "pharmacist",
+        pharmacy_id: Optional[uuid.UUID] = None
     ) -> Dict[str, Any]:
         rx = self.db.query(Prescription).filter(Prescription.id == uuid.UUID(prescription_id)).first()
         if not rx:
             raise ValueError("Prescription not found.")
+        if pharmacy_id is not None and rx.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied: prescription belongs to a different pharmacy.")
 
         if rx.status != "Verified":
             raise ValueError("Prescription must be verified by a licensed pharmacist before clinical dispensing.")
@@ -150,7 +194,8 @@ class PharmacistService:
             "DISPENSE_PRESCRIPTION",
             "Prescription",
             str(rx.id),
-            f"Prescription {rx.prescription_number} dispensed successfully."
+            f"Prescription {rx.prescription_number} dispensed successfully.",
+            pharmacy_id=rx.pharmacy_id
         )
         return {
             "id": str(rx.id),
@@ -158,20 +203,22 @@ class PharmacistService:
             "status": rx.status
         }
 
-    def get_patient_medication_history(self, customer_id: str) -> List[Dict[str, Any]]:
+    def get_patient_medication_history(
+        self,
+        customer_id: str,
+        pharmacy_id: Optional[uuid.UUID] = None
+    ) -> List[Dict[str, Any]]:
         c_id = uuid.UUID(customer_id)
-        prescriptions = (
-            self.db.query(Prescription)
-            .filter(Prescription.customer_id == c_id)
-            .order_by(Prescription.created_at.desc())
-            .all()
-        )
-        sales = (
-            self.db.query(Sale)
-            .filter(Sale.customer_id == c_id)
-            .order_by(Sale.created_at.desc())
-            .all()
-        )
+        cust = self.db.query(Customer).filter(Customer.id == c_id).first()
+        if not cust:
+            return []
+        if pharmacy_id is not None and cust.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied: patient belongs to a different pharmacy.")
+
+        sale_q = self.db.query(Sale).filter(Sale.customer_id == c_id)
+        if pharmacy_id is not None:
+            sale_q = sale_q.filter(Sale.pharmacy_id == pharmacy_id)
+        sales = sale_q.order_by(Sale.created_at.desc()).all()
 
         history = []
         for s in sales:

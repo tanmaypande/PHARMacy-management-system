@@ -1,7 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-from typing import List, Dict, Any, Optional
+from typing import Optional
 from app.core.database import get_db
+from app.core.permissions import require_permission, resolve_tenant_pharmacy_id
+from app.models.user import User
 from app.services.customer_service import CustomerService
 from pydantic import BaseModel
 
@@ -16,34 +18,61 @@ class CustomerCreateRequest(BaseModel):
 
 
 @router.get("")
-def list_customers(search: Optional[str] = None, db: Session = Depends(get_db)):
+def list_customers(
+    search: Optional[str] = None,
+    current_user: User = Depends(require_permission("customers:read")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
     svc = CustomerService(db)
-    return svc.list_customers(search=search)
+    return svc.list_customers(search=search, pharmacy_id=p_id)
 
 
 @router.post("")
-def create_customer(req: CustomerCreateRequest, db: Session = Depends(get_db)):
+def create_customer(
+    req: CustomerCreateRequest,
+    current_user: User = Depends(require_permission("customers:write")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
     svc = CustomerService(db)
     try:
-        return svc.create_customer(req.model_dump())
+        return svc.create_customer(req.model_dump(), actor=current_user.username, pharmacy_id=p_id)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.put("/{customer_id}")
-def update_customer(customer_id: str, req: CustomerCreateRequest, db: Session = Depends(get_db)):
+def update_customer(
+    customer_id: str,
+    req: CustomerCreateRequest,
+    current_user: User = Depends(require_permission("customers:write")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
     svc = CustomerService(db)
     try:
-        return svc.update_customer(customer_id, req.model_dump())
+        return svc.update_customer(customer_id, req.model_dump(), actor=current_user.username, pharmacy_id=p_id)
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.delete("/{customer_id}")
-def delete_customer(customer_id: str, db: Session = Depends(get_db)):
+def delete_customer(
+    customer_id: str,
+    current_user: User = Depends(require_permission("customers:write")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
     svc = CustomerService(db)
     try:
-        svc.delete_customer(customer_id)
+        svc.delete_customer(customer_id, actor=current_user.username, pharmacy_id=p_id)
         return {"status": "success", "message": "Customer deleted"}
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+        msg = str(e)
+        code = status.HTTP_400_BAD_REQUEST if "Cannot delete" in msg else status.HTTP_404_NOT_FOUND
+        raise HTTPException(status_code=code, detail=msg)

@@ -13,6 +13,19 @@ class MedicineService:
         self.repo = MedicineRepository(db)
         self.category_repo = CategoryRepository(db)
 
+    def _assert_tenant(self, med: Optional[Medicine], pharmacy_id: Optional[uuid.UUID], medicine_id: uuid.UUID) -> Medicine:
+        if not med:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Medicine with ID '{medicine_id}' was not found"
+            )
+        if pharmacy_id is not None and med.pharmacy_id != pharmacy_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: medicine belongs to a different pharmacy."
+            )
+        return med
+
     def _to_response(self, medicine: Medicine) -> MedicineResponse:
         total_stock = sum(b.quantity for b in medicine.batches if b.is_active) if medicine.batches else 0
         active_batches = sum(1 for b in medicine.batches if b.is_active and b.quantity > 0) if medicine.batches else 0
@@ -36,13 +49,8 @@ class MedicineService:
             active_batches_count=active_batches
         )
 
-    def get_medicine(self, medicine_id: uuid.UUID) -> MedicineResponse:
-        med = self.repo.get_by_id(medicine_id)
-        if not med:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Medicine with ID '{medicine_id}' was not found"
-            )
+    def get_medicine(self, medicine_id: uuid.UUID, pharmacy_id: Optional[uuid.UUID] = None) -> MedicineResponse:
+        med = self._assert_tenant(self.repo.get_by_id(medicine_id), pharmacy_id, medicine_id)
         return self._to_response(med)
 
     def list_medicines(
@@ -51,35 +59,41 @@ class MedicineService:
         limit: int = 100,
         search: Optional[str] = None,
         category_id: Optional[uuid.UUID] = None,
-        is_active: Optional[bool] = None
+        is_active: Optional[bool] = None,
+        pharmacy_id: Optional[uuid.UUID] = None
     ) -> Tuple[List[MedicineResponse], int]:
         medicines, total = self.repo.list_all(
             skip=skip,
             limit=limit,
             search=search,
             category_id=category_id,
-            is_active=is_active
+            is_active=is_active,
+            pharmacy_id=pharmacy_id
         )
         return [self._to_response(m) for m in medicines], total
 
-    def create_medicine(self, payload: MedicineCreate) -> MedicineResponse:
-        # Check duplicate medicine code
-        existing_code = self.repo.get_by_code(payload.medicine_code)
+    def create_medicine(self, payload: MedicineCreate, pharmacy_id: Optional[uuid.UUID] = None) -> MedicineResponse:
+        existing_code = self.repo.get_by_code(payload.medicine_code, pharmacy_id=pharmacy_id)
         if existing_code:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"A medicine with code '{payload.medicine_code}' already exists ({existing_code.name})"
             )
 
-        # Validate category exists
         category = self.category_repo.get_by_id(payload.category_id)
         if not category:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Parent category with ID '{payload.category_id}' does not exist"
             )
+        if pharmacy_id is not None and category.pharmacy_id != pharmacy_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: cannot attach medicine to another pharmacy's category."
+            )
 
         new_med = Medicine(
+            pharmacy_id=pharmacy_id,
             medicine_code=payload.medicine_code.strip().upper(),
             name=payload.name.strip(),
             generic_name=payload.generic_name.strip() if payload.generic_name else None,
@@ -91,34 +105,31 @@ class MedicineService:
             is_active=payload.is_active
         )
         saved = self.repo.create(new_med)
-        # Reload with joined category
         reloaded = self.repo.get_by_id(saved.id)
         return self._to_response(reloaded or saved)
 
-    def update_medicine(self, medicine_id: uuid.UUID, payload: MedicineUpdate) -> MedicineResponse:
-        med = self.repo.get_by_id(medicine_id)
-        if not med:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Medicine with ID '{medicine_id}' was not found"
-            )
+    def update_medicine(self, medicine_id: uuid.UUID, payload: MedicineUpdate, pharmacy_id: Optional[uuid.UUID] = None) -> MedicineResponse:
+        med = self._assert_tenant(self.repo.get_by_id(medicine_id), pharmacy_id, medicine_id)
 
-        # Code uniqueness check
         if payload.medicine_code and payload.medicine_code.strip().lower() != med.medicine_code.lower():
-            existing = self.repo.get_by_code(payload.medicine_code)
+            existing = self.repo.get_by_code(payload.medicine_code, pharmacy_id=med.pharmacy_id)
             if existing:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=f"Another medicine with code '{payload.medicine_code}' already exists"
                 )
 
-        # Category check
         if payload.category_id and payload.category_id != med.category_id:
             category = self.category_repo.get_by_id(payload.category_id)
             if not category:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=f"Target category with ID '{payload.category_id}' does not exist"
+                )
+            if pharmacy_id is not None and category.pharmacy_id != pharmacy_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Target category belongs to a different pharmacy."
                 )
 
         update_dict = payload.model_dump(exclude_unset=True)
@@ -128,24 +139,13 @@ class MedicineService:
         updated = self.repo.update(med, update_dict)
         return self._to_response(updated)
 
-    def deactivate_medicine(self, medicine_id: uuid.UUID) -> MedicineResponse:
-        """Soft delete: sets is_active = False so existing records maintain FK integrity."""
-        med = self.repo.get_by_id(medicine_id)
-        if not med:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Medicine with ID '{medicine_id}' was not found"
-            )
+    def deactivate_medicine(self, medicine_id: uuid.UUID, pharmacy_id: Optional[uuid.UUID] = None) -> MedicineResponse:
+        med = self._assert_tenant(self.repo.get_by_id(medicine_id), pharmacy_id, medicine_id)
         updated = self.repo.update(med, {"is_active": False})
         return self._to_response(updated)
 
-    def delete_medicine(self, medicine_id: uuid.UUID) -> dict:
-        med = self.repo.get_by_id(medicine_id)
-        if not med:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Medicine with ID '{medicine_id}' was not found"
-            )
+    def delete_medicine(self, medicine_id: uuid.UUID, pharmacy_id: Optional[uuid.UUID] = None) -> dict:
+        med = self._assert_tenant(self.repo.get_by_id(medicine_id), pharmacy_id, medicine_id)
         if med.batches and len(med.batches) > 0:
             self.repo.update(med, {"is_active": False})
             return {"message": "Product has inventory stock history; catalog status archived/deactivated.", "deleted": False}

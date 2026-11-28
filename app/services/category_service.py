@@ -11,13 +11,21 @@ class CategoryService:
     def __init__(self, db: Session):
         self.repo = CategoryRepository(db)
 
-    def get_category(self, category_id: uuid.UUID) -> CategoryResponse:
-        category = self.repo.get_by_id(category_id)
+    def _assert_tenant(self, category: Optional[Category], pharmacy_id: Optional[uuid.UUID], category_id: uuid.UUID) -> Category:
         if not category:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Category with ID '{category_id}' was not found"
             )
+        if pharmacy_id is not None and category.pharmacy_id != pharmacy_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: category belongs to a different pharmacy."
+            )
+        return category
+
+    def get_category(self, category_id: uuid.UUID, pharmacy_id: Optional[uuid.UUID] = None) -> CategoryResponse:
+        category = self._assert_tenant(self.repo.get_by_id(category_id), pharmacy_id, category_id)
         count = self.repo.count_medicines(category.id)
         return CategoryResponse(
             id=category.id,
@@ -27,8 +35,8 @@ class CategoryService:
             medicine_count=count
         )
 
-    def list_categories(self, skip: int = 0, limit: int = 100) -> List[CategoryResponse]:
-        categories = self.repo.list_all(skip=skip, limit=limit)
+    def list_categories(self, skip: int = 0, limit: int = 100, pharmacy_id: Optional[uuid.UUID] = None) -> List[CategoryResponse]:
+        categories = self.repo.list_all(skip=skip, limit=limit, pharmacy_id=pharmacy_id)
         results = []
         for cat in categories:
             count = self.repo.count_medicines(cat.id)
@@ -43,9 +51,8 @@ class CategoryService:
             )
         return results
 
-    def create_category(self, payload: CategoryCreate) -> CategoryResponse:
-        # Check duplicate name
-        existing = self.repo.get_by_name(payload.name)
+    def create_category(self, payload: CategoryCreate, pharmacy_id: Optional[uuid.UUID] = None) -> CategoryResponse:
+        existing = self.repo.get_by_name(payload.name, pharmacy_id=pharmacy_id)
         if existing:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -53,6 +60,7 @@ class CategoryService:
             )
 
         new_cat = Category(
+            pharmacy_id=pharmacy_id,
             name=payload.name.strip(),
             description=payload.description.strip() if payload.description else None
         )
@@ -65,16 +73,11 @@ class CategoryService:
             medicine_count=0
         )
 
-    def update_category(self, category_id: uuid.UUID, payload: CategoryUpdate) -> CategoryResponse:
-        category = self.repo.get_by_id(category_id)
-        if not category:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Category with ID '{category_id}' was not found"
-            )
+    def update_category(self, category_id: uuid.UUID, payload: CategoryUpdate, pharmacy_id: Optional[uuid.UUID] = None) -> CategoryResponse:
+        category = self._assert_tenant(self.repo.get_by_id(category_id), pharmacy_id, category_id)
 
         if payload.name and payload.name.strip().lower() != category.name.lower():
-            existing = self.repo.get_by_name(payload.name)
+            existing = self.repo.get_by_name(payload.name, pharmacy_id=category.pharmacy_id)
             if existing:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
@@ -97,13 +100,8 @@ class CategoryService:
             medicine_count=count
         )
 
-    def delete_category(self, category_id: uuid.UUID) -> None:
-        category = self.repo.get_by_id(category_id)
-        if not category:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Category with ID '{category_id}' was not found"
-            )
+    def delete_category(self, category_id: uuid.UUID, pharmacy_id: Optional[uuid.UUID] = None) -> None:
+        category = self._assert_tenant(self.repo.get_by_id(category_id), pharmacy_id, category_id)
 
         medicine_count = self.repo.count_medicines(category_id)
         if medicine_count > 0:

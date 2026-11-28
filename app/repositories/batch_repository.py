@@ -26,25 +26,40 @@ class BatchRepository:
         )
         return self.db.execute(stmt).scalar_one_or_none()
 
-    def list_all(self, skip: int = 0, limit: int = 100, active_only: bool = True) -> List[MedicineBatch]:
+    def list_all(
+        self,
+        skip: int = 0,
+        limit: int = 100,
+        active_only: bool = True,
+        pharmacy_id: Optional[uuid.UUID] = None
+    ) -> List[MedicineBatch]:
         stmt = select(MedicineBatch).options(joinedload(MedicineBatch.medicine), joinedload(MedicineBatch.supplier))
+        if pharmacy_id is not None:
+            stmt = stmt.where(MedicineBatch.pharmacy_id == pharmacy_id)
         if active_only:
             stmt = stmt.where(MedicineBatch.is_active == True)
         stmt = stmt.order_by(MedicineBatch.expiry_date.asc()).offset(skip).limit(limit)
         return list(self.db.execute(stmt).scalars().all())
 
-    def list_by_medicine(self, medicine_id: uuid.UUID, active_only: bool = True) -> List[MedicineBatch]:
+    def list_by_medicine(
+        self,
+        medicine_id: uuid.UUID,
+        active_only: bool = True,
+        pharmacy_id: Optional[uuid.UUID] = None
+    ) -> List[MedicineBatch]:
         stmt = (
             select(MedicineBatch)
             .options(joinedload(MedicineBatch.supplier))
             .where(MedicineBatch.medicine_id == medicine_id)
         )
+        if pharmacy_id is not None:
+            stmt = stmt.where(MedicineBatch.pharmacy_id == pharmacy_id)
         if active_only:
             stmt = stmt.where(MedicineBatch.is_active == True)
         stmt = stmt.order_by(MedicineBatch.expiry_date.asc())
         return list(self.db.execute(stmt).scalars().all())
 
-    def list_expiring_soon(self, days: int = 30) -> List[MedicineBatch]:
+    def list_expiring_soon(self, days: int = 30, pharmacy_id: Optional[uuid.UUID] = None) -> List[MedicineBatch]:
         today = date.today()
         threshold = today + timedelta(days=days)
         stmt = (
@@ -58,9 +73,11 @@ class BatchRepository:
             )
             .order_by(MedicineBatch.expiry_date.asc())
         )
+        if pharmacy_id is not None:
+            stmt = stmt.where(MedicineBatch.pharmacy_id == pharmacy_id)
         return list(self.db.execute(stmt).scalars().all())
 
-    def list_expired(self) -> List[MedicineBatch]:
+    def list_expired(self, pharmacy_id: Optional[uuid.UUID] = None) -> List[MedicineBatch]:
         today = date.today()
         stmt = (
             select(MedicineBatch)
@@ -71,6 +88,8 @@ class BatchRepository:
             )
             .order_by(MedicineBatch.expiry_date.asc())
         )
+        if pharmacy_id is not None:
+            stmt = stmt.where(MedicineBatch.pharmacy_id == pharmacy_id)
         return list(self.db.execute(stmt).scalars().all())
 
     def create(self, batch: MedicineBatch) -> MedicineBatch:

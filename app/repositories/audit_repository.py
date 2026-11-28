@@ -15,13 +15,15 @@ class AuditRepository:
         action: str,
         entity_type: str,
         entity_id: Optional[str] = None,
-        details: Optional[str] = None
+        details: Optional[str] = None,
+        pharmacy_id: Optional[uuid.UUID] = None
     ) -> AuditLog:
         entry = AuditLog(
             username=username,
             action=action,
             entity_type=entity_type,
             entity_id=str(entity_id) if entity_id else None,
+            pharmacy_id=pharmacy_id,
             details=details
         )
         self.db.add(entry)
@@ -29,6 +31,9 @@ class AuditRepository:
         self.db.refresh(entry)
         return entry
 
-    def list_logs(self, limit: int = 100, offset: int = 0) -> List[AuditLog]:
-        stmt = select(AuditLog).order_by(AuditLog.timestamp.desc()).offset(offset).limit(limit)
+    def list_logs(self, limit: int = 100, offset: int = 0, pharmacy_id: Optional[uuid.UUID] = None) -> List[AuditLog]:
+        stmt = select(AuditLog)
+        if pharmacy_id is not None:
+            stmt = stmt.where(AuditLog.pharmacy_id == pharmacy_id)
+        stmt = stmt.order_by(AuditLog.timestamp.desc()).offset(offset).limit(limit)
         return list(self.db.scalars(stmt).all())

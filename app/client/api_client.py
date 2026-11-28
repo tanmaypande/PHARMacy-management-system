@@ -418,6 +418,11 @@ class APIClient:
         res = requests.get(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
+    def get_super_admin_analytics(self) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/super-admin/analytics"
+        res = requests.get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
     def list_pharmacies(self) -> List[Dict[str, Any]]:
         url = f"{self.base_url}/api/v1/super-admin/pharmacies"
         res = requests.get(url, headers=self._headers(), timeout=self.timeout)
@@ -433,9 +438,29 @@ class APIClient:
         res = requests.put(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
+    def set_pharmacy_status(self, pharmacy_id: str, status: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/super-admin/pharmacies/{pharmacy_id}/status"
+        res = requests.put(url, json={"status": status}, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
     def list_subscriptions(self) -> List[Dict[str, Any]]:
         url = f"{self.base_url}/api/v1/super-admin/subscriptions"
         res = requests.get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def update_subscription(self, subscription_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/super-admin/subscriptions/{subscription_id}"
+        res = requests.put(url, json=payload, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def get_global_settings(self) -> Dict[str, str]:
+        url = f"{self.base_url}/api/v1/super-admin/settings"
+        res = requests.get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def update_global_settings(self, settings_dict: Dict[str, str]) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/super-admin/settings"
+        res = requests.post(url, json={"settings": settings_dict}, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
     def list_support_tickets(self, status: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -460,6 +485,11 @@ class APIClient:
         url = f"{self.base_url}/api/v1/owner/dashboard"
         if pharmacy_id:
             url += f"?pharmacy_id={pharmacy_id}"
+        res = requests.get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def get_employee_activity(self, limit: int = 50) -> List[Dict[str, Any]]:
+        url = f"{self.base_url}/api/v1/owner/employee-activity?limit={limit}"
         res = requests.get(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
@@ -546,6 +576,16 @@ class APIClient:
         return self._handle_response(res)
 
     # ================= 4 & 5. Purchase Orders & Inventory =================
+    def get_inventory_manager_dashboard(self) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/purchase-orders/inventory/dashboard"
+        res = requests.get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def get_cashier_dashboard(self) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/sales/cashier/dashboard"
+        res = requests.get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
     def list_purchase_orders(self, pharmacy_id: Optional[str] = None, supplier_id: Optional[str] = None, status: Optional[str] = None) -> List[Dict[str, Any]]:
         url = f"{self.base_url}/api/v1/purchase-orders"
         params = []
@@ -628,6 +668,11 @@ class APIClient:
         return self._handle_response(res)
 
     # ================= 7. Customer / Patient Portal Client =================
+    def list_active_pharmacies_public(self) -> List[Dict[str, Any]]:
+        url = f"{self.base_url}/api/v1/customer-portal/pharmacies-public"
+        res = requests.get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
     def register_patient_account(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         url = f"{self.base_url}/api/v1/customer-portal/register"
         res = requests.post(url, json=payload, headers=self._headers(), timeout=self.timeout)
@@ -638,6 +683,16 @@ class APIClient:
         if customer_id:
             url += f"?customer_id={customer_id}"
         res = requests.get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def get_customer_profile(self) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/customer-portal/profile"
+        res = requests.get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def update_customer_profile(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/customer-portal/profile"
+        res = requests.put(url, json=payload, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
     def get_customer_catalog(self, search: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -663,6 +718,11 @@ class APIClient:
         url = f"{self.base_url}/api/v1/customer-portal/orders"
         if customer_id:
             url += f"?customer_id={customer_id}"
+        res = requests.get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def get_my_invoice_detail(self, sale_id: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/customer-portal/orders/{sale_id}"
         res = requests.get(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 

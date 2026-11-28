@@ -12,12 +12,17 @@ class CategoryRepository:
     def get_by_id(self, category_id: uuid.UUID) -> Optional[Category]:
         return self.db.get(Category, category_id)
 
-    def get_by_name(self, name: str) -> Optional[Category]:
+    def get_by_name(self, name: str, pharmacy_id: Optional[uuid.UUID] = None) -> Optional[Category]:
         stmt = select(Category).where(func.lower(Category.name) == func.lower(name.strip()))
+        if pharmacy_id is not None:
+            stmt = stmt.where(Category.pharmacy_id == pharmacy_id)
         return self.db.execute(stmt).scalar_one_or_none()
 
-    def list_all(self, skip: int = 0, limit: int = 100) -> List[Category]:
-        stmt = select(Category).order_by(Category.name.asc()).offset(skip).limit(limit)
+    def list_all(self, skip: int = 0, limit: int = 100, pharmacy_id: Optional[uuid.UUID] = None) -> List[Category]:
+        stmt = select(Category)
+        if pharmacy_id is not None:
+            stmt = stmt.where(Category.pharmacy_id == pharmacy_id)
+        stmt = stmt.order_by(Category.name.asc()).offset(skip).limit(limit)
         return list(self.db.execute(stmt).scalars().all())
 
     def count_medicines(self, category_id: uuid.UUID) -> int:

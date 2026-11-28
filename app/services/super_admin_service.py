@@ -3,13 +3,17 @@ from typing import Dict, Any, List, Optional
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 from app.models.pharmacy import Pharmacy, Subscription, SupportTicket
-from app.models.user import User, AuditLog
+from app.models.user import User, AuditLog, UserSession
+from app.models.sale import Sale
+from app.models.medicine import Medicine
+from app.models.batch import MedicineBatch
 from app.repositories.pharmacy_repository import PharmacyRepository
 from app.repositories.user_repository import UserRepository
 from app.repositories.support_ticket_repository import SupportTicketRepository
 from app.repositories.audit_repository import AuditRepository
-from app.services.auth_service import hash_password
+from app.core.security import hash_password
 
 
 class SuperAdminService:
@@ -24,14 +28,36 @@ class SuperAdminService:
         total_pharmacies = self.pharmacy_repo.count_total()
         active_pharmacies = self.pharmacy_repo.count_active()
         suspended_pharmacies = self.pharmacy_repo.count_suspended()
+        pending_pharmacies = self.db.query(Pharmacy).filter(Pharmacy.status == "pending").count()
         total_users = self.db.query(User).count()
         total_subscriptions = self.db.query(Subscription).count()
         open_tickets = self.ticket_repo.count_open()
 
+        total_transactions = self.db.query(Sale).count()
+        system_revenue = (
+            self.db.query(func.coalesce(func.sum(Sale.total_amount), Decimal("0.00")))
+            .filter(Sale.payment_status == "Paid")
+            .scalar() or Decimal("0.00")
+        )
+        total_medicines = self.db.query(Medicine).filter(Medicine.is_active == True).count()
+        total_stock_units = (
+            self.db.query(func.coalesce(func.sum(MedicineBatch.quantity), 0))
+            .filter(MedicineBatch.is_active == True)
+            .scalar() or 0
+        )
+
+        # Registration stats by plan
+        plan_rows = (
+            self.db.query(Pharmacy.subscription_plan, func.count(Pharmacy.id))
+            .group_by(Pharmacy.subscription_plan)
+            .all()
+        )
+        registration_stats = [{"plan": p, "count": c} for p, c in plan_rows]
+
         recent_logs = (
             self.db.query(AuditLog)
             .order_by(AuditLog.timestamp.desc())
-            .limit(10)
+            .limit(15)
             .all()
         )
 
@@ -39,9 +65,15 @@ class SuperAdminService:
             "total_registered_pharmacies": total_pharmacies,
             "active_pharmacies": active_pharmacies,
             "suspended_pharmacies": suspended_pharmacies,
+            "pending_pharmacies": pending_pharmacies,
             "total_system_users": total_users,
             "total_active_subscriptions": total_subscriptions,
             "pending_support_tickets": open_tickets,
+            "total_system_transactions": int(total_transactions),
+            "system_wide_revenue": float(system_revenue),
+            "total_system_medicines": int(total_medicines),
+            "total_system_stock_units": int(total_stock_units),
+            "registration_stats": registration_stats,
             "recent_audit_trail": [
                 {
                     "timestamp": l.timestamp.strftime("%Y-%m-%d %H:%M:%S"),
@@ -52,6 +84,35 @@ class SuperAdminService:
                 }
                 for l in recent_logs
             ]
+        }
+
+    def get_system_analytics(self) -> Dict[str, Any]:
+        """System-wide pharmacy performance breakdown for Super Admin analytics."""
+        pharmacies = self.pharmacy_repo.list_all()
+        breakdown = []
+        for p in pharmacies:
+            rev = (
+                self.db.query(func.coalesce(func.sum(Sale.total_amount), Decimal("0.00")))
+                .filter(Sale.pharmacy_id == p.id, Sale.payment_status == "Paid")
+                .scalar() or Decimal("0.00")
+            )
+            tx_cnt = self.db.query(Sale).filter(Sale.pharmacy_id == p.id).count()
+            med_cnt = self.db.query(Medicine).filter(Medicine.pharmacy_id == p.id, Medicine.is_active == True).count()
+            user_cnt = self.db.query(User).filter(User.pharmacy_id == p.id).count()
+            breakdown.append({
+                "pharmacy_id": str(p.id),
+                "name": p.name,
+                "license_number": p.license_number,
+                "status": p.status,
+                "plan": p.subscription_plan,
+                "revenue": float(rev),
+                "transactions": int(tx_cnt),
+                "medicines": int(med_cnt),
+                "users": int(user_cnt),
+            })
+        return {
+            "pharmacy_performance": breakdown,
+            "summary": self.get_dashboard_metrics()
         }
 
     def list_pharmacies(self) -> List[Dict[str, Any]]:
@@ -95,7 +156,6 @@ class SuperAdminService:
         if existing_user:
             raise ValueError(f"Username '{owner_username}' already exists.")
 
-        # 1. Create Pharmacy
         pharmacy = Pharmacy(
             name=name.strip(),
             license_number=license_number.strip(),
@@ -108,7 +168,6 @@ class SuperAdminService:
         )
         created_pharmacy = self.pharmacy_repo.create(pharmacy)
 
-        # 2. Create Active Subscription
         now = datetime.now(timezone.utc)
         sub = Subscription(
             pharmacy_id=created_pharmacy.id,
@@ -121,7 +180,6 @@ class SuperAdminService:
         )
         self.pharmacy_repo.create_subscription(sub)
 
-        # 3. Create Pharmacy Owner User Account
         owner_user = User(
             username=owner_username.strip(),
             hashed_password=hash_password(owner_password),
@@ -139,7 +197,8 @@ class SuperAdminService:
             "REGISTER_PHARMACY",
             "Pharmacy",
             str(created_pharmacy.id),
-            f"Onboarded pharmacy '{name}' with owner account '{owner_username}'"
+            f"Onboarded pharmacy '{name}' with owner account '{owner_username}'",
+            pharmacy_id=created_pharmacy.id
         )
 
         return {
@@ -150,37 +209,59 @@ class SuperAdminService:
             "status": created_pharmacy.status
         }
 
-    def toggle_pharmacy_status(self, pharmacy_id: str, actor_username: str = "superadmin") -> Dict[str, Any]:
+    def set_pharmacy_status(
+        self,
+        pharmacy_id: str,
+        new_status: str,
+        actor_username: str = "superadmin"
+    ) -> Dict[str, Any]:
         p = self.pharmacy_repo.get_by_id(uuid.UUID(pharmacy_id))
         if not p:
             raise ValueError("Pharmacy not found.")
 
-        p.status = "suspended" if p.status == "active" else "active"
+        allowed = {"active", "suspended", "rejected", "inactive", "pending"}
+        clean_status = new_status.strip().lower()
+        if clean_status not in allowed:
+            raise ValueError(f"Invalid pharmacy status '{new_status}'.")
+
+        p.status = clean_status
         updated = self.pharmacy_repo.update(p)
 
-        # If suspended, deactivate all pharmacy employees
-        if updated.status == "suspended":
-            self.db.query(User).filter(User.pharmacy_id == p.id).update({"is_active": False})
-            self.db.commit()
-        else:
-            self.db.query(User).filter(User.pharmacy_id == p.id).update({"is_active": True})
-            self.db.commit()
+        is_active_flag = clean_status == "active"
+        self.db.query(User).filter(User.pharmacy_id == p.id).update({"is_active": is_active_flag})
+        if not is_active_flag:
+            user_ids = [u.id for u in self.db.query(User).filter(User.pharmacy_id == p.id).all()]
+            if user_ids:
+                self.db.query(UserSession).filter(UserSession.user_id.in_(user_ids)).update(
+                    {"is_revoked": True}, synchronize_session=False
+                )
+        self.db.commit()
 
         self.audit_repo.log_action(
             actor_username,
-            "TOGGLE_PHARMACY_STATUS",
+            "UPDATE_PHARMACY_STATUS",
             "Pharmacy",
             str(p.id),
-            f"Pharmacy '{p.name}' status changed to {p.status}"
+            f"Pharmacy '{p.name}' status changed to {p.status}",
+            pharmacy_id=p.id
         )
         return {"id": str(p.id), "name": p.name, "status": p.status}
+
+    def toggle_pharmacy_status(self, pharmacy_id: str, actor_username: str = "superadmin") -> Dict[str, Any]:
+        p = self.pharmacy_repo.get_by_id(uuid.UUID(pharmacy_id))
+        if not p:
+            raise ValueError("Pharmacy not found.")
+        next_status = "suspended" if p.status == "active" else "active"
+        return self.set_pharmacy_status(pharmacy_id, next_status, actor_username=actor_username)
 
     def list_subscriptions(self) -> List[Dict[str, Any]]:
         subs = self.pharmacy_repo.list_subscriptions()
         return [
             {
                 "id": str(s.id),
+                "pharmacy_id": str(s.pharmacy_id),
                 "pharmacy_name": s.pharmacy.name if s.pharmacy else "Unknown",
+                "license_number": s.pharmacy.license_number if s.pharmacy else "N/A",
                 "plan_name": s.plan_name,
                 "status": s.status,
                 "price": float(s.price),
@@ -190,6 +271,44 @@ class SuperAdminService:
             }
             for s in subs
         ]
+
+    def update_subscription(
+        self,
+        subscription_id: str,
+        plan_name: Optional[str] = None,
+        status: Optional[str] = None,
+        billing_cycle: Optional[str] = None,
+        price: Optional[float] = None,
+        actor_username: str = "superadmin"
+    ) -> Dict[str, Any]:
+        sub = self.db.query(Subscription).filter(Subscription.id == uuid.UUID(subscription_id)).first()
+        if not sub:
+            raise ValueError("Subscription not found.")
+        if plan_name:
+            sub.plan_name = plan_name.strip()
+            if sub.pharmacy:
+                sub.pharmacy.subscription_plan = sub.plan_name
+        if status:
+            sub.status = status.strip().lower()
+        if billing_cycle:
+            sub.billing_cycle = billing_cycle.strip().lower()
+        if price is not None:
+            sub.price = Decimal(str(price))
+        self.db.commit()
+        self.audit_repo.log_action(
+            actor_username,
+            "UPDATE_SUBSCRIPTION",
+            "Subscription",
+            str(sub.id),
+            f"Updated plan={sub.plan_name}, status={sub.status}",
+            pharmacy_id=sub.pharmacy_id
+        )
+        return {
+            "id": str(sub.id),
+            "plan_name": sub.plan_name,
+            "status": sub.status,
+            "price": float(sub.price)
+        }
 
     def list_support_tickets(self, status: Optional[str] = None) -> List[Dict[str, Any]]:
         tickets = self.ticket_repo.list_tickets(status=status)
@@ -228,7 +347,8 @@ class SuperAdminService:
             "REPLY_TICKET",
             "SupportTicket",
             str(ticket.id),
-            f"Responded to ticket {ticket.ticket_number} (status={status})"
+            f"Responded to ticket {ticket.ticket_number} (status={status})",
+            pharmacy_id=ticket.pharmacy_id
         )
         return {"id": str(updated.id), "ticket_number": updated.ticket_number, "status": updated.status}
 
@@ -242,6 +362,7 @@ class SuperAdminService:
                 "action": l.action,
                 "entity_type": l.entity_type,
                 "entity_id": l.entity_id or "",
+                "pharmacy_id": str(l.pharmacy_id) if l.pharmacy_id else "",
                 "details": l.details or ""
             }
             for l in logs

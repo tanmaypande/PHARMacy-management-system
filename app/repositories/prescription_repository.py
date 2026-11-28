@@ -12,12 +12,18 @@ class PrescriptionRepository:
     def get_by_id(self, prescription_id: uuid.UUID) -> Optional[Prescription]:
         return self.db.get(Prescription, prescription_id)
 
-    def list_by_customer(self, customer_id: uuid.UUID) -> List[Prescription]:
-        stmt = select(Prescription).where(Prescription.customer_id == customer_id).order_by(Prescription.prescription_date.desc())
+    def list_by_customer(self, customer_id: uuid.UUID, pharmacy_id: Optional[uuid.UUID] = None) -> List[Prescription]:
+        stmt = select(Prescription).where(Prescription.customer_id == customer_id)
+        if pharmacy_id is not None:
+            stmt = stmt.where(Prescription.pharmacy_id == pharmacy_id)
+        stmt = stmt.order_by(Prescription.prescription_date.desc())
         return list(self.db.scalars(stmt).all())
 
-    def list_all(self, skip: int = 0, limit: int = 200) -> List[Prescription]:
-        stmt = select(Prescription).order_by(Prescription.created_at.desc()).offset(skip).limit(limit)
+    def list_all(self, skip: int = 0, limit: int = 200, pharmacy_id: Optional[uuid.UUID] = None) -> List[Prescription]:
+        stmt = select(Prescription)
+        if pharmacy_id is not None:
+            stmt = stmt.where(Prescription.pharmacy_id == pharmacy_id)
+        stmt = stmt.order_by(Prescription.created_at.desc()).offset(skip).limit(limit)
         return list(self.db.scalars(stmt).all())
 
     def create(self, prescription: Prescription) -> Prescription:

@@ -1,8 +1,12 @@
-from typing import Optional, List, Dict, Any
-from pydantic import BaseModel, EmailStr
+import uuid
+from typing import Optional
+from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
+from app.core.permissions import require_roles, normalize_role, resolve_tenant_pharmacy_id
+from app.models.user import User
+from app.models.pharmacy import Pharmacy
 from app.services.customer_portal_service import CustomerPortalService
 
 router = APIRouter(prefix="/api/v1/customer-portal", tags=["Customer Portal"])
@@ -14,6 +18,7 @@ class PatientRegisterRequest(BaseModel):
     email: str
     address: str
     password: str
+    pharmacy_id: Optional[str] = None
 
 
 class UploadRxRequest(BaseModel):
@@ -23,12 +28,40 @@ class UploadRxRequest(BaseModel):
     customer_id: Optional[str] = None
 
 
+class UpdateProfileRequest(BaseModel):
+    name: str
+    phone: str
+    email: str
+    address: str
+
+
 class CustomerTicketRequest(BaseModel):
     sender_name: str
     sender_email: str
     subject: str
     message: str
     customer_id: Optional[str] = None
+
+
+def _resolve_customer_id(current_user: User, requested_customer_id: Optional[str] = None) -> uuid.UUID:
+    if normalize_role(current_user.role) == "super_admin":
+        if not requested_customer_id:
+            raise HTTPException(status_code=400, detail="customer_id required for super_admin query.")
+        return uuid.UUID(str(requested_customer_id))
+    if not current_user.customer_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is not linked to a customer profile.")
+    if requested_customer_id and str(requested_customer_id).strip() != str(current_user.customer_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: cannot view or modify another customer's records."
+        )
+    return current_user.customer_id
+
+
+@router.get("/pharmacies-public")
+def list_active_pharmacies_for_signup(db: Session = Depends(get_db)):
+    pharmacies = db.query(Pharmacy).filter(Pharmacy.status == "active").all()
+    return [{"id": str(p.id), "name": p.name, "address": p.address or ""} for p in pharmacies]
 
 
 @router.post("/register", status_code=status.HTTP_201_CREATED)
@@ -40,57 +73,144 @@ def register_patient(req: PatientRegisterRequest, db: Session = Depends(get_db))
             phone=req.phone,
             email=req.email,
             address=req.address,
-            password=req.password
+            password=req.password,
+            pharmacy_id=req.pharmacy_id
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.get("/dashboard")
-def get_dashboard(customer_id: Optional[str] = None, db: Session = Depends(get_db)):
+def get_dashboard(
+    customer_id: Optional[str] = None,
+    current_user: User = Depends(require_roles("super_admin", "customer")),
+    db: Session = Depends(get_db)
+):
+    c_id = _resolve_customer_id(current_user, customer_id)
     svc = CustomerPortalService(db)
-    return svc.get_dashboard_metrics(customer_id)
+    return svc.get_dashboard_metrics(str(c_id))
+
+
+@router.get("/profile")
+def get_my_profile(
+    customer_id: Optional[str] = None,
+    current_user: User = Depends(require_roles("super_admin", "customer")),
+    db: Session = Depends(get_db)
+):
+    c_id = _resolve_customer_id(current_user, customer_id)
+    svc = CustomerPortalService(db)
+    try:
+        return svc.get_my_profile(c_id)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@router.put("/profile")
+def update_my_profile(
+    req: UpdateProfileRequest,
+    current_user: User = Depends(require_roles("customer")),
+    db: Session = Depends(get_db)
+):
+    c_id = _resolve_customer_id(current_user)
+    svc = CustomerPortalService(db)
+    try:
+        return svc.update_my_profile(
+            customer_id=c_id,
+            user=current_user,
+            name=req.name,
+            phone=req.phone,
+            email=req.email,
+            address=req.address
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.get("/catalog")
-def get_catalog(search: Optional[str] = None, db: Session = Depends(get_db)):
+def get_catalog(
+    search: Optional[str] = None,
+    pharmacy_id: Optional[str] = None,
+    current_user: User = Depends(require_roles("super_admin", "customer")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user, pharmacy_id)
     svc = CustomerPortalService(db)
-    return svc.get_available_catalog(search)
+    return svc.get_available_catalog(search, pharmacy_id=p_id)
 
 
 @router.post("/prescriptions", status_code=status.HTTP_201_CREATED)
-def upload_prescription(req: UploadRxRequest, db: Session = Depends(get_db)):
+def upload_prescription(
+    req: UploadRxRequest,
+    current_user: User = Depends(require_roles("super_admin", "customer")),
+    db: Session = Depends(get_db)
+):
+    c_id = _resolve_customer_id(current_user, req.customer_id)
+    p_id = resolve_tenant_pharmacy_id(current_user)
     svc = CustomerPortalService(db)
     try:
         return svc.upload_prescription(
-            customer_id=req.customer_id,
+            customer_id=str(c_id),
             doctor_name=req.doctor_name,
             doctor_registration=req.doctor_registration,
-            notes=req.notes
+            notes=req.notes,
+            actor_username=current_user.username,
+            pharmacy_id=p_id
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.get("/prescriptions")
-def list_my_prescriptions(customer_id: Optional[str] = None, db: Session = Depends(get_db)):
+def list_my_prescriptions(
+    customer_id: Optional[str] = None,
+    current_user: User = Depends(require_roles("super_admin", "customer")),
+    db: Session = Depends(get_db)
+):
+    c_id = _resolve_customer_id(current_user, customer_id)
     svc = CustomerPortalService(db)
-    return svc.list_my_prescriptions(customer_id)
+    return svc.list_my_prescriptions(str(c_id))
 
 
 @router.get("/orders")
-def list_my_orders(customer_id: Optional[str] = None, db: Session = Depends(get_db)):
+def list_my_orders(
+    customer_id: Optional[str] = None,
+    current_user: User = Depends(require_roles("super_admin", "customer")),
+    db: Session = Depends(get_db)
+):
+    c_id = _resolve_customer_id(current_user, customer_id)
     svc = CustomerPortalService(db)
-    return svc.list_my_orders(customer_id)
+    return svc.list_my_orders(str(c_id))
+
+
+@router.get("/orders/{sale_id}")
+def get_my_invoice_detail(
+    sale_id: str,
+    customer_id: Optional[str] = None,
+    current_user: User = Depends(require_roles("super_admin", "customer")),
+    db: Session = Depends(get_db)
+):
+    c_id = _resolve_customer_id(current_user, customer_id)
+    svc = CustomerPortalService(db)
+    try:
+        return svc.get_my_invoice_detail(c_id, uuid.UUID(sale_id))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
 @router.post("/support", status_code=status.HTTP_201_CREATED)
-def submit_support_ticket(req: CustomerTicketRequest, db: Session = Depends(get_db)):
+def submit_support_ticket(
+    req: CustomerTicketRequest,
+    current_user: User = Depends(require_roles("super_admin", "customer")),
+    db: Session = Depends(get_db)
+):
+    c_id = _resolve_customer_id(current_user, req.customer_id)
+    p_id = resolve_tenant_pharmacy_id(current_user)
     svc = CustomerPortalService(db)
     return svc.submit_support_ticket(
         sender_name=req.sender_name,
         sender_email=req.sender_email,
         subject=req.subject,
         message=req.message,
-        customer_id=req.customer_id
+        customer_id=str(c_id),
+        pharmacy_id=p_id
     )

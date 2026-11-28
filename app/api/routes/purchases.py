@@ -1,7 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-from typing import List, Dict, Any, Optional
+from typing import List, Optional
 from app.core.database import get_db
+from app.core.permissions import require_permission, resolve_tenant_pharmacy_id
+from app.models.user import User
 from app.services.purchase_service import PurchaseService
 from pydantic import BaseModel
 
@@ -25,15 +27,26 @@ class PurchaseCreatePayload(BaseModel):
 
 
 @router.get("")
-def list_purchases(db: Session = Depends(get_db)):
+def list_purchases(
+    current_user: User = Depends(require_permission("purchases:read")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
     svc = PurchaseService(db)
-    return svc.list_purchases()
+    return svc.list_purchases(pharmacy_id=p_id)
 
 
 @router.post("")
-def create_purchase(req: PurchaseCreatePayload, db: Session = Depends(get_db)):
+def create_purchase(
+    req: PurchaseCreatePayload,
+    current_user: User = Depends(require_permission("purchases:write")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
     svc = PurchaseService(db)
     try:
-        return svc.create_purchase(req.model_dump())
+        return svc.create_purchase(req.model_dump(), actor=current_user.username, pharmacy_id=p_id)
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))

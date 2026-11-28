@@ -1,7 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-from typing import List, Dict, Any, Optional
+from typing import Optional
 from app.core.database import get_db
+from app.core.permissions import require_permission, resolve_tenant_pharmacy_id
+from app.models.user import User
 from app.services.prescription_service import PrescriptionService
 from pydantic import BaseModel
 
@@ -18,25 +20,44 @@ class PrescriptionCreateRequest(BaseModel):
 
 
 @router.get("")
-def list_prescriptions(customer_id: Optional[str] = None, db: Session = Depends(get_db)):
+def list_prescriptions(
+    customer_id: Optional[str] = None,
+    current_user: User = Depends(require_permission("prescriptions:read")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
     svc = PrescriptionService(db)
-    return svc.list_prescriptions(customer_id=customer_id)
+    return svc.list_prescriptions(customer_id=customer_id, pharmacy_id=p_id)
 
 
 @router.post("")
-def create_prescription(req: PrescriptionCreateRequest, db: Session = Depends(get_db)):
+def create_prescription(
+    req: PrescriptionCreateRequest,
+    current_user: User = Depends(require_permission("prescriptions:write")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
     svc = PrescriptionService(db)
     try:
-        return svc.create_prescription(req.model_dump())
+        return svc.create_prescription(req.model_dump(), actor=current_user.username, pharmacy_id=p_id)
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.delete("/{prescription_id}")
-def delete_prescription(prescription_id: str, db: Session = Depends(get_db)):
+def delete_prescription(
+    prescription_id: str,
+    current_user: User = Depends(require_permission("prescriptions:write")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
     svc = PrescriptionService(db)
     try:
-        svc.delete_prescription(prescription_id)
+        svc.delete_prescription(prescription_id, actor=current_user.username, pharmacy_id=p_id)
         return {"status": "success", "message": "Prescription deleted"}
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))

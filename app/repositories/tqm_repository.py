@@ -17,8 +17,17 @@ class TQMRepository:
     def get_by_id(self, record_id: uuid.UUID) -> Optional[TQMRecord]:
         return self.db.get(TQMRecord, record_id)
 
-    def list_records(self, category: Optional[str] = None, status: Optional[str] = None, skip: int = 0, limit: int = 200) -> List[TQMRecord]:
+    def list_records(
+        self,
+        category: Optional[str] = None,
+        status: Optional[str] = None,
+        skip: int = 0,
+        limit: int = 200,
+        pharmacy_id: Optional[uuid.UUID] = None
+    ) -> List[TQMRecord]:
         stmt = select(TQMRecord)
+        if pharmacy_id is not None:
+            stmt = stmt.where(TQMRecord.pharmacy_id == pharmacy_id)
         if category:
             stmt = stmt.where(TQMRecord.category == category)
         if status:
@@ -41,30 +50,42 @@ class TQMRepository:
         self.db.delete(record)
         self.db.commit()
 
-    def calculate_actual_kpis(self) -> Dict[str, Any]:
+    def calculate_actual_kpis(self, pharmacy_id: Optional[uuid.UUID] = None) -> Dict[str, Any]:
         """Calculates authentic, un-fabricated clinical quality metrics from live DB rows."""
         today = date.today()
         soon_thresh = today + timedelta(days=30)
 
         # Batch counts
-        all_batches = list(self.db.scalars(select(MedicineBatch).where(MedicineBatch.is_active.is_(True))).all())
+        batch_stmt = select(MedicineBatch).where(MedicineBatch.is_active.is_(True))
+        if pharmacy_id is not None:
+            batch_stmt = batch_stmt.where(MedicineBatch.pharmacy_id == pharmacy_id)
+        all_batches = list(self.db.scalars(batch_stmt).all())
         total_batches = len(all_batches)
         expired_count = sum(1 for b in all_batches if b.expiry_date < today)
         near_expiry_count = sum(1 for b in all_batches if today <= b.expiry_date <= soon_thresh)
         depleted_count = sum(1 for b in all_batches if b.quantity == 0)
 
-        # Total medicines and low stock count (<10 units across all lots)
-        meds = list(self.db.scalars(select(Medicine).where(Medicine.is_active.is_(True))).all())
+        # Total medicines
+        med_stmt = select(Medicine).where(Medicine.is_active.is_(True))
+        if pharmacy_id is not None:
+            med_stmt = med_stmt.where(Medicine.pharmacy_id == pharmacy_id)
+        meds = list(self.db.scalars(med_stmt).all())
         total_meds = len(meds)
 
         # Sales & Returns metrics
-        all_sales = list(self.db.scalars(select(Sale)).all())
+        sale_stmt = select(Sale)
+        if pharmacy_id is not None:
+            sale_stmt = sale_stmt.where(Sale.pharmacy_id == pharmacy_id)
+        all_sales = list(self.db.scalars(sale_stmt).all())
         total_sales = len(all_sales)
         refunded_sales = sum(1 for s in all_sales if s.payment_status.lower() == "refunded")
         billing_accuracy_pct = round(((total_sales - refunded_sales) / max(1, total_sales)) * 100, 1)
 
         # TQM incident resolutions
-        tqm_records = list(self.db.scalars(select(TQMRecord)).all())
+        tqm_stmt = select(TQMRecord)
+        if pharmacy_id is not None:
+            tqm_stmt = tqm_stmt.where(TQMRecord.pharmacy_id == pharmacy_id)
+        tqm_records = list(self.db.scalars(tqm_stmt).all())
         total_incidents = len(tqm_records)
         closed_incidents = sum(1 for r in tqm_records if r.status in ("Resolved", "Closed"))
         incident_res_rate = round((closed_incidents / max(1, total_incidents)) * 100, 1) if total_incidents > 0 else 100.0

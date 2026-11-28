@@ -12,8 +12,12 @@ class CustomerService:
         self.repo = CustomerRepository(db)
         self.audit = AuditRepository(db)
 
-    def list_customers(self, search: Optional[str] = None) -> List[Dict[str, Any]]:
-        customers = self.repo.list_customers(search=search)
+    def list_customers(
+        self,
+        search: Optional[str] = None,
+        pharmacy_id: Optional[uuid.UUID] = None
+    ) -> List[Dict[str, Any]]:
+        customers = self.repo.list_customers(search=search, pharmacy_id=pharmacy_id)
         return [
             {
                 "id": str(c.id),
@@ -21,36 +25,59 @@ class CustomerService:
                 "phone": c.phone,
                 "email": c.email,
                 "address": c.address,
+                "loyalty_points": getattr(c, "loyalty_points", 0) or 0,
                 "created_at": c.created_at.isoformat()
             }
             for c in customers
         ]
 
-    def create_customer(self, data: Dict[str, Any], actor: str = "system") -> Dict[str, Any]:
+    def create_customer(
+        self,
+        data: Dict[str, Any],
+        actor: str = "system",
+        pharmacy_id: Optional[uuid.UUID] = None
+    ) -> Dict[str, Any]:
         name = data.get("name", "").strip()
         if not name:
             raise ValueError("Customer / Patient name is required.")
 
         customer = Customer(
+            pharmacy_id=pharmacy_id,
             name=name,
             phone=data.get("phone"),
             email=data.get("email"),
             address=data.get("address")
         )
         created = self.repo.create(customer)
-        self.audit.log_action(actor, "CREATE_CUSTOMER", "Customer", str(created.id), f"Enrolled patient {created.name}")
+        self.audit.log_action(
+            actor,
+            "CREATE_CUSTOMER",
+            "Customer",
+            str(created.id),
+            f"Enrolled patient {created.name}",
+            pharmacy_id=pharmacy_id
+        )
         return {
             "id": str(created.id),
             "name": created.name,
             "phone": created.phone,
             "email": created.email,
-            "address": created.address
+            "address": created.address,
+            "loyalty_points": getattr(created, "loyalty_points", 0) or 0
         }
 
-    def update_customer(self, customer_id: str, data: Dict[str, Any], actor: str = "system") -> Dict[str, Any]:
+    def update_customer(
+        self,
+        customer_id: str,
+        data: Dict[str, Any],
+        actor: str = "system",
+        pharmacy_id: Optional[uuid.UUID] = None
+    ) -> Dict[str, Any]:
         c = self.repo.get_by_id(uuid.UUID(customer_id))
         if not c:
             raise ValueError("Customer not found.")
+        if pharmacy_id is not None and c.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied: customer belongs to a different pharmacy.")
 
         if "name" in data and data["name"].strip():
             c.name = data["name"].strip()
@@ -62,21 +89,35 @@ class CustomerService:
             c.address = data["address"]
 
         updated = self.repo.update(c)
-        self.audit.log_action(actor, "UPDATE_CUSTOMER", "Customer", str(updated.id), f"Updated patient {updated.name}")
+        self.audit.log_action(
+            actor,
+            "UPDATE_CUSTOMER",
+            "Customer",
+            str(updated.id),
+            f"Updated patient {updated.name}",
+            pharmacy_id=updated.pharmacy_id
+        )
         return {
             "id": str(updated.id),
             "name": updated.name,
             "phone": updated.phone,
             "email": updated.email,
-            "address": updated.address
+            "address": updated.address,
+            "loyalty_points": getattr(updated, "loyalty_points", 0) or 0
         }
 
-    def delete_customer(self, customer_id: str, actor: str = "system") -> None:
+    def delete_customer(
+        self,
+        customer_id: str,
+        actor: str = "system",
+        pharmacy_id: Optional[uuid.UUID] = None
+    ) -> None:
         c = self.repo.get_by_id(uuid.UUID(customer_id))
         if not c:
             raise ValueError("Customer not found.")
+        if pharmacy_id is not None and c.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied: customer belongs to a different pharmacy.")
 
-        # Check if customer has associated sales or prescriptions
         from app.models.sale import Sale
         from app.models.prescription import Prescription
         from sqlalchemy import select
@@ -85,13 +126,12 @@ class CustomerService:
         has_rx = self.db.scalar(select(Prescription.id).where(Prescription.customer_id == c.id).limit(1))
 
         if has_sales:
-            # Cannot hard delete patient with sales transaction history: nullify or preserve
             raise ValueError(f"Cannot delete patient '{c.name}' because billing invoices exist in audit records.")
 
         if has_rx:
-            # Delete prescriptions first if any exist
-            for rx in c.prescriptions:
-                self.db.delete(rx)
+            self.db.query(Prescription).filter(Prescription.customer_id == c.id).delete()
 
+        p_id = c.pharmacy_id
+        name = c.name
         self.repo.delete(c)
-        self.audit.log_action(actor, "DELETE_CUSTOMER", "Customer", str(c.id), f"Deleted patient {c.name}")
+        self.audit.log_action(actor, "DELETE_CUSTOMER", "Customer", customer_id, f"Deleted patient {name}", pharmacy_id=p_id)

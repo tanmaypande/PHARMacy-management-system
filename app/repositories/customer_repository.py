@@ -12,12 +12,22 @@ class CustomerRepository:
     def get_by_id(self, customer_id: uuid.UUID) -> Optional[Customer]:
         return self.db.get(Customer, customer_id)
 
-    def get_by_phone(self, phone: str) -> Optional[Customer]:
+    def get_by_phone(self, phone: str, pharmacy_id: Optional[uuid.UUID] = None) -> Optional[Customer]:
         stmt = select(Customer).where(Customer.phone == phone.strip())
+        if pharmacy_id is not None:
+            stmt = stmt.where(Customer.pharmacy_id == pharmacy_id)
         return self.db.scalars(stmt).first()
 
-    def list_customers(self, search: Optional[str] = None, skip: int = 0, limit: int = 200) -> List[Customer]:
+    def list_customers(
+        self,
+        search: Optional[str] = None,
+        skip: int = 0,
+        limit: int = 200,
+        pharmacy_id: Optional[uuid.UUID] = None
+    ) -> List[Customer]:
         stmt = select(Customer)
+        if pharmacy_id is not None:
+            stmt = stmt.where(Customer.pharmacy_id == pharmacy_id)
         if search:
             q = f"%{search.strip()}%"
             stmt = stmt.where(or_(Customer.name.ilike(q), Customer.phone.ilike(q), Customer.email.ilike(q)))

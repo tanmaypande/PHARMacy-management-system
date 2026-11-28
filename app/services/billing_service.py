@@ -14,28 +14,25 @@ from app.models.customer import Customer
 class BillingService:
     """
     Core Financial & Clinical Dispensation Service.
-    Enforces TQM Safeguards:
+    Enforces TQM Safeguards & Multi-Tenant Pharmacy Isolation:
     1. Zero Expired Dispensations: Rejects batches with expiry_date < today.
     2. Over-dispensation Protection: Validates available physical lot stock.
     3. Atomic Multi-Table Commit: Deducts stock and creates bill in one ACID transaction.
-    4. Exact Decimal Arithmetic: Eliminates floating-point rounding errors.
+    4. Tenant Isolation: Prevents dispensing batches or accessing invoices across pharmacies.
     """
 
     @staticmethod
-    def generate_invoice_number(db: Session) -> str:
+    def generate_invoice_number(db: Session, pharmacy_id: Optional[uuid.UUID] = None) -> str:
         """
-        Generates a clean sequential invoice number: INV-YYYYMMDD-XXXX
+        Generates a sequential invoice number per pharmacy: INV-YYYYMMDD-XXXX
         """
         today_prefix = datetime.now(timezone.utc).strftime("%Y%m%d")
         prefix_pattern = f"INV-{today_prefix}-%"
 
-        # Find maximum existing invoice number for today
-        stmt = (
-            select(Sale.invoice_number)
-            .where(Sale.invoice_number.like(prefix_pattern))
-            .order_by(desc(Sale.invoice_number))
-            .limit(1)
-        )
+        stmt = select(Sale.invoice_number).where(Sale.invoice_number.like(prefix_pattern))
+        if pharmacy_id is not None:
+            stmt = stmt.where(Sale.pharmacy_id == pharmacy_id)
+        stmt = stmt.order_by(desc(Sale.invoice_number)).limit(1)
         last_invoice = db.execute(stmt).scalar_one_or_none()
 
         if last_invoice:
@@ -50,7 +47,13 @@ class BillingService:
         return f"INV-{today_prefix}-{new_seq:04d}"
 
     @classmethod
-    def create_sale(cls, db: Session, sale_data: Dict[str, Any]) -> Sale:
+    def create_sale(
+        cls,
+        db: Session,
+        sale_data: Dict[str, Any],
+        pharmacy_id: Optional[uuid.UUID] = None,
+        cashier_id: Optional[uuid.UUID] = None,
+    ) -> Sale:
         """
         Creates an itemized sale transaction and deducts batch stock atomically.
         """
@@ -64,7 +67,6 @@ class BillingService:
         cashier_name = sale_data.get("cashier_name", "Pharmacist")
         notes = sale_data.get("notes")
 
-        # Percentages
         discount_pct = Decimal(str(sale_data.get("discount_percent", 0) or 0))
         tax_pct = Decimal(str(sale_data.get("tax_percent", 0) or 0))
 
@@ -76,8 +78,8 @@ class BillingService:
         today = date.today()
         sale_items_to_create = []
         running_subtotal = Decimal("0.00")
+        inferred_pharmacy_id = pharmacy_id
 
-        # Step 1: Validate and process line items
         for item_data in raw_items:
             batch_id_raw = item_data.get("batch_id")
             if not batch_id_raw:
@@ -92,7 +94,6 @@ class BillingService:
             if qty <= 0:
                 raise ValueError(f"Dispensing quantity must be at least 1 unit. Provided: {qty}")
 
-            # Fetch batch with lock for update to prevent concurrent race conditions
             batch = (
                 db.execute(
                     select(MedicineBatch)
@@ -105,7 +106,12 @@ class BillingService:
             if not batch:
                 raise ValueError(f"Inventory batch with ID {batch_uuid} does not exist.")
 
-            # Load medicine
+            if pharmacy_id is not None and batch.pharmacy_id != pharmacy_id:
+                raise ValueError("Access denied: cannot dispense inventory batch belonging to another pharmacy.")
+
+            if inferred_pharmacy_id is None and batch.pharmacy_id is not None:
+                inferred_pharmacy_id = batch.pharmacy_id
+
             medicine = db.execute(
                 select(Medicine).where(Medicine.id == batch.medicine_id)
             ).scalar_one_or_none()
@@ -113,21 +119,18 @@ class BillingService:
             med_name = medicine.name if medicine else "Unknown Pharmaceutical"
             med_code = medicine.medicine_code if medicine else "MED-UNKNOWN"
 
-            # TQM Safeguard 1: Block Expired Lots
             if batch.expiry_date < today:
                 raise ValueError(
                     f"CLINICAL SAFETY BLOCK: Batch '{batch.batch_number}' for '{med_name}' "
                     f"expired on {batch.expiry_date} and is quarantined from sale."
                 )
 
-            # TQM Safeguard 2: Physical Stock Availability
             if batch.quantity < qty:
                 raise ValueError(
                     f"INSUFFICIENT STOCK: Product '{med_name}' (Batch: {batch.batch_number}) "
                     f"only has {batch.quantity} units available. Requested: {qty}."
                 )
 
-            # Determine Unit Price
             raw_unit_price = item_data.get("unit_price")
             if raw_unit_price is not None:
                 unit_price = Decimal(str(raw_unit_price))
@@ -142,7 +145,6 @@ class BillingService:
             )
             running_subtotal += item_subtotal
 
-            # Deduct physical stock
             batch.quantity -= qty
 
             sale_items_to_create.append({
@@ -155,9 +157,9 @@ class BillingService:
                 "unit_price": unit_price,
                 "quantity": qty,
                 "subtotal": item_subtotal,
+                "balance_after": batch.quantity,
             })
 
-        # Step 2: Compute discounts, taxes, and grand total
         discount_amount = (running_subtotal * (discount_pct / Decimal("100"))).quantize(
             Decimal("0.01"), rounding=ROUND_HALF_UP
         )
@@ -169,17 +171,28 @@ class BillingService:
             Decimal("0.01"), rounding=ROUND_HALF_UP
         )
 
-        invoice_number = cls.generate_invoice_number(db)
+        invoice_number = cls.generate_invoice_number(db, pharmacy_id=inferred_pharmacy_id)
 
-        # Step 3: Handle optional Customer record linkage
         customer_id = None
         if sale_data.get("customer_id"):
             try:
-                customer_id = uuid.UUID(str(sale_data["customer_id"]))
-            except ValueError:
+                cust_uuid = uuid.UUID(str(sale_data["customer_id"]))
+                cust = db.get(Customer, cust_uuid)
+                if cust:
+                    if pharmacy_id is not None and cust.pharmacy_id != pharmacy_id:
+                        raise ValueError("Access denied: customer belongs to a different pharmacy.")
+                    customer_id = cust.id
+                    # Award loyalty points (1 point per Rs. 100 spent)
+                    earned_pts = max(1, int(grand_total // Decimal("100")))
+                    cust.loyalty_points = (cust.loyalty_points or 0) + earned_pts
+            except ValueError as ve:
+                if "Access denied" in str(ve):
+                    raise
                 customer_id = None
 
         new_sale = Sale(
+            pharmacy_id=inferred_pharmacy_id,
+            cashier_id=cashier_id,
             invoice_number=invoice_number,
             customer_id=customer_id,
             customer_name=customer_name,
@@ -196,9 +209,11 @@ class BillingService:
             notes=notes,
         )
         db.add(new_sale)
-        db.flush()  # Generates new_sale.id
+        db.flush()
 
-        # Attach line items
+        from app.repositories.stock_movement_repository import StockMovementRepository
+        stock_repo = StockMovementRepository(db)
+
         for item_dict in sale_items_to_create:
             sale_item = SaleItem(
                 sale_id=new_sale.id,
@@ -213,6 +228,15 @@ class BillingService:
                 subtotal=item_dict["subtotal"],
             )
             db.add(sale_item)
+            stock_repo.record_movement(
+                batch_id=item_dict["batch_id"],
+                movement_type="SALE",
+                quantity_change=-item_dict["quantity"],
+                balance_after=item_dict["balance_after"],
+                reason=f"Counter Sale {invoice_number}",
+                performed_by=cashier_name,
+                pharmacy_id=inferred_pharmacy_id,
+            )
 
         db.commit()
         db.refresh(new_sale)
@@ -223,16 +247,23 @@ class BillingService:
         db: Session,
         limit: int = 50,
         offset: int = 0,
-        search: Optional[str] = None
+        search: Optional[str] = None,
+        pharmacy_id: Optional[uuid.UUID] = None,
+        cashier_id: Optional[uuid.UUID] = None,
+        customer_id: Optional[uuid.UUID] = None,
     ) -> List[Sale]:
-        """
-        Retrieves list of sales with optional search by invoice # or customer name.
-        """
         stmt = (
             select(Sale)
             .options(joinedload(Sale.items))
             .order_by(desc(Sale.created_at))
         )
+
+        if pharmacy_id is not None:
+            stmt = stmt.where(Sale.pharmacy_id == pharmacy_id)
+        if cashier_id is not None:
+            stmt = stmt.where(Sale.cashier_id == cashier_id)
+        if customer_id is not None:
+            stmt = stmt.where(Sale.customer_id == customer_id)
 
         if search and search.strip():
             term = f"%{search.strip()}%"
@@ -249,51 +280,68 @@ class BillingService:
         return list(result)
 
     @staticmethod
-    def get_sale_by_id(db: Session, sale_id: uuid.UUID) -> Optional[Sale]:
-        """
-        Fetches full sale by UUID with all itemized lines.
-        """
+    def get_sale_by_id(
+        db: Session,
+        sale_id: uuid.UUID,
+        pharmacy_id: Optional[uuid.UUID] = None,
+        cashier_id: Optional[uuid.UUID] = None,
+        customer_id: Optional[uuid.UUID] = None,
+    ) -> Optional[Sale]:
         stmt = (
             select(Sale)
             .options(joinedload(Sale.items))
             .where(Sale.id == sale_id)
         )
+        if pharmacy_id is not None:
+            stmt = stmt.where(Sale.pharmacy_id == pharmacy_id)
+        if cashier_id is not None:
+            stmt = stmt.where(Sale.cashier_id == cashier_id)
+        if customer_id is not None:
+            stmt = stmt.where(Sale.customer_id == customer_id)
         return db.execute(stmt).unique().scalar_one_or_none()
 
     @staticmethod
-    def get_sale_by_invoice(db: Session, invoice_number: str) -> Optional[Sale]:
-        """
-        Fetches sale by human-readable invoice number.
-        """
+    def get_sale_by_invoice(
+        db: Session,
+        invoice_number: str,
+        pharmacy_id: Optional[uuid.UUID] = None,
+    ) -> Optional[Sale]:
         stmt = (
             select(Sale)
             .options(joinedload(Sale.items))
             .where(Sale.invoice_number == invoice_number.strip())
         )
+        if pharmacy_id is not None:
+            stmt = stmt.where(Sale.pharmacy_id == pharmacy_id)
         return db.execute(stmt).unique().scalar_one_or_none()
 
     @staticmethod
-    def get_today_summary(db: Session) -> Dict[str, Any]:
-        """
-        Calculates daily summary: revenue, number of bills, and total units dispensed.
-        """
+    def get_today_summary(
+        db: Session,
+        pharmacy_id: Optional[uuid.UUID] = None,
+        cashier_id: Optional[uuid.UUID] = None,
+    ) -> Dict[str, Any]:
         today_start = datetime.now(timezone.utc).replace(
             hour=0, minute=0, second=0, microsecond=0
         )
 
-        # Revenue and count of sales today
         sales_stmt = select(
             func.coalesce(func.sum(Sale.total_amount), Decimal("0.00")),
             func.count(Sale.id)
         ).where(Sale.created_at >= today_start)
 
-        rev, count_sales = db.execute(sales_stmt).one()
-
-        # Units dispensed today
         items_stmt = select(
             func.coalesce(func.sum(SaleItem.quantity), 0)
         ).join(Sale, SaleItem.sale_id == Sale.id).where(Sale.created_at >= today_start)
 
+        if pharmacy_id is not None:
+            sales_stmt = sales_stmt.where(Sale.pharmacy_id == pharmacy_id)
+            items_stmt = items_stmt.where(Sale.pharmacy_id == pharmacy_id)
+        if cashier_id is not None:
+            sales_stmt = sales_stmt.where(Sale.cashier_id == cashier_id)
+            items_stmt = items_stmt.where(Sale.cashier_id == cashier_id)
+
+        rev, count_sales = db.execute(sales_stmt).one()
         units_sold = db.execute(items_stmt).scalar() or 0
 
         return {
@@ -303,13 +351,52 @@ class BillingService:
         }
 
     @staticmethod
+    def get_cashier_dashboard(
+        db: Session,
+        pharmacy_id: Optional[uuid.UUID],
+        cashier_id: Optional[uuid.UUID],
+    ) -> Dict[str, Any]:
+        """Dedicated Cashier Dashboard metrics scoped strictly to cashier & pharmacy."""
+        today_stats = BillingService.get_today_summary(db, pharmacy_id=pharmacy_id, cashier_id=cashier_id)
+
+        total_bills_q = select(func.count(Sale.id))
+        pending_q = select(func.count(Sale.id)).where(Sale.payment_status == "Pending")
+        if pharmacy_id is not None:
+            total_bills_q = total_bills_q.where(Sale.pharmacy_id == pharmacy_id)
+            pending_q = pending_q.where(Sale.pharmacy_id == pharmacy_id)
+        if cashier_id is not None:
+            total_bills_q = total_bills_q.where(Sale.cashier_id == cashier_id)
+            pending_q = pending_q.where(Sale.cashier_id == cashier_id)
+
+        total_bills = db.execute(total_bills_q).scalar() or 0
+        pending_payments = db.execute(pending_q).scalar() or 0
+        recent = BillingService.get_sales(db, limit=10, pharmacy_id=pharmacy_id, cashier_id=cashier_id)
+
+        return {
+            "today_transactions": today_stats["today_bills_count"],
+            "today_revenue": today_stats["today_revenue"],
+            "total_bills_generated": int(total_bills),
+            "pending_payments": int(pending_payments),
+            "recent_sales": [
+                {
+                    "id": str(s.id),
+                    "invoice_number": s.invoice_number,
+                    "customer_name": s.customer_name,
+                    "total_amount": float(s.total_amount),
+                    "payment_method": s.payment_method,
+                    "payment_status": s.payment_status,
+                    "created_at": s.created_at.strftime("%Y-%m-%d %H:%M"),
+                }
+                for s in recent
+            ]
+        }
+
+    @staticmethod
     def get_available_batches_for_sale(
         db: Session,
-        medicine_id: Optional[uuid.UUID] = None
+        medicine_id: Optional[uuid.UUID] = None,
+        pharmacy_id: Optional[uuid.UUID] = None,
     ) -> List[Dict[str, Any]]:
-        """
-        Returns active, non-expired batches with stock > 0 ready for immediate dispensing.
-        """
         today = date.today()
         stmt = (
             select(MedicineBatch, Medicine)
@@ -322,6 +409,8 @@ class BillingService:
             .order_by(Medicine.name, MedicineBatch.expiry_date)
         )
 
+        if pharmacy_id is not None:
+            stmt = stmt.where(MedicineBatch.pharmacy_id == pharmacy_id)
         if medicine_id:
             stmt = stmt.where(MedicineBatch.medicine_id == medicine_id)
 
@@ -347,23 +436,16 @@ class BillingService:
         db: Session,
         sale_id: uuid.UUID,
         reason: str = "Customer Return",
-        actor: str = "Pharmacist"
+        actor: str = "Pharmacist",
+        pharmacy_id: Optional[uuid.UUID] = None,
     ) -> Dict[str, Any]:
-        """
-        Processes an authorized sale return / cancellation.
-        TQM Safeguards:
-        - Atomic stock replenishment to original batch inventory.
-        - Idempotent: cannot return an already refunded or cancelled sale.
-        - Full audit trail recorded.
-        """
-        sale = cls.get_sale_by_id(db, sale_id)
+        sale = cls.get_sale_by_id(db, sale_id, pharmacy_id=pharmacy_id)
         if not sale:
             raise ValueError("Sale transaction not found.")
 
         if sale.payment_status in ("Refunded", "Cancelled"):
             raise ValueError(f"Sale {sale.invoice_number} is already {sale.payment_status}.")
 
-        # Replenish stock for all line items
         for item in sale.items:
             batch = db.execute(
                 select(MedicineBatch)
@@ -387,4 +469,3 @@ class BillingService:
             "refund_amount": float(sale.total_amount),
             "message": f"Successfully refunded ₹{float(sale.total_amount):.2f} and restored stock."
         }
-

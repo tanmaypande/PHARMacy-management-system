@@ -1,11 +1,13 @@
 import uuid
 from datetime import date, timedelta
-from typing import List, Optional
+from typing import List, Optional, Dict, Any
 from sqlalchemy.orm import Session
 from sqlalchemy import select, func
 from fastapi import HTTPException, status
 from app.models.medicine import Medicine, Category
 from app.models.batch import MedicineBatch
+from app.models.supplier import Supplier
+from app.models.purchase_order import PurchaseOrder
 from app.repositories.batch_repository import BatchRepository
 from app.repositories.medicine_repository import MedicineRepository
 from app.api.schemas.batch import BatchCreate, BatchUpdate, BatchResponse
@@ -42,23 +44,25 @@ class InventoryService:
             updated_at=batch.updated_at
         )
 
-    def create_batch(self, payload: BatchCreate) -> BatchResponse:
-        # Validate medicine exists
+    def create_batch(self, payload: BatchCreate, pharmacy_id: Optional[uuid.UUID] = None) -> BatchResponse:
         medicine = self.med_repo.get_by_id(payload.medicine_id)
         if not medicine:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Medicine with ID '{payload.medicine_id}' was not found"
             )
+        if pharmacy_id is not None and medicine.pharmacy_id != pharmacy_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: cannot add batch to another pharmacy's medicine."
+            )
 
-        # TQM Poka-Yoke: Strictly prevent adding expired stock
         if payload.expiry_date <= date.today():
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"TQM Error Prevention: Cannot accept batch '{payload.batch_number}' because expiry date ({payload.expiry_date}) has already passed."
             )
 
-        # Prevent duplicate batch number for the same medicine
         existing = self.repo.get_by_medicine_and_batch_number(payload.medicine_id, payload.batch_number)
         if existing:
             raise HTTPException(
@@ -66,7 +70,9 @@ class InventoryService:
                 detail=f"Batch number '{payload.batch_number}' already exists for medicine '{medicine.name}'"
             )
 
+        resolved_pharmacy_id = pharmacy_id or medicine.pharmacy_id
         new_batch = MedicineBatch(
+            pharmacy_id=resolved_pharmacy_id,
             medicine_id=payload.medicine_id,
             supplier_id=payload.supplier_id,
             batch_number=payload.batch_number.strip().upper(),
@@ -83,52 +89,58 @@ class InventoryService:
     def list_batches(
         self,
         medicine_id: Optional[uuid.UUID] = None,
-        active_only: bool = True
+        active_only: bool = True,
+        pharmacy_id: Optional[uuid.UUID] = None
     ) -> List[BatchResponse]:
         if medicine_id:
-            batches = self.repo.list_by_medicine(medicine_id, active_only=active_only)
+            batches = self.repo.list_by_medicine(medicine_id, active_only=active_only, pharmacy_id=pharmacy_id)
         else:
-            batches = self.repo.list_all(active_only=active_only)
+            batches = self.repo.list_all(active_only=active_only, pharmacy_id=pharmacy_id)
         return [self._to_response(b) for b in batches]
 
-    def list_expiring_soon(self, days: int = 30) -> List[BatchResponse]:
-        batches = self.repo.list_expiring_soon(days=days)
+    def list_expiring_soon(self, days: int = 30, pharmacy_id: Optional[uuid.UUID] = None) -> List[BatchResponse]:
+        batches = self.repo.list_expiring_soon(days=days, pharmacy_id=pharmacy_id)
         return [self._to_response(b) for b in batches]
 
-    def list_expired(self) -> List[BatchResponse]:
-        batches = self.repo.list_expired()
+    def list_expired(self, pharmacy_id: Optional[uuid.UUID] = None) -> List[BatchResponse]:
+        batches = self.repo.list_expired(pharmacy_id=pharmacy_id)
         return [self._to_response(b) for b in batches]
 
-    def get_dashboard_metrics(self) -> DashboardMetrics:
+    def get_dashboard_metrics(self, pharmacy_id: Optional[uuid.UUID] = None) -> DashboardMetrics:
         today = date.today()
         threshold = today + timedelta(days=30)
 
-        total_meds = self.db.execute(select(func.count(Medicine.id))).scalar() or 0
-        active_meds = self.db.execute(select(func.count(Medicine.id)).where(Medicine.is_active == True)).scalar() or 0
-        total_cats = self.db.execute(select(func.count(Category.id))).scalar() or 0
-        total_batches = self.db.execute(select(func.count(MedicineBatch.id)).where(MedicineBatch.is_active == True)).scalar() or 0
-        total_stock = self.db.execute(select(func.coalesce(func.sum(MedicineBatch.quantity), 0)).where(MedicineBatch.is_active == True)).scalar() or 0
+        med_q = select(func.count(Medicine.id))
+        active_med_q = select(func.count(Medicine.id)).where(Medicine.is_active == True)
+        cat_q = select(func.count(Category.id))
+        batch_q = select(func.count(MedicineBatch.id)).where(MedicineBatch.is_active == True)
+        stock_q = select(func.coalesce(func.sum(MedicineBatch.quantity), 0)).where(MedicineBatch.is_active == True)
+        exp_q = select(func.count(MedicineBatch.id)).where(MedicineBatch.is_active == True, MedicineBatch.expiry_date < today)
+        soon_q = select(func.count(MedicineBatch.id)).where(
+            MedicineBatch.is_active == True,
+            MedicineBatch.quantity > 0,
+            MedicineBatch.expiry_date >= today,
+            MedicineBatch.expiry_date <= threshold
+        )
 
-        # Expired batches
-        expired = self.db.execute(
-            select(func.count(MedicineBatch.id)).where(
-                MedicineBatch.is_active == True,
-                MedicineBatch.expiry_date < today
-            )
-        ).scalar() or 0
+        if pharmacy_id is not None:
+            med_q = med_q.where(Medicine.pharmacy_id == pharmacy_id)
+            active_med_q = active_med_q.where(Medicine.pharmacy_id == pharmacy_id)
+            cat_q = cat_q.where(Category.pharmacy_id == pharmacy_id)
+            batch_q = batch_q.where(MedicineBatch.pharmacy_id == pharmacy_id)
+            stock_q = stock_q.where(MedicineBatch.pharmacy_id == pharmacy_id)
+            exp_q = exp_q.where(MedicineBatch.pharmacy_id == pharmacy_id)
+            soon_q = soon_q.where(MedicineBatch.pharmacy_id == pharmacy_id)
 
-        # Expiring soon batches
-        expiring_soon = self.db.execute(
-            select(func.count(MedicineBatch.id)).where(
-                MedicineBatch.is_active == True,
-                MedicineBatch.quantity > 0,
-                MedicineBatch.expiry_date >= today,
-                MedicineBatch.expiry_date <= threshold
-            )
-        ).scalar() or 0
+        total_meds = self.db.execute(med_q).scalar() or 0
+        active_meds = self.db.execute(active_med_q).scalar() or 0
+        total_cats = self.db.execute(cat_q).scalar() or 0
+        total_batches = self.db.execute(batch_q).scalar() or 0
+        total_stock = self.db.execute(stock_q).scalar() or 0
+        expired = self.db.execute(exp_q).scalar() or 0
+        expiring_soon = self.db.execute(soon_q).scalar() or 0
 
-        # Low stock medicines (medicines where sum(batch qty) <= reorder_level)
-        all_meds = self.med_repo.list_all(limit=1000)[0]
+        all_meds = self.med_repo.list_all(limit=1000, pharmacy_id=pharmacy_id)[0]
         low_stock_count = 0
         for m in all_meds:
             stock = sum(b.quantity for b in m.batches if b.is_active and b.expiry_date >= today)
@@ -145,6 +157,28 @@ class InventoryService:
             expiring_soon_batches=expiring_soon,
             expired_batches=expired
         )
+
+    def get_inventory_manager_dashboard(self, pharmacy_id: Optional[uuid.UUID] = None) -> Dict[str, Any]:
+        """Dedicated Inventory Manager Dashboard metrics (tenant isolated)."""
+        metrics = self.get_dashboard_metrics(pharmacy_id=pharmacy_id)
+        po_q = self.db.query(PurchaseOrder).filter(PurchaseOrder.status.in_(["Pending", "Confirmed", "Shipped"]))
+        sup_q = self.db.query(Supplier).filter(Supplier.is_active == True)
+        if pharmacy_id is not None:
+            po_q = po_q.filter(PurchaseOrder.pharmacy_id == pharmacy_id)
+            sup_q = sup_q.filter(Supplier.pharmacy_id == pharmacy_id)
+
+        recent_movements = self.list_movements(pharmacy_id=pharmacy_id, limit=10)
+        return {
+            "total_inventory_items": metrics.active_medicines,
+            "total_stock_units": metrics.total_stock_units,
+            "total_batches": metrics.total_batches,
+            "low_stock_products": metrics.low_stock_medicines,
+            "expiring_products": metrics.expiring_soon_batches,
+            "expired_batches": metrics.expired_batches,
+            "pending_purchase_orders": po_q.count(),
+            "active_suppliers": sup_q.count(),
+            "recent_movements": recent_movements,
+        }
 
     def adjust_stock(
         self,
@@ -166,18 +200,23 @@ class InventoryService:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Batch with ID '{batch_id}' was not found"
             )
+        if pharmacy_id is not None and batch.pharmacy_id != pharmacy_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: cannot adjust stock of another pharmacy."
+            )
 
         old_qty = batch.current_stock
         diff = new_quantity - old_qty
         batch.current_stock = new_quantity
         self.db.commit()
 
-        # Record movement
         from app.repositories.stock_movement_repository import StockMovementRepository
         from app.repositories.audit_repository import AuditRepository
         stock_repo = StockMovementRepository(self.db)
         audit_repo = AuditRepository(self.db)
 
+        resolved_p_id = pharmacy_id or batch.pharmacy_id
         movement = stock_repo.record_movement(
             batch_id=batch.id,
             movement_type="ADJUSTMENT",
@@ -185,7 +224,7 @@ class InventoryService:
             balance_after=new_quantity,
             reason=reason.strip(),
             performed_by=performed_by,
-            pharmacy_id=pharmacy_id
+            pharmacy_id=resolved_p_id
         )
 
         audit_repo.log_action(
@@ -193,7 +232,8 @@ class InventoryService:
             "ADJUST_STOCK",
             "MedicineBatch",
             str(batch.id),
-            f"Physical adjustment on batch {batch.batch_number}: {old_qty} -> {new_quantity}. Reason: {reason}"
+            f"Physical adjustment on batch {batch.batch_number}: {old_qty} -> {new_quantity}. Reason: {reason}",
+            pharmacy_id=resolved_p_id
         )
 
         return {

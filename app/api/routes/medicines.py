@@ -3,6 +3,8 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
+from app.core.permissions import require_permission, resolve_tenant_pharmacy_id
+from app.models.user import User
 from app.services.medicine_service import MedicineService
 from app.api.schemas.medicine import MedicineCreate, MedicineUpdate, MedicineResponse
 
@@ -10,9 +12,14 @@ router = APIRouter(prefix="/api/v1/medicines", tags=["Medicines"])
 
 
 @router.post("", response_model=MedicineResponse, status_code=status.HTTP_201_CREATED)
-def create_medicine(payload: MedicineCreate, db: Session = Depends(get_db)):
+def create_medicine(
+    payload: MedicineCreate,
+    current_user: User = Depends(require_permission("medicines:write")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
     service = MedicineService(db)
-    return service.create_medicine(payload)
+    return service.create_medicine(payload, pharmacy_id=p_id)
 
 
 @router.get("", response_model=List[MedicineResponse])
@@ -22,38 +29,63 @@ def list_medicines(
     search: Optional[str] = Query(None, description="Search by name, code, or generic name"),
     category_id: Optional[uuid.UUID] = Query(None, description="Filter by Category"),
     is_active: Optional[bool] = Query(None, description="Filter by active status"),
+    pharmacy_id: Optional[str] = Query(None, description="Optional pharmacy filter (super_admin only)"),
+    current_user: User = Depends(require_permission("medicines:read")),
     db: Session = Depends(get_db)
 ):
+    p_id = resolve_tenant_pharmacy_id(current_user, pharmacy_id)
     service = MedicineService(db)
     medicines, _ = service.list_medicines(
         skip=skip,
         limit=limit,
         search=search,
         category_id=category_id,
-        is_active=is_active
+        is_active=is_active,
+        pharmacy_id=p_id
     )
     return medicines
 
 
 @router.get("/{medicine_id}", response_model=MedicineResponse)
-def get_medicine(medicine_id: uuid.UUID, db: Session = Depends(get_db)):
+def get_medicine(
+    medicine_id: uuid.UUID,
+    current_user: User = Depends(require_permission("medicines:read")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
     service = MedicineService(db)
-    return service.get_medicine(medicine_id)
+    return service.get_medicine(medicine_id, pharmacy_id=p_id)
 
 
 @router.put("/{medicine_id}", response_model=MedicineResponse)
-def update_medicine(medicine_id: uuid.UUID, payload: MedicineUpdate, db: Session = Depends(get_db)):
+def update_medicine(
+    medicine_id: uuid.UUID,
+    payload: MedicineUpdate,
+    current_user: User = Depends(require_permission("medicines:write")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
     service = MedicineService(db)
-    return service.update_medicine(medicine_id, payload)
+    return service.update_medicine(medicine_id, payload, pharmacy_id=p_id)
 
 
 @router.delete("/{medicine_id}", response_model=MedicineResponse)
-def deactivate_medicine(medicine_id: uuid.UUID, db: Session = Depends(get_db)):
+def deactivate_medicine(
+    medicine_id: uuid.UUID,
+    current_user: User = Depends(require_permission("medicines:write")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
     service = MedicineService(db)
-    return service.deactivate_medicine(medicine_id)
+    return service.deactivate_medicine(medicine_id, pharmacy_id=p_id)
 
 
 @router.delete("/{medicine_id}/hard", status_code=status.HTTP_200_OK)
-def hard_delete_medicine(medicine_id: uuid.UUID, db: Session = Depends(get_db)):
+def hard_delete_medicine(
+    medicine_id: uuid.UUID,
+    current_user: User = Depends(require_permission("medicines:write")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
     service = MedicineService(db)
-    return service.delete_medicine(medicine_id)
+    return service.delete_medicine(medicine_id, pharmacy_id=p_id)

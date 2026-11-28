@@ -12,9 +12,9 @@ class PolicyService:
         self.repo = PolicyRepository(db)
         self.audit = AuditRepository(db)
 
-    def seed_standard_policies_if_empty(self) -> None:
+    def seed_standard_policies_if_empty(self, pharmacy_id: Optional[uuid.UUID] = None) -> None:
         """Seeds initial healthcare SOPs and regulatory governance protocols if empty."""
-        existing = self.repo.list_policies(limit=1)
+        existing = self.repo.list_policies(limit=1, pharmacy_id=pharmacy_id)
         if existing:
             return
 
@@ -51,6 +51,7 @@ class PolicyService:
 
         for s in standards:
             pol = Policy(
+                pharmacy_id=pharmacy_id,
                 title=s["title"],
                 category=s["category"],
                 version=s["version"],
@@ -60,9 +61,14 @@ class PolicyService:
             )
             self.repo.create(pol)
 
-    def list_policies(self, search: Optional[str] = None, category: Optional[str] = None) -> List[Dict[str, Any]]:
-        self.seed_standard_policies_if_empty()
-        policies = self.repo.list_policies(search=search, category=category)
+    def list_policies(
+        self,
+        search: Optional[str] = None,
+        category: Optional[str] = None,
+        pharmacy_id: Optional[uuid.UUID] = None
+    ) -> List[Dict[str, Any]]:
+        self.seed_standard_policies_if_empty(pharmacy_id=pharmacy_id)
+        policies = self.repo.list_policies(search=search, category=category, pharmacy_id=pharmacy_id)
         return [
             {
                 "id": str(p.id),
@@ -78,7 +84,12 @@ class PolicyService:
             for p in policies
         ]
 
-    def create_policy(self, data: Dict[str, Any], actor: str = "Administrator") -> Dict[str, Any]:
+    def create_policy(
+        self,
+        data: Dict[str, Any],
+        actor: str = "Administrator",
+        pharmacy_id: Optional[uuid.UUID] = None
+    ) -> Dict[str, Any]:
         title = data.get("title", "").strip()
         content = data.get("content", "").strip()
         if not title:
@@ -87,6 +98,7 @@ class PolicyService:
             raise ValueError("Policy content / SOP text is required.")
 
         policy = Policy(
+            pharmacy_id=pharmacy_id,
             title=title,
             category=data.get("category", "Store Governance"),
             version=data.get("version", "1.0"),
@@ -95,13 +107,28 @@ class PolicyService:
             is_active=data.get("is_active", True)
         )
         created = self.repo.create(policy)
-        self.audit.log_action(actor, "CREATE_POLICY", "Policy", str(created.id), f"Created SOP policy: {created.title}")
+        self.audit.log_action(
+            actor,
+            "CREATE_POLICY",
+            "Policy",
+            str(created.id),
+            f"Created SOP policy: {created.title}",
+            pharmacy_id=pharmacy_id
+        )
         return {"id": str(created.id), "title": created.title}
 
-    def update_policy(self, policy_id: str, data: Dict[str, Any], actor: str = "Administrator") -> Dict[str, Any]:
+    def update_policy(
+        self,
+        policy_id: str,
+        data: Dict[str, Any],
+        actor: str = "Administrator",
+        pharmacy_id: Optional[uuid.UUID] = None
+    ) -> Dict[str, Any]:
         p = self.repo.get_by_id(uuid.UUID(policy_id))
         if not p:
             raise ValueError("Policy not found.")
+        if pharmacy_id is not None and p.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied: policy belongs to a different pharmacy.")
 
         if "title" in data and data["title"].strip():
             p.title = data["title"].strip()
@@ -117,12 +144,21 @@ class PolicyService:
             p.is_active = bool(data["is_active"])
 
         updated = self.repo.update(p)
-        self.audit.log_action(actor, "UPDATE_POLICY", "Policy", str(updated.id), f"Updated policy: {updated.title}")
+        self.audit.log_action(actor, "UPDATE_POLICY", "Policy", str(updated.id), f"Updated policy: {updated.title}", pharmacy_id=updated.pharmacy_id)
         return {"id": str(updated.id), "title": updated.title}
 
-    def delete_policy(self, policy_id: str, actor: str = "Administrator") -> None:
+    def delete_policy(
+        self,
+        policy_id: str,
+        actor: str = "Administrator",
+        pharmacy_id: Optional[uuid.UUID] = None
+    ) -> None:
         p = self.repo.get_by_id(uuid.UUID(policy_id))
         if not p:
             raise ValueError("Policy not found.")
+        if pharmacy_id is not None and p.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied: policy belongs to a different pharmacy.")
+        p_id = p.pharmacy_id
+        title = p.title
         self.repo.delete(p)
-        self.audit.log_action(actor, "DELETE_POLICY", "Policy", str(p.id), f"Deleted policy: {p.title}")
+        self.audit.log_action(actor, "DELETE_POLICY", "Policy", policy_id, f"Deleted policy: {title}", pharmacy_id=p_id)

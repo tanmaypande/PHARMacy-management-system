@@ -8,7 +8,7 @@ from app.models.prescription import Prescription
 from app.models.sale import Sale, SaleItem
 from app.models.medicine import Medicine
 from app.models.pharmacy import SupportTicket, Pharmacy
-from app.services.auth_service import hash_password
+from app.core.security import hash_password
 from app.repositories.audit_repository import AuditRepository
 
 
@@ -23,28 +23,34 @@ class CustomerPortalService:
         phone: str,
         email: str,
         address: str,
-        password: str
+        password: str,
+        pharmacy_id: Optional[str] = None
     ) -> Dict[str, Any]:
         existing_user = self.db.query(User).filter(User.username == email.strip().lower()).first()
         if existing_user:
             raise ValueError(f"An account with email '{email}' already exists.")
 
-        default_p = self.db.query(Pharmacy).first()
-        p_id = default_p.id if default_p else None
+        if pharmacy_id:
+            pharm = self.db.query(Pharmacy).filter(Pharmacy.id == uuid.UUID(str(pharmacy_id)), Pharmacy.status == "active").first()
+            if not pharm:
+                raise ValueError("Selected pharmacy is not valid or active.")
+            p_id = pharm.id
+        else:
+            default_p = self.db.query(Pharmacy).filter(Pharmacy.status == "active").first()
+            p_id = default_p.id if default_p else None
 
-        # 1. Create Patient record
         customer = Customer(
             name=name.strip(),
             phone=phone.strip(),
             email=email.strip().lower(),
             address=address.strip(),
+            loyalty_points=0,
             pharmacy_id=p_id
         )
         self.db.add(customer)
         self.db.commit()
         self.db.refresh(customer)
 
-        # 2. Create User Login
         user = User(
             username=email.strip().lower(),
             hashed_password=hash_password(password),
@@ -65,7 +71,8 @@ class CustomerPortalService:
             "PATIENT_REGISTRATION",
             "Customer",
             str(customer.id),
-            f"New patient self-registered: {name}"
+            f"New patient self-registered: {name}",
+            pharmacy_id=p_id
         )
         return {
             "customer_id": str(customer.id),
@@ -75,29 +82,117 @@ class CustomerPortalService:
         }
 
     def get_dashboard_metrics(self, customer_id: Optional[str] = None) -> Dict[str, Any]:
-        c_id = uuid.UUID(customer_id) if customer_id else None
-        if not c_id:
-            first_c = self.db.query(Customer).first()
-            c_id = first_c.id if first_c else None
+        if not customer_id:
+            return {
+                "active_prescriptions": 0,
+                "completed_orders": 0,
+                "total_spent": 0.0,
+                "loyalty_points": 0,
+                "recent_orders": [],
+                "recent_prescriptions": []
+            }
 
-        if not c_id:
-            return {"active_prescriptions": 0, "completed_orders": 0, "total_spent": 0.0}
+        c_id = uuid.UUID(str(customer_id))
+        cust = self.db.query(Customer).filter(Customer.id == c_id).first()
+        loyalty_pts = (cust.loyalty_points or 0) if cust else 0
 
-        rx_count = self.db.query(Prescription).filter(Prescription.customer_id == c_id).count()
-        orders_count = self.db.query(Sale).filter(Sale.customer_id == c_id).count()
-        total_spent = 0.0
-        sales = self.db.query(Sale).filter(Sale.customer_id == c_id).all()
-        for s in sales:
-            total_spent += float(s.total_amount)
+        rxs = (
+            self.db.query(Prescription)
+            .filter(Prescription.customer_id == c_id)
+            .order_by(Prescription.created_at.desc())
+            .all()
+        )
+        sales = (
+            self.db.query(Sale)
+            .filter(Sale.customer_id == c_id)
+            .order_by(Sale.created_at.desc())
+            .all()
+        )
+        total_spent = sum(float(s.total_amount) for s in sales)
 
         return {
-            "active_prescriptions": rx_count,
-            "completed_orders": orders_count,
-            "total_spent": round(total_spent, 2)
+            "active_prescriptions": len(rxs),
+            "completed_orders": len(sales),
+            "total_spent": round(total_spent, 2),
+            "loyalty_points": loyalty_pts,
+            "recent_orders": [
+                {
+                    "id": str(s.id),
+                    "invoice_number": s.invoice_number,
+                    "sale_date": s.created_at.strftime("%Y-%m-%d %H:%M"),
+                    "total_amount": float(s.total_amount),
+                    "payment_status": s.payment_status,
+                }
+                for s in sales[:5]
+            ],
+            "recent_prescriptions": [
+                {
+                    "id": str(r.id),
+                    "rx_number": r.prescription_number,
+                    "doctor_name": r.doctor_name,
+                    "status": r.status or "Pending",
+                    "created_at": r.created_at.strftime("%Y-%m-%d"),
+                }
+                for r in rxs[:5]
+            ]
         }
 
-    def get_available_catalog(self, search: Optional[str] = None) -> List[Dict[str, Any]]:
+    def get_my_profile(self, customer_id: uuid.UUID) -> Dict[str, Any]:
+        cust = self.db.query(Customer).filter(Customer.id == customer_id).first()
+        if not cust:
+            raise ValueError("Customer profile not found.")
+        pharm = self.db.query(Pharmacy).filter(Pharmacy.id == cust.pharmacy_id).first() if cust.pharmacy_id else None
+        return {
+            "customer_id": str(cust.id),
+            "name": cust.name,
+            "phone": cust.phone or "",
+            "email": cust.email or "",
+            "address": cust.address or "",
+            "loyalty_points": cust.loyalty_points or 0,
+            "pharmacy_name": pharm.name if pharm else "MediCare Pharmacy",
+            "member_since": cust.created_at.strftime("%Y-%m-%d")
+        }
+
+    def update_my_profile(
+        self,
+        customer_id: uuid.UUID,
+        user: User,
+        name: str,
+        phone: str,
+        email: str,
+        address: str
+    ) -> Dict[str, Any]:
+        cust = self.db.query(Customer).filter(Customer.id == customer_id).first()
+        if not cust:
+            raise ValueError("Customer profile not found.")
+        cust.name = name.strip()
+        cust.phone = phone.strip()
+        cust.email = email.strip()
+        cust.address = address.strip()
+
+        user.full_name = name.strip()
+        user.phone = phone.strip()
+        user.email = email.strip()
+        self.db.commit()
+
+        self.audit_repo.log_action(
+            user.username,
+            "UPDATE_MY_PROFILE",
+            "Customer",
+            str(cust.id),
+            "Customer updated personal profile details",
+            pharmacy_id=cust.pharmacy_id
+        )
+        return self.get_my_profile(customer_id)
+
+    def get_available_catalog(
+        self,
+        search: Optional[str] = None,
+        pharmacy_id: Optional[uuid.UUID] = None
+    ) -> List[Dict[str, Any]]:
         query = self.db.query(Medicine).filter(Medicine.is_active == True)
+        if pharmacy_id is not None:
+            query = query.filter(Medicine.pharmacy_id == pharmacy_id)
         if search:
             s = f"%{search.strip()}%"
             query = query.filter((Medicine.name.ilike(s)) | (Medicine.generic_name.ilike(s)))
@@ -105,8 +200,7 @@ class CustomerPortalService:
         meds = query.limit(50).all()
         result = []
         for m in meds:
-            # Check availability
-            avail_stock = sum(b.current_stock for b in m.batches if b.current_stock > 0)
+            avail_stock = sum(b.current_stock for b in m.batches if b.is_active and b.current_stock > 0)
             in_stock = avail_stock > 0
             price = float(m.batches[0].selling_price) if m.batches else 0.0
 
@@ -129,21 +223,19 @@ class CustomerPortalService:
         doctor_name: str,
         doctor_registration: Optional[str],
         notes: str,
-        actor_username: str = "customer"
+        actor_username: str = "customer",
+        pharmacy_id: Optional[uuid.UUID] = None
     ) -> Dict[str, Any]:
-        c_id = uuid.UUID(customer_id) if customer_id else None
-        if not c_id:
-            first_c = self.db.query(Customer).first()
-            c_id = first_c.id if first_c else None
-
-        if not c_id:
+        if not customer_id:
             raise ValueError("Patient profile is required to upload a prescription.")
+        c_id = uuid.UUID(str(customer_id))
+        cust = self.db.query(Customer).filter(Customer.id == c_id).first()
+        if not cust:
+            raise ValueError("Patient profile not found.")
 
-        default_p = self.db.query(Pharmacy).first()
-        p_id = default_p.id if default_p else None
-
+        p_id = pharmacy_id or cust.pharmacy_id
         seq = self.db.query(Prescription).count() + 1
-        rx_number = f"RX-WEB-{datetime.now(timezone.utc).year}-{seq:04d}"
+        rx_number = f"RX-WEB-{datetime.now(timezone.utc).year}-{seq:04d}-{uuid.uuid4().hex[:4].upper()}"
 
         rx = Prescription(
             prescription_number=rx_number,
@@ -164,7 +256,8 @@ class CustomerPortalService:
             "UPLOAD_PRESCRIPTION",
             "Prescription",
             str(rx.id),
-            f"Patient uploaded prescription {rx.prescription_number} for clinical review"
+            f"Patient uploaded prescription {rx.prescription_number} for clinical review",
+            pharmacy_id=p_id
         )
         return {
             "id": str(rx.id),
@@ -174,13 +267,9 @@ class CustomerPortalService:
         }
 
     def list_my_prescriptions(self, customer_id: Optional[str] = None) -> List[Dict[str, Any]]:
-        c_id = uuid.UUID(customer_id) if customer_id else None
-        if not c_id:
-            first_c = self.db.query(Customer).first()
-            c_id = first_c.id if first_c else None
-
-        if not c_id:
+        if not customer_id:
             return []
+        c_id = uuid.UUID(str(customer_id))
 
         rxs = (
             self.db.query(Prescription)
@@ -191,7 +280,7 @@ class CustomerPortalService:
         return [
             {
                 "id": str(r.id),
-                "rx_number": r.prescription_number,
+                "rx_number": r.prescription_number or f"RX-{str(r.id)[:8].upper()}",
                 "doctor_name": r.doctor_name,
                 "status": r.status or "Pending",
                 "notes": r.notes or "",
@@ -202,13 +291,9 @@ class CustomerPortalService:
         ]
 
     def list_my_orders(self, customer_id: Optional[str] = None) -> List[Dict[str, Any]]:
-        c_id = uuid.UUID(customer_id) if customer_id else None
-        if not c_id:
-            first_c = self.db.query(Customer).first()
-            c_id = first_c.id if first_c else None
-
-        if not c_id:
+        if not customer_id:
             return []
+        c_id = uuid.UUID(str(customer_id))
 
         sales = (
             self.db.query(Sale)
@@ -229,20 +314,53 @@ class CustomerPortalService:
             for s in sales
         ]
 
+    def get_my_invoice_detail(self, customer_id: uuid.UUID, sale_id: uuid.UUID) -> Dict[str, Any]:
+        sale = self.db.query(Sale).filter(Sale.id == sale_id, Sale.customer_id == customer_id).first()
+        if not sale:
+            raise ValueError("Invoice not found or access denied.")
+        return {
+            "id": str(sale.id),
+            "invoice_number": sale.invoice_number,
+            "customer_name": sale.customer_name,
+            "customer_phone": sale.customer_phone,
+            "subtotal": float(sale.subtotal),
+            "discount_percent": float(sale.discount_percent),
+            "discount_amount": float(sale.discount_amount),
+            "tax_percent": float(sale.tax_percent),
+            "tax_amount": float(sale.tax_amount),
+            "total_amount": float(sale.total_amount),
+            "payment_method": sale.payment_method,
+            "payment_status": sale.payment_status,
+            "cashier_name": sale.cashier_name,
+            "created_at": sale.created_at.isoformat(),
+            "items": [
+                {
+                    "medicine_name": it.medicine_name,
+                    "batch_number": it.batch_number,
+                    "quantity": it.quantity,
+                    "unit_price": float(it.unit_price),
+                    "subtotal": float(it.subtotal),
+                }
+                for it in sale.items
+            ]
+        }
+
     def submit_support_ticket(
         self,
         sender_name: str,
         sender_email: str,
         subject: str,
         message: str,
-        customer_id: Optional[str] = None
+        customer_id: Optional[str] = None,
+        pharmacy_id: Optional[uuid.UUID] = None
     ) -> Dict[str, Any]:
-        c_id = uuid.UUID(customer_id) if customer_id else None
-        default_p = self.db.query(Pharmacy).first()
-        p_id = default_p.id if default_p else None
+        p_id = pharmacy_id
+        if not p_id and customer_id:
+            cust = self.db.query(Customer).filter(Customer.id == uuid.UUID(str(customer_id))).first()
+            p_id = cust.pharmacy_id if cust else None
 
         seq = self.db.query(SupportTicket).count() + 1
-        tck_num = f"TCK-PAT-{seq:04d}"
+        tck_num = f"TCK-PAT-{seq:04d}-{uuid.uuid4().hex[:3].upper()}"
 
         ticket = SupportTicket(
             ticket_number=tck_num,

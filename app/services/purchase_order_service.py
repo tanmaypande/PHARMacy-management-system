@@ -7,7 +7,6 @@ from app.models.purchase_order import PurchaseOrder, PurchaseOrderItem
 from app.models.batch import MedicineBatch
 from app.models.medicine import Medicine
 from app.models.supplier import Supplier
-from app.models.purchase import Purchase, PurchaseItem
 from app.repositories.purchase_order_repository import PurchaseOrderRepository
 from app.repositories.stock_movement_repository import StockMovementRepository
 from app.repositories.audit_repository import AuditRepository
@@ -28,17 +27,27 @@ class PurchaseOrderService:
         pharmacy_id: Optional[str] = None,
         created_by: str = "inventory"
     ) -> Dict[str, Any]:
-        p_id = uuid.UUID(pharmacy_id) if pharmacy_id else None
-        s_id = uuid.UUID(supplier_id)
+        p_id = uuid.UUID(str(pharmacy_id)) if pharmacy_id else None
+        s_id = uuid.UUID(str(supplier_id))
 
-        # Generate unique PO number
+        supp = self.db.query(Supplier).filter(Supplier.id == s_id).first()
+        if not supp:
+            raise ValueError("Supplier not found.")
+        if p_id is not None and supp.pharmacy_id != p_id:
+            raise PermissionError("Access denied: supplier belongs to a different pharmacy.")
+
         seq = self.po_repo.count_orders() + 1
-        po_number = f"PO-{datetime.now(timezone.utc).year}-{seq:04d}"
+        po_number = f"PO-{datetime.now(timezone.utc).year}-{seq:04d}-{uuid.uuid4().hex[:4].upper()}"
 
         total_amount = Decimal("0.00")
         po_items = []
         for item in items:
             med_id = uuid.UUID(item["medicine_id"])
+            med = self.db.query(Medicine).filter(Medicine.id == med_id).first()
+            if not med:
+                raise ValueError(f"Medicine {med_id} not found.")
+            if p_id is not None and med.pharmacy_id != p_id:
+                raise PermissionError("Access denied: medicine belongs to a different pharmacy.")
             qty = int(item["quantity"])
             cost = Decimal(str(item["unit_cost_price"]))
             subtotal = cost * qty
@@ -56,7 +65,7 @@ class PurchaseOrderService:
 
         po = PurchaseOrder(
             po_number=po_number,
-            pharmacy_id=p_id,
+            pharmacy_id=p_id or supp.pharmacy_id,
             supplier_id=s_id,
             status="Pending",
             total_amount=total_amount,
@@ -70,7 +79,8 @@ class PurchaseOrderService:
             "CREATE_PURCHASE_ORDER",
             "PurchaseOrder",
             str(created.id),
-            f"Created wholesale order {created.po_number} to supplier (Total ₹{total_amount:.2f})"
+            f"Created wholesale order {created.po_number} to supplier (Total ₹{total_amount:.2f})",
+            pharmacy_id=created.pharmacy_id
         )
         return {
             "id": str(created.id),
@@ -85,16 +95,14 @@ class PurchaseOrderService:
         supplier_id: Optional[str] = None,
         status: Optional[str] = None
     ) -> List[Dict[str, Any]]:
-        p_id = uuid.UUID(pharmacy_id) if pharmacy_id else None
-        s_id = uuid.UUID(supplier_id) if supplier_id else None
+        p_id = uuid.UUID(str(pharmacy_id)) if pharmacy_id else None
+        s_id = uuid.UUID(str(supplier_id)) if supplier_id else None
         orders = self.po_repo.list_orders(pharmacy_id=p_id, supplier_id=s_id, status=status)
 
         result = []
         for o in orders:
-            supp_name = o.supplier.name if hasattr(o, "supplier") and o.supplier else "Unknown Supplier"
-            if not supp_name or supp_name == "Unknown Supplier":
-                supp = self.db.query(Supplier).filter(Supplier.id == o.supplier_id).first()
-                supp_name = supp.name if supp else "Wholesale Supplier"
+            supp = self.db.query(Supplier).filter(Supplier.id == o.supplier_id).first()
+            supp_name = supp.name if supp else "Wholesale Supplier"
 
             result.append({
                 "id": str(o.id),
@@ -110,10 +118,19 @@ class PurchaseOrderService:
             })
         return result
 
-    def get_order_details(self, po_id: str) -> Dict[str, Any]:
+    def get_order_details(
+        self,
+        po_id: str,
+        pharmacy_id: Optional[uuid.UUID] = None,
+        supplier_id: Optional[uuid.UUID] = None
+    ) -> Dict[str, Any]:
         po = self.po_repo.get_by_id(uuid.UUID(po_id))
         if not po:
             raise ValueError("Purchase Order not found.")
+        if pharmacy_id is not None and po.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied: purchase order belongs to a different pharmacy.")
+        if supplier_id is not None and po.supplier_id != supplier_id:
+            raise PermissionError("Access denied: purchase order belongs to a different supplier.")
 
         items_data = []
         for item in po.items:
@@ -149,11 +166,14 @@ class PurchaseOrderService:
         po_id: str,
         status: str,
         quotation_notes: str,
-        actor_username: str = "supplier"
+        actor_username: str = "supplier",
+        supplier_id: Optional[uuid.UUID] = None
     ) -> Dict[str, Any]:
         po = self.po_repo.get_by_id(uuid.UUID(po_id))
         if not po:
             raise ValueError("Purchase Order not found.")
+        if supplier_id is not None and po.supplier_id != supplier_id:
+            raise PermissionError("Access denied: cannot respond to another supplier's order.")
 
         valid_statuses = ["Confirmed", "Rejected", "Shipped"]
         if status not in valid_statuses:
@@ -168,7 +188,8 @@ class PurchaseOrderService:
             "SUPPLIER_RESPOND_PO",
             "PurchaseOrder",
             str(po.id),
-            f"Supplier responded to {po.po_number}: status={status}, notes={quotation_notes}"
+            f"Supplier responded to {po.po_number}: status={status}, notes={quotation_notes}",
+            pharmacy_id=po.pharmacy_id
         )
         return {
             "id": str(updated.id),
@@ -181,18 +202,16 @@ class PurchaseOrderService:
         self,
         po_id: str,
         received_batches: List[Dict[str, Any]],
-        actor_username: str = "inventory"
+        actor_username: str = "inventory",
+        pharmacy_id: Optional[uuid.UUID] = None
     ) -> Dict[str, Any]:
-        """
-        Cross-Panel Workflow B Completion:
-        Goods intake against PO -> creates/increments inventory batches,
-        logs StockMovement audit trail, and marks PO as 'Received'.
-        """
         po = self.po_repo.get_by_id(uuid.UUID(po_id))
         if not po:
             raise ValueError("Purchase Order not found.")
+        if pharmacy_id is not None and po.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied: purchase order belongs to a different pharmacy.")
 
-        # Update batches and stock
+        resolved_p_id = pharmacy_id or po.pharmacy_id
         for b_info in received_batches:
             med_id = uuid.UUID(b_info["medicine_id"])
             batch_num = b_info.get("batch_number", f"LOT-{datetime.now(timezone.utc).strftime('%m%d%H%M')}")
@@ -201,7 +220,6 @@ class PurchaseOrderService:
             selling = Decimal(str(b_info.get("selling_price", cost * Decimal("1.25"))))
             exp_date = datetime.strptime(b_info.get("expiry_date", "2027-12-31"), "%Y-%m-%d").date()
 
-            # Find or create batch
             batch = (
                 self.db.query(MedicineBatch)
                 .filter(MedicineBatch.medicine_id == med_id, MedicineBatch.batch_number == batch_num)
@@ -212,6 +230,7 @@ class PurchaseOrderService:
                 self.db.commit()
             else:
                 batch = MedicineBatch(
+                    pharmacy_id=resolved_p_id,
                     medicine_id=med_id,
                     batch_number=batch_num,
                     quantity=qty,
@@ -224,7 +243,6 @@ class PurchaseOrderService:
                 self.db.commit()
                 self.db.refresh(batch)
 
-            # Record TQM Stock Movement
             self.stock_repo.record_movement(
                 batch_id=batch.id,
                 movement_type="PURCHASE",
@@ -232,7 +250,7 @@ class PurchaseOrderService:
                 balance_after=batch.quantity,
                 reason=f"Received against wholesale {po.po_number}",
                 performed_by=actor_username,
-                pharmacy_id=po.pharmacy_id
+                pharmacy_id=resolved_p_id
             )
 
         po.status = "Received"
@@ -243,7 +261,8 @@ class PurchaseOrderService:
             "RECEIVE_PO_GOODS",
             "PurchaseOrder",
             str(po.id),
-            f"Received stock delivery for {po.po_number}. Inventory replenished."
+            f"Received stock delivery for {po.po_number}. Inventory replenished.",
+            pharmacy_id=resolved_p_id
         )
         return {
             "id": str(po.id),
