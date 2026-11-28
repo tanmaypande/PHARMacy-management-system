@@ -56,66 +56,75 @@ class MainWindow(ctk.CTk):
 
     ROLE_NAV_CONFIGS = {
         "super_admin": [
-            ("super_admin", "👑", "Super Admin", "Super Admin Console", "Multi-Tenant & System Governance"),
-            ("users", "👤", "Users & Roles", "System User Directory", "Multi-tenant user administration"),
-            ("settings", "⚙", "Settings", "System Settings", "System preferences and configurations"),
+            ("super_admin", "👑", "Dashboard", "Super Admin Console", "System-wide KPIs, multi-tenant revenue & analytics"),
+            ("pharmacies", "🏥", "Pharmacies", "Registered Pharmacies", "Approve, suspend, reject & manage pharmacies"),
+            ("users", "👤", "Pharmacy Owners", "System User Directory", "Manage pharmacy owners, global users & roles"),
+            ("licenses", "🎫", "Licenses", "Licenses & Subscriptions", "Manage pharmacy plans, expirations & statuses"),
+            ("reports", "📈", "System Reports", "System Analytics & Revenue", "Cross-pharmacy sales, inventory & analytics"),
+            ("audit_logs", "📜", "Audit Logs", "System-Wide Audit Logs", "Track all cross-tenant operational events"),
+            ("settings", "⚙", "Settings", "Global System Settings", "Platform configuration & preferences"),
         ],
         "owner": [
-            ("owner", "🏢", "Owner Dashboard", "Executive Business Dashboard", "P&L, operating expenses, and financial health"),
+            ("owner", "🏢", "Dashboard", "Executive Business Dashboard", "P&L, operating expenses, and financial health"),
             ("dashboard", "📊", "Operations", "Operational Dashboard", "Clinical KPIs & TQM Quality Safeguards"),
             ("medicines", "💊", "Medicines", "Medicines Formulary", "Master pharmaceutical items and formulations"),
             ("categories", "🗂", "Categories", "Drug Categories", "Therapeutic and clinical class grouping"),
             ("inventory", "📦", "Inventory", "Batch Inventory", "Lot tracking, expiry controls, and physical stock"),
-            ("sales", "🧾", "Sales & Billing", "Point of Sale & Dispensing", "Prescription fulfillment and counter billing"),
-            ("purchases", "🛒", "Purchases", "Inbound Purchases", "Wholesale purchase orders and receiving"),
             ("suppliers", "🏢", "Suppliers", "Wholesale Suppliers", "Pharmaceutical distributor registry"),
             ("customers", "👥", "Customers", "Patient Records", "Patient directory and medication profiles"),
+            ("sales", "🧾", "Sales", "Point of Sale & Dispensing", "Prescription fulfillment and counter billing"),
+            ("purchases", "🛒", "Purchases", "Inbound Purchases", "Wholesale purchase orders and receiving"),
             ("prescriptions", "📋", "Prescriptions", "Clinical Prescriptions", "Prescriber registry and Rx profile links"),
+            ("users", "👤", "Employees", "Employees & Permissions", "Manage pharmacy staff, roles & audit log"),
             ("reports", "📈", "Reports", "Financial & Sales Reports", "Sales summaries, inventory valuation, and exports"),
             ("tqm", "🛡️", "TQM Quality", "Total Quality Management", "Quality audits, CAPA actions, and compliance KPIs"),
             ("policies", "📜", "Policies & SOP", "Pharmacy Governance", "Standard Operating Procedures and storage rules"),
-            ("users", "👤", "Users & Roles", "Users & Permissions", "Role-Based Access Control (RBAC) & Audit Log"),
-            ("settings", "⚙", "Settings", "System Settings", "TQM Q12 Accessibility and interface preferences"),
+            ("settings", "⚙", "Settings", "Pharmacy Settings", "Dispensary profile, license & accessibility"),
         ],
         "admin": [
-            ("owner", "🏢", "Owner Dashboard", "Executive Business Dashboard", "P&L, operating expenses, and financial health"),
+            ("owner", "🏢", "Dashboard", "Executive Business Dashboard", "P&L, operating expenses, and financial health"),
             ("dashboard", "📊", "Operations", "Operational Dashboard", "Clinical KPIs & TQM Quality Safeguards"),
             ("medicines", "💊", "Medicines", "Medicines Formulary", "Master pharmaceutical items and formulations"),
             ("categories", "🗂", "Categories", "Drug Categories", "Therapeutic and clinical class grouping"),
             ("inventory", "📦", "Inventory", "Batch Inventory", "Lot tracking, expiry controls, and physical stock"),
-            ("sales", "🧾", "Sales & Billing", "Point of Sale & Dispensing", "Prescription fulfillment and counter billing"),
-            ("purchases", "🛒", "Purchases", "Inbound Purchases", "Wholesale purchase orders and receiving"),
             ("suppliers", "🏢", "Suppliers", "Wholesale Suppliers", "Pharmaceutical distributor registry"),
             ("customers", "👥", "Customers", "Patient Records", "Patient directory and medication profiles"),
+            ("sales", "🧾", "Sales", "Point of Sale & Dispensing", "Prescription fulfillment and counter billing"),
+            ("purchases", "🛒", "Purchases", "Inbound Purchases", "Wholesale purchase orders and receiving"),
             ("prescriptions", "📋", "Prescriptions", "Clinical Prescriptions", "Prescriber registry and Rx profile links"),
+            ("users", "👤", "Employees", "Employees & Permissions", "Manage pharmacy staff, roles & audit log"),
             ("reports", "📈", "Reports", "Financial & Sales Reports", "Sales summaries, inventory valuation, and exports"),
             ("tqm", "🛡️", "TQM Quality", "Total Quality Management", "Quality audits, CAPA actions, and compliance KPIs"),
             ("policies", "📜", "Policies & SOP", "Pharmacy Governance", "Standard Operating Procedures and storage rules"),
-            ("users", "👤", "Users & Roles", "Users & Permissions", "Role-Based Access Control (RBAC) & Audit Log"),
-            ("settings", "⚙", "Settings", "System Settings", "TQM Q12 Accessibility and interface preferences"),
+            ("settings", "⚙", "Settings", "Pharmacy Settings", "Dispensary profile, license & accessibility"),
         ],
         "pharmacist": [
-            ("pharmacist", "🩺", "Clinical Pharmacy", "Pharmacist Clinical Station", "Prescription verification, safety review, and dispensing"),
-            ("prescriptions", "📋", "Prescriptions", "Clinical Prescriptions", "Prescription archive and formulary links"),
+            ("pharmacist", "🩺", "Dashboard", "Pharmacist Clinical Station", "Prescription verification, safety review, and dispensing"),
             ("medicines", "💊", "Medicines", "Medicines Formulary", "Formulations, indications, and drug catalog"),
-            ("inventory", "📦", "Inventory", "Batch Inventory", "Batch expiry & stock inspection"),
+            ("inventory", "📦", "Stock & Expiry", "Batch Inventory", "Batch expiry alerts & stock inspection"),
             ("customers", "👥", "Patients", "Patient Directory", "Patient medication history and profiles"),
+            ("prescriptions", "📋", "Prescriptions", "Clinical Prescriptions", "Prescription archive and formulary links"),
+            ("sales", "🧾", "Dispensing", "Sales & Dispensing", "Dispense verified prescriptions & billing"),
             ("tqm", "🛡️", "TQM Quality", "Total Quality Management", "Quality audits, CAPA actions, and compliance KPIs"),
             ("policies", "📜", "Policies & SOP", "Pharmacy Governance", "Standard Operating Procedures and storage rules"),
             ("settings", "⚙", "Settings", "System Settings", "System preferences and accessibility"),
         ],
-        "cashier": [
-            ("cashier", "💳", "Cashier POS", "Counter Billing & Cashier Station", "Fast point-of-sale register, discounts, receipts & returns"),
-            ("sales", "🧾", "Sales History", "Sales & Invoices", "Invoice history and reprints"),
-            ("customers", "👥", "Customers", "Customer Lookup", "Customer directory"),
+        "inventory_manager": [
+            ("inventory_manager", "📦", "Dashboard", "Inventory Control & POs", "Stock levels, expiry tracking & wholesale purchase orders"),
+            ("medicines", "💊", "Medicines", "Medicines Formulary", "Master pharmaceutical items and formulations"),
+            ("categories", "🗂", "Categories", "Drug Categories", "Therapeutic and clinical class grouping"),
+            ("inventory", "📊", "Stock Management", "Batch Inventory", "Lot tracking, expiry controls, and physical stock"),
+            ("suppliers", "🏢", "Suppliers", "Wholesale Suppliers", "Pharmaceutical distributor registry"),
+            ("purchases", "🛒", "Purchases", "Inbound Purchases", "Wholesale purchase orders and receiving"),
+            ("stock_reports", "📈", "Stock Reports", "Inventory Valuation Reports", "Stock movement, expiry & valuation analysis"),
             ("settings", "⚙", "Settings", "System Settings", "System preferences"),
         ],
-        "inventory_manager": [
-            ("inventory_manager", "📦", "Wholesale PO & Audit", "Wholesale POs & Stock Movements", "Wholesale ordering, receiving, physical count adjustments & audit trail"),
-            ("inventory", "📊", "Batch Inventory", "Batch Inventory", "Lot tracking, expiry controls, and physical stock"),
-            ("medicines", "💊", "Medicines Master", "Medicines Formulary", "Master pharmaceutical items and formulations"),
-            ("categories", "🗂", "Categories", "Drug Categories", "Therapeutic and clinical class grouping"),
-            ("suppliers", "🏢", "Suppliers", "Wholesale Suppliers", "Pharmaceutical distributor registry"),
+        "cashier": [
+            ("cashier", "💳", "Dashboard", "Cashier & POS Station", "Counter billing, discounts, receipts & personal register"),
+            ("billing", "🧾", "Billing / POS", "Point of Sale Register", "Fast customer checkout & invoice creation"),
+            ("sales", "📑", "Sales", "Invoices & Receipts", "Print receipts and manage counter sales"),
+            ("customers", "👥", "Customers", "Customer Lookup", "Customer directory & loyalty points"),
+            ("transactions", "📜", "Transactions", "My Transaction History", "Your processed bills and collection total"),
             ("settings", "⚙", "Settings", "System Settings", "System preferences"),
         ],
         "supplier": [
@@ -123,7 +132,10 @@ class MainWindow(ctk.CTk):
             ("settings", "⚙", "Settings", "System Settings", "System preferences"),
         ],
         "customer": [
-            ("customer", "👤", "Patient Portal", "Patient & Customer Portal", "Formulary browsing, prescription upload, status tracking, and bills"),
+            ("customer", "👤", "Dashboard", "Patient & Customer Portal", "Your medicines, orders, prescriptions & loyalty rewards"),
+            ("my_profile", "🪪", "My Profile", "Personal Profile", "Manage your contact details & address"),
+            ("my_prescriptions", "📋", "My Prescriptions", "My Prescriptions", "Upload and track verified pharmacy prescriptions"),
+            ("my_orders", "🛍️", "My Orders", "My Orders & Bills", "Track orders and view your digital receipts"),
             ("settings", "⚙", "Settings", "System Settings", "System preferences"),
         ],
     }
@@ -307,6 +319,7 @@ class MainWindow(ctk.CTk):
 
     def _on_login_success(self, user_data: Dict[str, Any]):
         self.current_user = user_data
+        self.api_client.current_user = user_data
         role = str(user_data.get("role", "owner")).lower()
         self.nav_items = list(self.ROLE_NAV_CONFIGS.get(role, self.ROLE_NAV_CONFIGS["owner"]))
 
@@ -315,12 +328,13 @@ class MainWindow(ctk.CTk):
         new_width = 68 if self.is_sidebar_collapsed else 240
         self.grid_columnconfigure(0, weight=0, minsize=new_width)
 
-        # Update top header
+        # Update top header with full user identity + pharmacy scope
         self.top_header.set_user_visible(True)
         avatar = self.ROLE_ICONS.get(role, "🧑‍⚕️")
         name = user_data.get("full_name") or user_data.get("username", "Stakeholder")
         role_label = role.replace("_", " ").title()
-        self.top_header.set_user_info(name, role_label, avatar)
+        pharmacy_name = user_data.get("pharmacy_name") or ("Global Platform" if role == "super_admin" else "")
+        self.top_header.set_user_info(name, role_label, avatar, pharmacy_name=pharmacy_name)
 
         self._rebuild_nav_buttons()
 
@@ -329,9 +343,15 @@ class MainWindow(ctk.CTk):
         self.navigate(first_key)
 
     def _handle_logout(self):
+        try:
+            if getattr(self.api_client, "auth_token", None):
+                self.api_client.logout()
+        except Exception:
+            pass
         self.current_user = None
-        if hasattr(self.api_client, "token"):
-            self.api_client.token = None
+        self.nav_items = []
+        self.api_client.current_user = None
+        self.api_client.set_auth_token(None)
         self.sidebar.grid_remove()
         self.grid_columnconfigure(0, weight=0, minsize=0)
         self.top_header.set_title("MediCare Stakeholder Login", "Select or sign in with your stakeholder account")
@@ -489,9 +509,6 @@ class MainWindow(ctk.CTk):
             if kp_digit in "1234567890":
                 self._navigate_by_slot(kp_digit)
                 return "break"
-            if kp_digit in mapping:
-                self.navigate(mapping[kp_digit])
-                return "break"
 
         if keysym == "F1":
             self.show_shortcuts_modal()
@@ -572,7 +589,7 @@ class MainWindow(ctk.CTk):
                 self.current_view_widget._apply_filters()
             elif hasattr(self.current_view_widget, "_on_search"):
                 self.current_view_widget._on_search()
-        else:
+        elif self.is_route_allowed("medicines"):
             self.navigate("medicines")
             if hasattr(self.current_view_widget, "search_entry"):
                 self.current_view_widget.search_entry.delete(0, "end")
@@ -582,8 +599,19 @@ class MainWindow(ctk.CTk):
                 elif hasattr(self.current_view_widget, "_on_search"):
                     self.current_view_widget._on_search()
 
-    def navigate(self, key: str, open_add: bool = False):
+    def is_route_allowed(self, key: str) -> bool:
+        """Verify current logged-in stakeholder is permitted to open a sidebar route."""
+        if not self.current_user:
+            return False
+        allowed_keys = {item[0] for item in getattr(self, "nav_items", [])}
+        return key in allowed_keys
+
+    def navigate(self, key: str, open_add: bool = False) -> bool:
+        if self.current_user and not self.is_route_allowed(key):
+            return False
+
         self.current_view_key = key
+        role = str((self.current_user or {}).get("role", "owner")).lower()
 
         # Update TopHeader Title and Subtitle
         item_meta = next((item for item in self.nav_items if item[0] == key), None)
@@ -609,11 +637,30 @@ class MainWindow(ctk.CTk):
         if self.current_view_widget:
             self.current_view_widget.destroy()
 
-        # Instantiate new view
+        # Instantiate new view according to role + route key
         if key == "super_admin":
             self.current_view_widget = SuperAdminView(
                 self.view_container,
-                self.api_client
+                self.api_client,
+                initial_tab="System Analytics & Overview"
+            )
+        elif key == "pharmacies":
+            self.current_view_widget = SuperAdminView(
+                self.view_container,
+                self.api_client,
+                initial_tab="Registered Pharmacies"
+            )
+        elif key == "licenses":
+            self.current_view_widget = SuperAdminView(
+                self.view_container,
+                self.api_client,
+                initial_tab="Licenses & Subscriptions"
+            )
+        elif key == "audit_logs":
+            self.current_view_widget = SuperAdminView(
+                self.view_container,
+                self.api_client,
+                initial_tab="System-Wide Audit Logs"
             )
         elif key == "owner":
             self.current_view_widget = OwnerView(
@@ -629,7 +676,20 @@ class MainWindow(ctk.CTk):
         elif key == "cashier":
             self.current_view_widget = CashierView(
                 self.view_container,
-                self.api_client
+                self.api_client,
+                initial_tab="Point of Sale Register"
+            )
+        elif key == "billing":
+            self.current_view_widget = CashierView(
+                self.view_container,
+                self.api_client,
+                initial_tab="Point of Sale Register"
+            )
+        elif key == "transactions":
+            self.current_view_widget = CashierView(
+                self.view_container,
+                self.api_client,
+                initial_tab="My Transaction History"
             )
         elif key == "inventory_manager":
             self.current_view_widget = InventoryManagerView(
@@ -644,7 +704,26 @@ class MainWindow(ctk.CTk):
         elif key == "customer":
             self.current_view_widget = CustomerPortalView(
                 self.view_container,
-                self.api_client
+                self.api_client,
+                initial_tab="Dashboard & Catalog"
+            )
+        elif key == "my_profile":
+            self.current_view_widget = CustomerPortalView(
+                self.view_container,
+                self.api_client,
+                initial_tab="My Profile"
+            )
+        elif key == "my_prescriptions":
+            self.current_view_widget = CustomerPortalView(
+                self.view_container,
+                self.api_client,
+                initial_tab="My Prescriptions"
+            )
+        elif key == "my_orders":
+            self.current_view_widget = CustomerPortalView(
+                self.view_container,
+                self.api_client,
+                initial_tab="My Orders & Invoices"
             )
         elif key == "dashboard":
             self.current_view_widget = DashboardView(
@@ -655,7 +734,8 @@ class MainWindow(ctk.CTk):
         elif key == "medicines":
             self.current_view_widget = MedicineView(
                 self.view_container,
-                self.api_client
+                self.api_client,
+                read_only=(role in ("cashier", "customer"))
             )
         elif key == "categories":
             self.current_view_widget = CategoryView(
@@ -668,11 +748,18 @@ class MainWindow(ctk.CTk):
                 self.api_client
             )
         elif key == "settings":
-            self.current_view_widget = SettingsView(
-                self.view_container,
-                api_client=self.api_client,
-                on_theme_change=self._on_accessibility_change
-            )
+            if role == "super_admin":
+                self.current_view_widget = SuperAdminView(
+                    self.view_container,
+                    self.api_client,
+                    initial_tab="Global System Settings"
+                )
+            else:
+                self.current_view_widget = SettingsView(
+                    self.view_container,
+                    api_client=self.api_client,
+                    on_theme_change=self._on_accessibility_change
+                )
         elif key == "sales":
             self.current_view_widget = BillingView(
                 self.view_container,
@@ -699,9 +786,22 @@ class MainWindow(ctk.CTk):
                 self.api_client
             )
         elif key == "reports":
+            if role == "super_admin":
+                self.current_view_widget = SuperAdminView(
+                    self.view_container,
+                    self.api_client,
+                    initial_tab="System Analytics & Overview"
+                )
+            else:
+                self.current_view_widget = ReportsView(
+                    self.view_container,
+                    self.api_client
+                )
+        elif key == "stock_reports":
             self.current_view_widget = ReportsView(
                 self.view_container,
-                self.api_client
+                self.api_client,
+                valuation_only=True
             )
         elif key == "tqm":
             self.current_view_widget = TQMView(
@@ -722,6 +822,7 @@ class MainWindow(ctk.CTk):
         self.current_view_widget.grid(row=0, column=0, sticky="nsew")
         if open_add:
             self.after(120, self.trigger_new_record)
+        return True
 
     def _start_connection_monitor(self):
         def _loop():
@@ -736,27 +837,35 @@ class MainWindow(ctk.CTk):
                     else:
                         consecutive_offline = 0
 
-                    try:
-                        metrics = self.api_client.get_dashboard_metrics()
-                        low_stock = metrics.get("low_stock_medicines", 0)
-                        exp_soon = metrics.get("expiring_soon_batches", 0)
-                        alerts_list = []
-                        if low_stock > 0:
-                            alerts_list.append({
-                                "title": "Low Stock Notice",
-                                "badge": "REORDER",
-                                "variant": "danger",
-                                "message": f"{low_stock} pharmaceutical items have fallen below minimum reorder thresholds."
-                            })
-                        if exp_soon > 0:
-                            alerts_list.append({
-                                "title": "Near Expiry Batches",
-                                "badge": "EXPIRING",
-                                "variant": "warning",
-                                "message": f"{exp_soon} batches will expire within the next 30 days."
-                            })
-                    except Exception:
-                        alerts_list = []
+                    alerts_list = []
+                    cur_role = str((self.current_user or {}).get("role", "")).lower()
+                    cur_perms = set((self.current_user or {}).get("permissions", []) or [])
+                    can_poll_metrics = (
+                        bool(self.current_user)
+                        and bool(getattr(self.api_client, "auth_token", None))
+                        and ("dashboard:view" in cur_perms or cur_role in ("owner", "admin", "pharmacist", "inventory_manager"))
+                    )
+                    if can_poll_metrics:
+                        try:
+                            metrics = self.api_client.get_dashboard_metrics()
+                            low_stock = metrics.get("low_stock_medicines", 0)
+                            exp_soon = metrics.get("expiring_soon_batches", 0)
+                            if low_stock > 0:
+                                alerts_list.append({
+                                    "title": "Low Stock Notice",
+                                    "badge": "REORDER",
+                                    "variant": "danger",
+                                    "message": f"{low_stock} pharmaceutical items have fallen below minimum reorder thresholds."
+                                })
+                            if exp_soon > 0:
+                                alerts_list.append({
+                                    "title": "Near Expiry Batches",
+                                    "badge": "EXPIRING",
+                                    "variant": "warning",
+                                    "message": f"{exp_soon} batches will expire within the next 30 days."
+                                })
+                        except Exception:
+                            alerts_list = []
 
                     if not self._monitor_running:
                         break

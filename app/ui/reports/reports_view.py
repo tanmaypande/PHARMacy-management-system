@@ -17,9 +17,10 @@ from app.ui.components.stat_card import StatCard
 
 
 class ReportsView(ctk.CTkFrame):
-    def __init__(self, master, api_client: APIClient):
+    def __init__(self, master, api_client: APIClient, valuation_only: bool = False):
         super().__init__(master, fg_color="transparent")
         self.api_client = api_client
+        self.valuation_only = valuation_only
         self.chart_canvas = None
 
         self._build_ui()
@@ -32,16 +33,19 @@ class ReportsView(ctk.CTkFrame):
         title_box = ctk.CTkFrame(toolbar, fg_color="transparent")
         title_box.pack(side="left")
 
+        hdr_text = "📦 Inventory Stock & Valuation Reports" if self.valuation_only else "📈 TQM Quality Analytics & Executive Reports"
+        sub_text = "Real-time batch cost, retail valuation, and warehouse potential margin" if self.valuation_only else "Financial performance, inventory valuation, and Pareto quality indicators"
+
         ctk.CTkLabel(
             title_box,
-            text="📈 TQM Quality Analytics & Executive Reports",
+            text=hdr_text,
             font=accessibility_manager.get_font(18, weight="bold"),
             text_color=Theme.TEXT_MAIN
         ).pack(anchor="w")
 
         self.lbl_subtitle = ctk.CTkLabel(
             title_box,
-            text="Financial performance, inventory valuation, and Pareto quality indicators",
+            text=sub_text,
             font=accessibility_manager.get_font(12),
             text_color=Theme.TEXT_MUTED
         )
@@ -50,16 +54,17 @@ class ReportsView(ctk.CTkFrame):
         btn_row = ctk.CTkFrame(toolbar, fg_color="transparent")
         btn_row.pack(side="right")
 
-        self.btn_export = ctk.CTkButton(
-            btn_row,
-            text="📥 Export CSV",
-            width=120,
-            height=36,
-            fg_color=Theme.SECONDARY,
-            text_color=Theme.SECONDARY_TEXT,
-            command=self._export_csv
-        )
-        self.btn_export.pack(side="left", padx=5)
+        if not self.valuation_only:
+            self.btn_export = ctk.CTkButton(
+                btn_row,
+                text="📥 Export CSV",
+                width=120,
+                height=36,
+                fg_color=Theme.SECONDARY,
+                text_color=Theme.SECONDARY_TEXT,
+                command=self._export_csv
+            )
+            self.btn_export.pack(side="left", padx=5)
 
         ctk.CTkButton(
             btn_row,
@@ -75,10 +80,14 @@ class ReportsView(ctk.CTkFrame):
         cards_frame.pack(fill="x", padx=20, pady=(0, 15))
         cards_frame.grid_columnconfigure((0, 1, 2, 3), weight=1, uniform="c")
 
-        self.card_rev = StatCard(cards_frame, title="30-Day Revenue", value="₹0.00", icon="💰", variant="primary")
-        self.card_rev.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        if self.valuation_only:
+            self.card_rev = StatCard(cards_frame, title="Active Stock Lots", value="0", icon="🏷️", variant="primary")
+            self.card_profit = StatCard(cards_frame, title="Physical Stock Units", value="0", icon="📦", variant="success")
+        else:
+            self.card_rev = StatCard(cards_frame, title="30-Day Revenue", value="₹0.00", icon="💰", variant="primary")
+            self.card_profit = StatCard(cards_frame, title="Estimated Gross Margin", value="₹0.00", icon="📈", variant="success")
 
-        self.card_profit = StatCard(cards_frame, title="Estimated Gross Margin", value="₹0.00", icon="📈", variant="success")
+        self.card_rev.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         self.card_profit.grid(row=0, column=1, sticky="ew", padx=3)
 
         self.card_inventory = StatCard(cards_frame, title="Stock Cost Valuation", value="₹0.00", icon="📦", variant="info")
@@ -93,8 +102,10 @@ class ReportsView(ctk.CTkFrame):
 
     def load_data(self):
         def _fetch():
-            sales_rep = self.api_client.get_sales_report(days=30)
             inv_val = self.api_client.get_inventory_valuation()
+            if self.valuation_only:
+                return {}, inv_val
+            sales_rep = self.api_client.get_sales_report(days=30)
             return sales_rep, inv_val
 
         run_in_background(
@@ -106,14 +117,28 @@ class ReportsView(ctk.CTkFrame):
     def _on_loaded(self, result):
         sales_rep, inv_val = result
 
-        # Update cards
-        self.card_rev.update_value(f"₹{sales_rep.get('total_revenue', 0):,.2f}")
-        self.card_profit.update_value(f"₹{sales_rep.get('total_profit', 0):,.2f}")
+        if self.valuation_only:
+            self.card_rev.update_value(str(inv_val.get("total_batches", 0)))
+            self.card_profit.update_value(str(inv_val.get("total_units", 0)))
+        else:
+            self.card_rev.update_value(f"₹{sales_rep.get('total_revenue', 0):,.2f}")
+            self.card_profit.update_value(f"₹{sales_rep.get('total_profit', 0):,.2f}")
+
         self.card_inventory.update_value(f"₹{inv_val.get('total_cost_value', 0):,.2f}")
         self.card_retail.update_value(f"₹{inv_val.get('total_retail_value', 0):,.2f}")
 
-        # Render Chart
-        self._render_trend_chart(sales_rep.get("daily_trend", []))
+        if self.valuation_only:
+            for widget in self.chart_container.winfo_children():
+                widget.destroy()
+            margin = inv_val.get("potential_margin", 0.0)
+            ctk.CTkLabel(
+                self.chart_container,
+                text=f"📦 Warehouse Valuation Summary\n\nTotal Cost Value: ₹{inv_val.get('total_cost_value', 0):,.2f}\nTotal Retail Potential: ₹{inv_val.get('total_retail_value', 0):,.2f}\nProjected Inventory Margin: ₹{margin:,.2f}",
+                font=accessibility_manager.get_font(15, weight="bold"),
+                text_color=Theme.TEXT_MAIN
+            ).pack(expand=True, pady=40)
+        else:
+            self._render_trend_chart(sales_rep.get("daily_trend", []))
 
     def _render_trend_chart(self, daily_trend):
         for widget in self.chart_container.winfo_children():

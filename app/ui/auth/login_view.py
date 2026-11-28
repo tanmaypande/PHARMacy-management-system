@@ -98,12 +98,13 @@ class LoginView(ctk.CTkFrame):
 
         stakeholder_demos = [
             ("👑 Super Admin", "superadmin", "super123"),
-            ("🏢 Owner", "owner", "owner123"),
+            ("🏢 Owner A", "owner", "owner123"),
+            ("🏥 Owner B", "owner_b", "owner123"),
             ("💊 Pharmacist", "pharmacist", "pharma123"),
             ("🧾 Cashier", "cashier", "cashier123"),
             ("📦 Inventory", "inventory", "stock123"),
-            ("🚚 Supplier", "supplier", "vendor123"),
-            ("👤 Patient", "customer", "patient123"),
+            ("👤 Patient A", "customer", "patient123"),
+            ("👥 Patient B", "customer_b", "patient123"),
         ]
 
         row1 = ctk.CTkFrame(pills_frame, fg_color="transparent")
@@ -180,9 +181,10 @@ class RegisterPatientModal(ctk.CTkToplevel):
         super().__init__(parent)
         self.api_client = api_client
         self.on_registered = on_registered
+        self._pharmacy_map: Dict[str, str] = {}
 
         self.title("Patient Self-Registration")
-        self.geometry("460x520")
+        self.geometry("460x590")
         self.resizable(False, False)
         self.configure(fg_color=Theme.BG_APP)
         self.transient(parent)
@@ -195,6 +197,28 @@ class RegisterPatientModal(ctk.CTkToplevel):
         container.pack(fill="both", expand=True, padx=20, pady=20)
 
         ctk.CTkLabel(container, text="👤 Patient Registration", font=accessibility_manager.get_font(16, weight="bold"), text_color=Theme.TEXT_MAIN).pack(pady=(16, 12))
+
+        ctk.CTkLabel(container, text="Select Registered Pharmacy *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=30, pady=(4, 2))
+        pharmacy_labels: list[str] = []
+        try:
+            pharmacies = self.api_client.list_active_pharmacies_public() or []
+            for p in pharmacies:
+                label = f"{p.get('name', 'Pharmacy')} ({p.get('city', '')})".strip()
+                self._pharmacy_map[label] = str(p.get("id", ""))
+                pharmacy_labels.append(label)
+        except Exception:
+            pass
+        if not pharmacy_labels:
+            pharmacy_labels = ["MediCare Central Pharmacy (Default)"]
+
+        self.cmb_pharmacy = ctk.CTkOptionMenu(
+            container,
+            values=pharmacy_labels,
+            height=32,
+            font=accessibility_manager.get_font(12)
+        )
+        self.cmb_pharmacy.set(pharmacy_labels[0])
+        self.cmb_pharmacy.pack(fill="x", padx=30, pady=(0, 6))
 
         self.txt_name = self._make_field(container, "Full Name *", "Patient full name")
         self.txt_phone = self._make_field(container, "Phone Number *", "+91 98765 43210")
@@ -228,19 +252,24 @@ class RegisterPatientModal(ctk.CTkToplevel):
         email = self.txt_email.get().strip()
         address = self.txt_address.get().strip()
         password = self.txt_pwd.get().strip()
+        pharmacy_label = self.cmb_pharmacy.get()
+        pharmacy_id = self._pharmacy_map.get(pharmacy_label)
 
         if not name or not phone or not email or not password:
             self.lbl_err.configure(text="Please complete all required fields.")
             return
 
         try:
-            res = self.api_client.register_patient_account({
+            payload: Dict[str, Any] = {
                 "name": name,
                 "phone": phone,
                 "email": email,
                 "address": address,
                 "password": password
-            })
+            }
+            if pharmacy_id:
+                payload["pharmacy_id"] = pharmacy_id
+            res = self.api_client.register_patient_account(payload)
             self.destroy()
             self.on_registered(email, password)
         except Exception as e:

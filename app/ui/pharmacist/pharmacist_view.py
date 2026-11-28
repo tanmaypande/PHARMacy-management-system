@@ -54,13 +54,13 @@ class PharmacistView(ctk.CTkFrame):
         self.card_pending = StatCard(self.kpi_frame, title="Pending Verification", value="0", subtitle="Requires pharmacist review", icon="📋")
         self.card_pending.grid(row=0, column=0, sticky="nsew", padx=6)
 
-        self.card_verified = StatCard(self.kpi_frame, title="Verified for Dispensing", value="0", subtitle="Ready at counter", icon="✅")
+        self.card_verified = StatCard(self.kpi_frame, title="Today's Rx / Verified", value="0 / 0", subtitle="Daily clinical intake", icon="✅")
         self.card_verified.grid(row=0, column=1, sticky="nsew", padx=6)
 
-        self.card_dispensed = StatCard(self.kpi_frame, title="Dispensed Today", value="0", subtitle="Safely fulfilled", icon="💊")
+        self.card_dispensed = StatCard(self.kpi_frame, title="Medicines Dispensed", value="0", subtitle="Safely fulfilled", icon="💊")
         self.card_dispensed.grid(row=0, column=2, sticky="nsew", padx=6)
 
-        self.card_expiry = StatCard(self.kpi_frame, title="Near Expiry Batches", value="0", subtitle="Expiring within 30 days", icon="⚠️")
+        self.card_expiry = StatCard(self.kpi_frame, title="Low Stock / Near Expiry", value="0 / 0", subtitle="Clinical inventory alerts", icon="⚠️")
         self.card_expiry.grid(row=0, column=3, sticky="nsew", padx=6)
 
         # 3. Tab Navigation
@@ -70,10 +70,12 @@ class PharmacistView(ctk.CTkFrame):
         self.tab_queue = self.tabview.add("Prescriptions Review Queue")
         self.tab_history = self.tabview.add("Patient Medication Profiles")
         self.tab_batches = self.tabview.add("Formulary Batches & Expiry")
+        self.tab_recent_sales = self.tabview.add("Recent Pharmacy Sales")
 
         self._build_queue_tab()
         self._build_history_tab()
         self._build_batches_tab()
+        self._build_recent_sales_tab()
 
     def _build_queue_tab(self):
         tab = self.tab_queue
@@ -180,13 +182,32 @@ class PharmacistView(ctk.CTkFrame):
         self.tbl_batches = DataTable(tab, columns=cols)
         self.tbl_batches.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
 
+    def _build_recent_sales_tab(self):
+        tab = self.tab_recent_sales
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(0, weight=1)
+        cols = [
+            {"key": "invoice_number", "title": "Invoice #", "weight": 2, "align": "w"},
+            {"key": "customer_name", "title": "Patient", "weight": 2, "align": "w"},
+            {"key": "total_amount", "title": "Amount (₹)", "weight": 1, "align": "e"},
+            {"key": "payment_status", "title": "Status", "weight": 1, "align": "center"},
+            {"key": "created_at", "title": "Date", "weight": 2, "align": "center"},
+        ]
+        self.tbl_recent_sales = DataTable(tab, columns=cols)
+        self.tbl_recent_sales.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
+
     def load_data(self):
         try:
             metrics = self.api_client.get_pharmacist_dashboard()
             self.card_pending.update_value(str(metrics.get("pending_prescriptions", 0)))
-            self.card_verified.update_value(str(metrics.get("verified_prescriptions", 0)))
+            self.card_verified.update_value(f"{metrics.get('today_prescriptions', 0)} / {metrics.get('verified_prescriptions', 0)}")
             self.card_dispensed.update_value(str(metrics.get("dispensed_prescriptions", 0)))
-            self.card_expiry.update_value(str(metrics.get("near_expiry_batches", 0)))
+            self.card_expiry.update_value(f"{metrics.get('low_stock_alerts', 0)} / {metrics.get('near_expiry_batches', 0)}")
+
+            self.tbl_recent_sales.set_data([
+                {**s, "total_amount": f"₹{s.get('total_amount', 0):,.2f}"}
+                for s in metrics.get("recent_sales", [])
+            ])
 
             status_f = self.cmb_status_filter.get()
             rxs = self.api_client.list_pharmacist_prescriptions(status=status_f)

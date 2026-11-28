@@ -74,16 +74,16 @@ class InventoryManagerView(ctk.CTkFrame):
         for col in range(4):
             self.kpi_frame.grid_columnconfigure(col, weight=1)
 
-        self.card_units = StatCard(self.kpi_frame, title="Total Stock Units", value="0", subtitle="Physical dispensary count", icon="📦")
+        self.card_units = StatCard(self.kpi_frame, title="Inventory Items / Units", value="0 / 0", subtitle="Catalog & warehouse count", icon="📦")
         self.card_units.grid(row=0, column=0, sticky="nsew", padx=6)
 
-        self.card_batches = StatCard(self.kpi_frame, title="Active Batches", value="0", subtitle="Tracked lot numbers", icon="🏷️")
+        self.card_batches = StatCard(self.kpi_frame, title="Pending Purchase Orders", value="0", subtitle="Awaiting delivery / confirmation", icon="🛒")
         self.card_batches.grid(row=0, column=1, sticky="nsew", padx=6)
 
-        self.card_reorders = StatCard(self.kpi_frame, title="Low Stock Items", value="0", subtitle="Below reorder threshold", icon="⚠️")
+        self.card_reorders = StatCard(self.kpi_frame, title="Low Stock Products", value="0", subtitle="Below reorder threshold", icon="⚠️")
         self.card_reorders.grid(row=0, column=2, sticky="nsew", padx=6)
 
-        self.card_expired = StatCard(self.kpi_frame, title="Expired Batches", value="0", subtitle="Blocked from dispensing", icon="🚫")
+        self.card_expired = StatCard(self.kpi_frame, title="Expiring / Expired Lots", value="0 / 0", subtitle="Within 30d & quarantined", icon="🚫")
         self.card_expired.grid(row=0, column=3, sticky="nsew", padx=6)
 
         # 3. Tab Navigation
@@ -93,10 +93,12 @@ class InventoryManagerView(ctk.CTkFrame):
         self.tab_pos = self.tabview.add("Wholesale Purchase Orders")
         self.tab_movements = self.tabview.add("TQM Stock Movement Ledger")
         self.tab_inventory = self.tabview.add("Batch Inventory & Lots")
+        self.tab_suppliers = self.tabview.add("Supplier Overview")
 
         self._build_po_tab()
         self._build_movements_tab()
         self._build_inventory_tab()
+        self._build_suppliers_tab()
 
     def _build_po_tab(self):
         tab = self.tab_pos
@@ -171,14 +173,41 @@ class InventoryManagerView(ctk.CTkFrame):
         self.tbl_inventory = DataTable(tab, columns=cols)
         self.tbl_inventory.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
 
+    def _build_suppliers_tab(self):
+        tab = self.tab_suppliers
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(0, weight=1)
+        cols = [
+            {"key": "name", "title": "Supplier Company", "weight": 3, "align": "w"},
+            {"key": "contact_person", "title": "Contact Person", "weight": 2, "align": "w"},
+            {"key": "phone", "title": "Phone", "weight": 2, "align": "w"},
+            {"key": "email", "title": "Email", "weight": 2, "align": "w"},
+            {"key": "status", "title": "Status", "weight": 1, "align": "center"},
+        ]
+        self.tbl_suppliers = DataTable(tab, columns=cols)
+        self.tbl_suppliers.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
+
     def load_data(self):
         try:
-            # Metrics
-            metrics = self.api_client.get_dashboard_metrics()
-            self.card_units.update_value(str(metrics.get("total_stock_units", 0)))
-            self.card_batches.update_value(str(metrics.get("total_batches", 0)))
-            self.card_reorders.update_value(str(metrics.get("low_stock_medicines", 0)))
-            self.card_expired.update_value(str(metrics.get("expired_batches", 0)))
+            # Dedicated Inventory Manager Dashboard Metrics
+            metrics = self.api_client.get_inventory_manager_dashboard()
+            self.card_units.update_value(f"{metrics.get('total_inventory_items', 0)} / {metrics.get('total_stock_units', 0)}")
+            self.card_batches.update_value(str(metrics.get("pending_purchase_orders", 0)))
+            self.card_reorders.update_value(str(metrics.get("low_stock_products", 0)))
+            self.card_expired.update_value(f"{metrics.get('expiring_products', 0)} / {metrics.get('expired_batches', 0)}")
+
+            # Suppliers overview
+            supps = self.api_client.list_suppliers()
+            self.tbl_suppliers.set_data([
+                {
+                    "name": s.get("name", ""),
+                    "contact_person": s.get("contact_person") or "—",
+                    "phone": s.get("phone") or "—",
+                    "email": s.get("email") or "—",
+                    "status": "Active" if s.get("is_active") else "Inactive",
+                }
+                for s in supps
+            ])
 
             # POs
             st = self.cmb_po_status.get()

@@ -121,20 +121,31 @@ def test_mainwindow_pharmacist_panel(app_instance):
 
 
 def test_mainwindow_cashier_panel(app_instance):
-    """Verify login and navigation for Cashier / POS Panel."""
+    """Verify login, header pharmacy scope, and restricted navigation for Cashier / POS Panel."""
     demo_user = {
         "id": 4,
         "username": "cashier",
         "full_name": "Front Desk Billing Officer",
         "role": "cashier",
-        "email": "cashier@medicare.com"
+        "email": "cashier@medicare.com",
+        "pharmacy_name": "MediCare Central Pharmacy",
     }
     app_instance._on_login_success(demo_user)
     app_instance.update_idletasks()
 
     assert isinstance(app_instance.current_view_widget, CashierView)
     assert "cashier" in app_instance.nav_buttons
+    assert "billing" in app_instance.nav_buttons
     assert "sales" in app_instance.nav_buttons
+    assert "transactions" in app_instance.nav_buttons
+    assert "owner" not in app_instance.nav_buttons
+    assert "users" not in app_instance.nav_buttons
+    assert "MediCare Central Pharmacy" in app_instance.top_header.lbl_user_role.cget("text")
+
+    # Blocked from opening unauthorized modules programmatically or via shortcuts
+    assert app_instance.navigate("owner") is False
+    assert app_instance.navigate("users") is False
+    assert app_instance.current_view_key == "cashier"
 
 
 def test_mainwindow_inventory_manager_panel(app_instance):
@@ -144,7 +155,8 @@ def test_mainwindow_inventory_manager_panel(app_instance):
         "username": "inventory",
         "full_name": "Supply Chain & Warehouse Lead",
         "role": "inventory_manager",
-        "email": "inventory@medicare.com"
+        "email": "inventory@medicare.com",
+        "pharmacy_name": "MediCare Central Pharmacy",
     }
     app_instance._on_login_success(demo_user)
     app_instance.update_idletasks()
@@ -153,6 +165,9 @@ def test_mainwindow_inventory_manager_panel(app_instance):
     assert "inventory_manager" in app_instance.nav_buttons
     assert "inventory" in app_instance.nav_buttons
     assert "suppliers" in app_instance.nav_buttons
+    assert "stock_reports" in app_instance.nav_buttons
+    assert "sales" not in app_instance.nav_buttons
+    assert app_instance.navigate("sales") is False
 
 
 def test_mainwindow_supplier_panel(app_instance):

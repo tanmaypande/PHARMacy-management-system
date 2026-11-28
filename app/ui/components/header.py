@@ -239,13 +239,20 @@ class TopHeader(ctk.CTkFrame):
             )
             self.btn_logout.pack(side="left", padx=(8, 0))
 
-    def set_user_info(self, name: str, role_title: str, avatar_icon: str = "🧑‍⚕️"):
+    def set_user_info(
+        self,
+        name: str,
+        role_title: str,
+        avatar_icon: str = "🧑‍⚕️",
+        pharmacy_name: str = ""
+    ):
         if hasattr(self, "lbl_avatar"):
             self.lbl_avatar.configure(text=avatar_icon)
         if hasattr(self, "lbl_user_name"):
             self.lbl_user_name.configure(text=name)
         if hasattr(self, "lbl_user_role"):
-            self.lbl_user_role.configure(text=role_title)
+            subtitle = f"{role_title} • {pharmacy_name}" if pharmacy_name else role_title
+            self.lbl_user_role.configure(text=subtitle)
 
     def set_user_visible(self, visible: bool):
         if hasattr(self, "user_card"):

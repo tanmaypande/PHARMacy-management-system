@@ -293,9 +293,14 @@ class MedicineModal(ctk.CTkToplevel):
 
 
 class MedicineView(ctk.CTkFrame):
-    def __init__(self, master, api_client: APIClient):
+    def __init__(self, master, api_client: APIClient, read_only: Optional[bool] = None):
         super().__init__(master, fg_color="transparent")
         self.api_client = api_client
+        if read_only is None:
+            role = ((api_client.current_user or {}).get("role") or "").lower()
+            self.read_only = role in ("cashier", "customer")
+        else:
+            self.read_only = read_only
         self.raw_medicines: List[Dict[str, Any]] = []
 
         self._build_ui()
@@ -340,18 +345,19 @@ class MedicineView(ctk.CTkFrame):
             font=accessibility_manager.get_font(12, weight="bold")
         ).pack(side="left", padx=5)
 
-        ctk.CTkButton(
-            btn_row,
-            text="➕  Add Medicine",
-            width=145,
-            height=38,
-            corner_radius=Theme.RADIUS_PILL,
-            fg_color=Theme.ACCENT_LIME,
-            hover_color=Theme.ACCENT_LIME_HOVER,
-            text_color=Theme.ACCENT_LIME_TEXT,
-            command=self._open_add_modal,
-            font=accessibility_manager.get_font(12, weight="bold")
-        ).pack(side="left", padx=5)
+        if not self.read_only:
+            ctk.CTkButton(
+                btn_row,
+                text="➕  Add Medicine",
+                width=145,
+                height=38,
+                corner_radius=Theme.RADIUS_PILL,
+                fg_color=Theme.ACCENT_LIME,
+                hover_color=Theme.ACCENT_LIME_HOVER,
+                text_color=Theme.ACCENT_LIME_TEXT,
+                command=self._open_add_modal,
+                font=accessibility_manager.get_font(12, weight="bold")
+            ).pack(side="left", padx=5)
 
         # 3 KPI Summary Cards (Mockup 2)
         cards_row = ctk.CTkFrame(self, fg_color="transparent")
@@ -469,11 +475,16 @@ class MedicineView(ctk.CTkFrame):
             {"key": "is_active", "title": "Status", "weight": 1, "sortable": True, "formatter": self._format_status}
         ]
 
-        actions = [
-            {"icon": "👁 View", "width": 58, "command": self._view_details},
-            {"icon": "✏ Edit", "width": 54, "command": self._open_edit_modal},
-            {"icon": "🗑 Delete", "width": 68, "fg_color": Theme.DANGER_BG, "hover_color": "#FCA5A5", "text_color": Theme.DANGER_TEXT, "command": self._prompt_delete}
-        ]
+        if self.read_only:
+            actions = [
+                {"icon": "👁 View", "width": 58, "command": self._view_details},
+            ]
+        else:
+            actions = [
+                {"icon": "👁 View", "width": 58, "command": self._view_details},
+                {"icon": "✏ Edit", "width": 54, "command": self._open_edit_modal},
+                {"icon": "🗑 Delete", "width": 68, "fg_color": Theme.DANGER_BG, "hover_color": "#FCA5A5", "text_color": Theme.DANGER_TEXT, "command": self._prompt_delete}
+            ]
 
         self.table = DataTable(
             self,
