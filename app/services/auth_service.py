@@ -1,21 +1,16 @@
-import hashlib
-from typing import Optional, List, Dict, Any
+"""
+Authentication, Session Management & RBAC User Provisioning Service.
+"""
+import uuid
+from typing import Optional, List, Dict, Any, Tuple
 from datetime import datetime, timezone
 from sqlalchemy.orm import Session
-from app.models.user import User
+
+from app.models.user import User, UserSession
+from app.models.pharmacy import Pharmacy
 from app.repositories.user_repository import UserRepository
 from app.repositories.audit_repository import AuditRepository
-import uuid
-
-
-def hash_password(password: str) -> str:
-    """Secure SHA-256 password hash with project salt."""
-    salt = "medicare_pms_salt_tqm_2026"
-    return hashlib.sha256(f"{salt}{password}".encode("utf-8")).hexdigest()
-
-
-def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return hash_password(plain_password) == hashed_password
+from app.core.security import hash_password, verify_password, create_access_token
 
 
 class AuthService:
@@ -28,48 +23,158 @@ class AuthService:
         """TQM Error Prevention: Guarantees at least one admin account exists on initial boot."""
         users = self.user_repo.list_users(limit=1)
         if not users:
+            default_pharmacy = self.db.query(Pharmacy).first()
             admin_user = User(
                 username="admin",
                 hashed_password=hash_password("admin123"),
                 full_name="Dr. Pharmacist (Admin)",
                 role="admin",
+                pharmacy_id=default_pharmacy.id if default_pharmacy else None,
                 is_active=True
             )
             self.user_repo.create(admin_user)
-            self.audit_repo.log_action("system", "INITIAL_SEED", "User", str(admin_user.id), "Created initial default admin account")
+            self.audit_repo.log_action(
+                "system",
+                "INITIAL_SEED",
+                "User",
+                str(admin_user.id),
+                "Created initial default admin account"
+            )
 
-    def authenticate_user(self, username: str, password: str) -> Optional[Dict[str, Any]]:
-        user = self.user_repo.get_by_username(username.strip())
-        if not user or not user.is_active:
-            return None
-        if not verify_password(password, user.hashed_password):
-            return None
-
-        # Update last login
-        user.last_login = datetime.now(timezone.utc)
-        self.user_repo.update(user)
-        self.audit_repo.log_action(user.username, "LOGIN", "User", str(user.id), "Successful login")
-
+    def _serialize_user(self, user: User) -> Dict[str, Any]:
+        pharmacy_name = "Global System"
+        if user.pharmacy_id:
+            pharm = self.db.query(Pharmacy).filter(Pharmacy.id == user.pharmacy_id).first()
+            if pharm:
+                pharmacy_name = pharm.name
         return {
             "id": str(user.id),
             "username": user.username,
             "full_name": user.full_name,
             "role": user.role,
             "pharmacy_id": str(user.pharmacy_id) if user.pharmacy_id else None,
+            "pharmacy_name": pharmacy_name,
             "supplier_id": str(user.supplier_id) if user.supplier_id else None,
             "customer_id": str(user.customer_id) if user.customer_id else None,
             "email": user.email,
             "phone": user.phone,
-            "is_active": user.is_active
+            "is_active": user.is_active,
+            "last_login": user.last_login.isoformat() if user.last_login else None,
         }
 
-    def reset_password(self, username: str, new_password: str, actor_username: str = "system") -> Dict[str, Any]:
+    def authenticate_user(self, username: str, password: str) -> Optional[Dict[str, Any]]:
+        """Authenticates credentials and returns user profile dict (legacy signature preserved)."""
+        user = self.user_repo.get_by_username(username.strip())
+        if not user or not user.is_active:
+            return None
+        if not verify_password(password, user.hashed_password):
+            return None
+
+        # Check pharmacy status for tenant-bound users
+        if user.role != "super_admin" and user.pharmacy_id:
+            pharm = self.db.query(Pharmacy).filter(Pharmacy.id == user.pharmacy_id).first()
+            if pharm and pharm.status.lower() != "active":
+                return None
+
+        user.last_login = datetime.now(timezone.utc)
+        self.user_repo.update(user)
+        self.audit_repo.log_action(
+            user.username,
+            "LOGIN",
+            "User",
+            str(user.id),
+            f"Successful login (role={user.role})",
+            pharmacy_id=user.pharmacy_id
+        )
+        return self._serialize_user(user)
+
+    def login_with_token(self, username: str, password: str) -> Optional[Tuple[Dict[str, Any], str]]:
+        """
+        Authenticates user, creates a revocable server-side UserSession,
+        and returns (user_dict, access_token).
+        """
+        user = self.user_repo.get_by_username(username.strip())
+        if not user:
+            return None
+        if not user.is_active:
+            raise ValueError("Account is inactive or deactivated.")
+        if not verify_password(password, user.hashed_password):
+            return None
+
+        if user.role != "super_admin" and user.pharmacy_id:
+            pharm = self.db.query(Pharmacy).filter(Pharmacy.id == user.pharmacy_id).first()
+            if pharm and pharm.status.lower() != "active":
+                raise ValueError(f"Pharmacy '{pharm.name}' is currently {pharm.status}.")
+
+        token, jti, expires_at = create_access_token(
+            user_id=str(user.id),
+            username=user.username,
+            role=user.role,
+            pharmacy_id=str(user.pharmacy_id) if user.pharmacy_id else None,
+        )
+
+        session_rec = UserSession(
+            jti=jti,
+            user_id=user.id,
+            is_revoked=False,
+            expires_at=expires_at
+        )
+        self.db.add(session_rec)
+
+        user.last_login = datetime.now(timezone.utc)
+        self.db.commit()
+        self.db.refresh(user)
+
+        self.audit_repo.log_action(
+            user.username,
+            "LOGIN",
+            "User",
+            str(user.id),
+            f"Issued authenticated session for role={user.role}",
+            pharmacy_id=user.pharmacy_id
+        )
+
+        return self._serialize_user(user), token
+
+    def logout_session(self, jti: str, user: User) -> Dict[str, Any]:
+        """Revokes the active JWT session in PostgreSQL so the token cannot be reused."""
+        session_rec = self.db.query(UserSession).filter(UserSession.jti == jti).first()
+        if session_rec:
+            session_rec.is_revoked = True
+            self.db.commit()
+
+        self.audit_repo.log_action(
+            user.username,
+            "LOGOUT",
+            "UserSession",
+            str(user.id),
+            "User logged out; session revoked.",
+            pharmacy_id=user.pharmacy_id
+        )
+        return {"status": "success", "message": "Session logged out and invalidated."}
+
+    def reset_password(
+        self,
+        username: str,
+        new_password: str,
+        actor_username: str = "system",
+        pharmacy_id: Optional[uuid.UUID] = None
+    ) -> Dict[str, Any]:
         user = self.user_repo.get_by_username(username.strip())
         if not user:
             raise ValueError(f"User '{username}' was not found.")
+        if pharmacy_id and user.pharmacy_id != pharmacy_id:
+            raise ValueError("Cannot reset password for user outside your pharmacy.")
         user.hashed_password = hash_password(new_password)
         self.user_repo.update(user)
-        self.audit_repo.log_action(actor_username, "RESET_PASSWORD", "User", str(user.id), f"Password reset for {user.username}")
+        self.audit_repo.log_action(
+            actor_username,
+            "RESET_PASSWORD",
+            "User",
+            str(user.id),
+            f"Password reset for {user.username}",
+            pharmacy_id=user.pharmacy_id
+        )
         return {"id": str(user.id), "username": user.username, "message": "Password updated successfully."}
 
     def create_user(
@@ -89,9 +194,9 @@ class AuthService:
         if existing:
             raise ValueError(f"Username '{username}' already exists.")
 
-        p_id = uuid.UUID(pharmacy_id) if pharmacy_id else None
-        s_id = uuid.UUID(supplier_id) if supplier_id else None
-        c_id = uuid.UUID(customer_id) if customer_id else None
+        p_id = uuid.UUID(str(pharmacy_id)) if pharmacy_id else None
+        s_id = uuid.UUID(str(supplier_id)) if supplier_id else None
+        c_id = uuid.UUID(str(customer_id)) if customer_id else None
 
         user = User(
             username=username.strip(),
@@ -106,34 +211,111 @@ class AuthService:
             is_active=True
         )
         created = self.user_repo.create(user)
-        self.audit_repo.log_action(actor_username, "CREATE_USER", "User", str(created.id), f"Created user {created.username} with role {created.role}")
-        return {
-            "id": str(created.id),
-            "username": created.username,
-            "full_name": created.full_name,
-            "role": created.role,
-            "is_active": created.is_active
-        }
+        self.audit_repo.log_action(
+            actor_username,
+            "CREATE_USER",
+            "User",
+            str(created.id),
+            f"Created user {created.username} with role {created.role}",
+            pharmacy_id=p_id
+        )
+        return self._serialize_user(created)
 
-    def list_users(self) -> List[Dict[str, Any]]:
-        users = self.user_repo.list_users()
-        return [
-            {
-                "id": str(u.id),
-                "username": u.username,
-                "full_name": u.full_name,
-                "role": u.role,
-                "is_active": u.is_active,
-                "last_login": u.last_login.isoformat() if u.last_login else None
-            }
-            for u in users
-        ]
+    def list_users(self, pharmacy_id: Optional[uuid.UUID] = None) -> List[Dict[str, Any]]:
+        """Lists users, strictly filtered by pharmacy_id when provided."""
+        query = self.db.query(User)
+        if pharmacy_id is not None:
+            query = query.filter(User.pharmacy_id == pharmacy_id)
+        users = query.order_by(User.created_at.asc()).all()
+        return [self._serialize_user(u) for u in users]
 
-    def toggle_user_active(self, user_id: str, actor_username: str = "system") -> Dict[str, Any]:
+    def update_user(
+        self,
+        user_id: str,
+        data: Dict[str, Any],
+        actor_username: str = "system",
+        scoped_pharmacy_id: Optional[uuid.UUID] = None
+    ) -> Dict[str, Any]:
         user = self.user_repo.get_by_id(uuid.UUID(user_id))
         if not user:
             raise ValueError("User not found.")
+        if scoped_pharmacy_id and user.pharmacy_id != scoped_pharmacy_id:
+            raise ValueError("Access denied: user belongs to a different pharmacy.")
+
+        if "full_name" in data and data["full_name"]:
+            user.full_name = data["full_name"].strip()
+        if "email" in data:
+            user.email = data["email"]
+        if "phone" in data:
+            user.phone = data["phone"]
+        if "role" in data and data["role"]:
+            new_role = data["role"].strip().lower()
+            if scoped_pharmacy_id and new_role == "super_admin":
+                raise ValueError("Pharmacy owner cannot assign super_admin role.")
+            user.role = new_role
+        if "password" in data and data["password"]:
+            user.hashed_password = hash_password(data["password"])
+
+        updated = self.user_repo.update(user)
+        self.audit_repo.log_action(
+            actor_username,
+            "UPDATE_USER",
+            "User",
+            str(updated.id),
+            f"Updated user {updated.username} (role={updated.role})",
+            pharmacy_id=updated.pharmacy_id
+        )
+        return self._serialize_user(updated)
+
+    def delete_user(
+        self,
+        user_id: str,
+        actor_username: str = "system",
+        scoped_pharmacy_id: Optional[uuid.UUID] = None
+    ) -> None:
+        user = self.user_repo.get_by_id(uuid.UUID(user_id))
+        if not user:
+            raise ValueError("User not found.")
+        if scoped_pharmacy_id and user.pharmacy_id != scoped_pharmacy_id:
+            raise ValueError("Access denied: user belongs to a different pharmacy.")
+        if user.username == actor_username:
+            raise ValueError("Cannot delete your own active account.")
+
+        p_id = user.pharmacy_id
+        uname = user.username
+        self.user_repo.delete(user)
+        self.audit_repo.log_action(
+            actor_username,
+            "DELETE_USER",
+            "User",
+            user_id,
+            f"Deleted user {uname}",
+            pharmacy_id=p_id
+        )
+
+    def toggle_user_active(
+        self,
+        user_id: str,
+        actor_username: str = "system",
+        scoped_pharmacy_id: Optional[uuid.UUID] = None
+    ) -> Dict[str, Any]:
+        user = self.user_repo.get_by_id(uuid.UUID(user_id))
+        if not user:
+            raise ValueError("User not found.")
+        if scoped_pharmacy_id and user.pharmacy_id != scoped_pharmacy_id:
+            raise ValueError("Access denied: user belongs to a different pharmacy.")
         user.is_active = not user.is_active
         updated = self.user_repo.update(user)
-        self.audit_repo.log_action(actor_username, "TOGGLE_USER_ACTIVE", "User", str(updated.id), f"Active state set to {updated.is_active}")
+        if not updated.is_active:
+            # Revoke active sessions immediately when disabled
+            self.db.query(UserSession).filter(UserSession.user_id == updated.id).update({"is_revoked": True})
+            self.db.commit()
+        self.audit_repo.log_action(
+            actor_username,
+            "TOGGLE_USER_ACTIVE",
+            "User",
+            str(updated.id),
+            f"Active state set to {updated.is_active}",
+            pharmacy_id=updated.pharmacy_id
+        )
         return {"id": str(updated.id), "username": updated.username, "is_active": updated.is_active}

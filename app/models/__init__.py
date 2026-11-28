@@ -7,7 +7,7 @@ from app.models.supplier import Supplier
 from app.models.batch import MedicineBatch
 from app.models.customer import Customer
 from app.models.sale import Sale, SaleItem
-from app.models.user import User, AuditLog
+from app.models.user import User, AuditLog, UserSession
 from app.models.purchase import Purchase, PurchaseItem
 from app.models.prescription import Prescription
 from app.models.store_setting import StoreSetting
@@ -34,6 +34,7 @@ __all__ = [
     "SaleItem",
     "User",
     "AuditLog",
+    "UserSession",
     "Purchase",
     "PurchaseItem",
     "Prescription",

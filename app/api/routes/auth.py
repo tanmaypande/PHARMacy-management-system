@@ -1,9 +1,19 @@
+from typing import List, Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-from typing import List, Dict, Any
-from app.core.database import get_db
-from app.services.auth_service import AuthService
 from pydantic import BaseModel
+
+from app.core.database import get_db
+from app.core.authentication import get_current_user
+from app.core.permissions import (
+    normalize_role,
+    require_roles,
+    resolve_tenant_pharmacy_id,
+    ROLE_PERMISSIONS,
+    get_role_permissions_matrix,
+)
+from app.models.user import User
+from app.services.auth_service import AuthService
 
 router = APIRouter(prefix="/api/v1/auth", tags=["Authentication & RBAC"])
 
@@ -18,29 +28,112 @@ class CreateUserRequest(BaseModel):
     password: str
     full_name: str
     role: str = "cashier"
+    pharmacy_id: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
+
+
+class UpdateUserRequest(BaseModel):
+    full_name: Optional[str] = None
+    role: Optional[str] = None
+    password: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
 
 
 @router.post("/login")
 def login(req: LoginRequest, db: Session = Depends(get_db)):
     auth_svc = AuthService(db)
-    user_info = auth_svc.authenticate_user(req.username, req.password)
-    if not user_info:
+    try:
+        res = auth_svc.login_with_token(req.username, req.password)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(e)
+        )
+
+    if not res:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid username or password, or account inactive."
+            detail="Invalid username or password."
         )
-    return {"status": "success", "user": user_info}
+    user_info, token = res
+    norm_role = normalize_role(user_info["role"])
+    user_info["permissions"] = sorted(list(ROLE_PERMISSIONS.get(norm_role, set())))
+    return {
+        "status": "success",
+        "access_token": token,
+        "token_type": "bearer",
+        "user": user_info
+    }
+
+
+@router.post("/logout")
+def logout(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    auth_svc = AuthService(db)
+    jti = getattr(current_user, "_current_jti", "")
+    return auth_svc.logout_session(jti, current_user)
+
+
+@router.get("/me")
+def get_me(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    auth_svc = AuthService(db)
+    user_info = auth_svc._serialize_user(current_user)
+    norm_role = normalize_role(user_info["role"])
+    user_info["permissions"] = sorted(list(ROLE_PERMISSIONS.get(norm_role, set())))
+    return user_info
+
+
+@router.get("/roles")
+def list_roles_and_permissions(
+    current_user: User = Depends(require_roles("super_admin", "owner"))
+):
+    return get_role_permissions_matrix()
 
 
 @router.post("/users")
-def create_user(req: CreateUserRequest, db: Session = Depends(get_db)):
+def create_user(
+    req: CreateUserRequest,
+    current_user: User = Depends(require_roles("super_admin", "owner")),
+    db: Session = Depends(get_db)
+):
     auth_svc = AuthService(db)
+    norm_actor_role = normalize_role(current_user.role)
+    req_role = req.role.strip().lower()
+
+    if norm_actor_role != "super_admin":
+        if req_role == "super_admin":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Pharmacy owners cannot create Super Admin accounts."
+            )
+        # Prevent cross-pharmacy user provisioning
+        target_pharmacy_id = resolve_tenant_pharmacy_id(current_user, req.pharmacy_id)
+        allowed_staff_roles = {"owner", "pharmacist", "inventory_manager", "cashier", "supplier", "customer", "admin"}
+        if req_role not in allowed_staff_roles:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unsupported role '{req.role}'."
+            )
+    else:
+        target_pharmacy_id = resolve_tenant_pharmacy_id(current_user, req.pharmacy_id)
+
     try:
         user = auth_svc.create_user(
             username=req.username,
             password=req.password,
             full_name=req.full_name,
-            role=req.role
+            role=req_role,
+            pharmacy_id=str(target_pharmacy_id) if target_pharmacy_id else None,
+            email=req.email,
+            phone=req.phone,
+            actor_username=current_user.username
         )
         return user
     except ValueError as e:
@@ -48,16 +141,74 @@ def create_user(req: CreateUserRequest, db: Session = Depends(get_db)):
 
 
 @router.get("/users")
-def list_users(db: Session = Depends(get_db)):
+def list_users(
+    pharmacy_id: Optional[str] = None,
+    current_user: User = Depends(require_roles("super_admin", "owner")),
+    db: Session = Depends(get_db)
+):
     auth_svc = AuthService(db)
-    auth_svc.seed_default_admin_if_empty()
-    return auth_svc.list_users()
+    resolved_pharmacy_id = resolve_tenant_pharmacy_id(current_user, pharmacy_id)
+    return auth_svc.list_users(pharmacy_id=resolved_pharmacy_id)
+
+
+@router.put("/users/{user_id}")
+def update_user(
+    user_id: str,
+    req: UpdateUserRequest,
+    current_user: User = Depends(require_roles("super_admin", "owner")),
+    db: Session = Depends(get_db)
+):
+    auth_svc = AuthService(db)
+    scoped_p_id = None if normalize_role(current_user.role) == "super_admin" else current_user.pharmacy_id
+    try:
+        return auth_svc.update_user(
+            user_id=user_id,
+            data=req.model_dump(exclude_none=True),
+            actor_username=current_user.username,
+            scoped_pharmacy_id=scoped_p_id
+        )
+    except ValueError as e:
+        msg = str(e)
+        code = status.HTTP_403_FORBIDDEN if "Access denied" in msg or "cannot" in msg.lower() else status.HTTP_400_BAD_REQUEST
+        raise HTTPException(status_code=code, detail=msg)
+
+
+@router.delete("/users/{user_id}")
+def delete_user(
+    user_id: str,
+    current_user: User = Depends(require_roles("super_admin", "owner")),
+    db: Session = Depends(get_db)
+):
+    auth_svc = AuthService(db)
+    scoped_p_id = None if normalize_role(current_user.role) == "super_admin" else current_user.pharmacy_id
+    try:
+        auth_svc.delete_user(
+            user_id=user_id,
+            actor_username=current_user.username,
+            scoped_pharmacy_id=scoped_p_id
+        )
+        return {"status": "success", "message": "User deleted."}
+    except ValueError as e:
+        msg = str(e)
+        code = status.HTTP_403_FORBIDDEN if "Access denied" in msg else status.HTTP_400_BAD_REQUEST
+        raise HTTPException(status_code=code, detail=msg)
 
 
 @router.put("/users/{user_id}/toggle-active")
-def toggle_user_active(user_id: str, db: Session = Depends(get_db)):
+def toggle_user_active(
+    user_id: str,
+    current_user: User = Depends(require_roles("super_admin", "owner")),
+    db: Session = Depends(get_db)
+):
     auth_svc = AuthService(db)
+    scoped_p_id = None if normalize_role(current_user.role) == "super_admin" else current_user.pharmacy_id
     try:
-        return auth_svc.toggle_user_active(user_id)
+        return auth_svc.toggle_user_active(
+            user_id=user_id,
+            actor_username=current_user.username,
+            scoped_pharmacy_id=scoped_p_id
+        )
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+        msg = str(e)
+        code = status.HTTP_403_FORBIDDEN if "Access denied" in msg else status.HTTP_404_NOT_FOUND
+        raise HTTPException(status_code=code, detail=msg)

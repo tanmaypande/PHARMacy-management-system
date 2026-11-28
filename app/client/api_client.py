@@ -14,8 +14,9 @@ class APIClient:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.auth_token: Optional[str] = None
+        self.current_user: Optional[Dict[str, Any]] = None
 
-    def set_auth_token(self, token: str):
+    def set_auth_token(self, token: Optional[str]):
         self.auth_token = token
 
     def _headers(self) -> Dict[str, str]:
@@ -187,16 +188,56 @@ class APIClient:
     def login(self, username: str, password: str) -> Dict[str, Any]:
         url = f"{self.base_url}/api/v1/auth/login"
         res = requests.post(url, json={"username": username, "password": password}, headers=self._headers(), timeout=self.timeout)
+        data = self._handle_response(res)
+        if isinstance(data, dict):
+            token = data.get("access_token")
+            if token:
+                self.set_auth_token(token)
+            user_obj = data.get("user", data)
+            self.current_user = user_obj
+            return user_obj
+        return data
+
+    def logout(self) -> None:
+        if self.auth_token:
+            try:
+                url = f"{self.base_url}/api/v1/auth/logout"
+                requests.post(url, headers=self._headers(), timeout=self.timeout)
+            except Exception:
+                pass
+        self.auth_token = None
+        self.current_user = None
+
+    def get_me(self) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/auth/me"
+        res = requests.get(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
-    def list_users(self) -> List[Dict[str, Any]]:
+    def list_roles(self) -> List[Dict[str, Any]]:
+        url = f"{self.base_url}/api/v1/auth/roles"
+        res = requests.get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def list_users(self, pharmacy_id: Optional[str] = None) -> List[Dict[str, Any]]:
         url = f"{self.base_url}/api/v1/auth/users"
+        if pharmacy_id:
+            url += f"?pharmacy_id={pharmacy_id}"
         res = requests.get(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
     def create_user(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         url = f"{self.base_url}/api/v1/auth/users"
         res = requests.post(url, json=payload, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def update_user(self, user_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/auth/users/{user_id}"
+        res = requests.put(url, json=payload, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def delete_user(self, user_id: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/auth/users/{user_id}"
+        res = requests.delete(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
     def toggle_user_active(self, user_id: str) -> Dict[str, Any]:
