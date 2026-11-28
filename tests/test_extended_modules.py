@@ -2,8 +2,9 @@ import pytest
 from fastapi.testclient import TestClient
 from app.main_api import app
 from app.services.auth_service import hash_password, verify_password
+from tests.auth_helpers import make_authed_client
 
-client = TestClient(app)
+client = make_authed_client(app, "owner", "owner123")
 
 
 def test_password_hashing():

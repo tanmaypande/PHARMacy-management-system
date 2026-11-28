@@ -9,20 +9,25 @@ from app.core.database import SessionLocal
 from app.models.medicine import Category, Medicine
 from app.models.batch import MedicineBatch
 from app.models.sale import Sale, SaleItem
+from app.models.pharmacy import Pharmacy
+from tests.auth_helpers import make_authed_client
 
 
 @pytest.fixture
 def client():
-    return TestClient(app)
+    return make_authed_client(app, "owner", "owner123")
 
 
 @pytest.fixture
 def setup_test_medicines_and_batches():
     db = SessionLocal()
     try:
+        pharmacy = db.query(Pharmacy).filter(Pharmacy.name.ilike("%MediCare%")).first() or db.query(Pharmacy).first()
+        pid = pharmacy.id if pharmacy else None
+
         # Create unique category
         cat_name = f"Test Category {uuid.uuid4().hex[:6]}"
-        cat = Category(name=cat_name, description="Test category")
+        cat = Category(name=cat_name, description="Test category", pharmacy_id=pid)
         db.add(cat)
         db.flush()
 
@@ -33,6 +38,7 @@ def setup_test_medicines_and_batches():
             medicine_code=med_code,
             generic_name="Amoxicillin Trihydrate",
             category_id=cat.id,
+            pharmacy_id=pid,
             reorder_level=10,
         )
         db.add(med)
@@ -42,6 +48,7 @@ def setup_test_medicines_and_batches():
         today = date.today()
         valid_batch = MedicineBatch(
             medicine_id=med.id,
+            pharmacy_id=pid,
             batch_number=f"LOT-VAL-{uuid.uuid4().hex[:4].upper()}",
             expiry_date=today + timedelta(days=365),
             cost_price=Decimal("10.00"),
@@ -54,6 +61,7 @@ def setup_test_medicines_and_batches():
         # Create expired batch with 50 units (expired 30 days ago)
         expired_batch = MedicineBatch(
             medicine_id=med.id,
+            pharmacy_id=pid,
             batch_number=f"LOT-EXP-{uuid.uuid4().hex[:4].upper()}",
             expiry_date=today - timedelta(days=30),
             cost_price=Decimal("8.00"),

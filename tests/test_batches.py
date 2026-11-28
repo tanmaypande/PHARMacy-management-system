@@ -3,8 +3,9 @@ from datetime import date, timedelta
 import pytest
 from fastapi.testclient import TestClient
 from app.main_api import app
+from tests.auth_helpers import make_authed_client
 
-client = TestClient(app)
+client = make_authed_client(app, "owner", "owner123")
 
 
 def test_create_batch_and_stock_calculation():

@@ -30,6 +30,9 @@ class ExpenseRepository:
             query = query.filter(Expense.pharmacy_id == pharmacy_id)
         return query.scalar() or Decimal("0.00")
 
+    def get_by_id(self, expense_id: uuid.UUID) -> Optional[Expense]:
+        return self.db.query(Expense).filter(Expense.id == expense_id).first()
+
     def create(self, expense: Expense) -> Expense:
         self.db.add(expense)
         self.db.commit()
