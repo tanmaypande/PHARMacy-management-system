@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Optional, List, TYPE_CHECKING
-from sqlalchemy import String, Numeric, Integer, DateTime, ForeignKey, CheckConstraint, Text
+from sqlalchemy import String, Numeric, Integer, DateTime, ForeignKey, CheckConstraint, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 
@@ -18,15 +18,21 @@ class Purchase(Base):
     __tablename__ = "purchases"
     __table_args__ = (
         CheckConstraint("total_amount >= 0", name="ck_purchase_total_amount_positive"),
+        UniqueConstraint("pharmacy_id", "invoice_number", name="uq_purchase_pharmacy_invoice"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True,
         default=uuid.uuid4
     )
+    pharmacy_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey("pharmacies.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True
+    )
     invoice_number: Mapped[str] = mapped_column(
         String(50),
-        unique=True,
+        unique=False,
         nullable=False,
         index=True
     )

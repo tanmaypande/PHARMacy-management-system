@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone, date
 from decimal import Decimal
 from typing import Optional, List, TYPE_CHECKING
-from sqlalchemy import String, Integer, Numeric, Date, DateTime, ForeignKey, Text, CheckConstraint
+from sqlalchemy import String, Integer, Numeric, Date, DateTime, ForeignKey, Text, CheckConstraint, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 
@@ -21,6 +21,7 @@ class Sale(Base):
     __table_args__ = (
         CheckConstraint("total_amount >= 0", name="ck_sale_total_amount_positive"),
         CheckConstraint("subtotal >= 0", name="ck_sale_subtotal_positive"),
+        UniqueConstraint("pharmacy_id", "invoice_number", name="uq_sale_pharmacy_invoice"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -28,12 +29,24 @@ class Sale(Base):
         default=uuid.uuid4,
         doc="Unique transaction identifier"
     )
+    pharmacy_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey("pharmacies.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+        doc="Tenant pharmacy ID"
+    )
+    cashier_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="Authenticated staff user ID who processed the sale"
+    )
     invoice_number: Mapped[str] = mapped_column(
         String(50),
-        unique=True,
+        unique=False,
         nullable=False,
         index=True,
-        doc="Human-readable sequential invoice number (e.g. INV-20261027-0001)"
+        doc="Human-readable sequential invoice number (unique per pharmacy)"
     )
     customer_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         ForeignKey("customers.id", ondelete="SET NULL"),

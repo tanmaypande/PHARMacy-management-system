@@ -10,7 +10,7 @@ from app.models.sale import Sale, SaleItem
 from app.models.user import User, AuditLog, UserSession
 from app.models.purchase import Purchase, PurchaseItem
 from app.models.prescription import Prescription
-from app.models.store_setting import StoreSetting
+from app.models.store_setting import StoreSetting, PharmacySetting
 from app.models.tqm import TQMRecord
 from app.models.policy import Policy
 from app.models.pharmacy import (
@@ -39,6 +39,7 @@ __all__ = [
     "PurchaseItem",
     "Prescription",
     "StoreSetting",
+    "PharmacySetting",
     "TQMRecord",
     "Policy",
     "Pharmacy",

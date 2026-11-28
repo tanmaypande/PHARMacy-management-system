@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 from typing import Optional, List, TYPE_CHECKING
-from sqlalchemy import String, Text, Boolean, Integer, ForeignKey, DateTime
+from sqlalchemy import String, Text, Boolean, Integer, ForeignKey, DateTime, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 
@@ -15,18 +15,27 @@ class Category(Base):
     Groups medicines for inventory classification and reporting.
     """
     __tablename__ = "categories"
+    __table_args__ = (
+        UniqueConstraint("pharmacy_id", "name", name="uq_category_pharmacy_name"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True,
         default=uuid.uuid4,
         doc="Unique identifier for the category"
     )
+    pharmacy_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey("pharmacies.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+        doc="Tenant pharmacy ID"
+    )
     name: Mapped[str] = mapped_column(
         String(100),
-        unique=True,
+        unique=False,
         nullable=False,
         index=True,
-        doc="Unique name of the category (e.g. Analgesics)"
+        doc="Name of the category (unique per pharmacy)"
     )
     description: Mapped[Optional[str]] = mapped_column(
         Text,
@@ -63,18 +72,27 @@ class Medicine(Base):
     cost prices, and stock levels.
     """
     __tablename__ = "medicines"
+    __table_args__ = (
+        UniqueConstraint("pharmacy_id", "medicine_code", name="uq_medicine_pharmacy_code"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True,
         default=uuid.uuid4,
         doc="Unique identifier for the medicine"
     )
+    pharmacy_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey("pharmacies.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+        doc="Tenant pharmacy ID"
+    )
     medicine_code: Mapped[str] = mapped_column(
         String(50),
-        unique=True,
+        unique=False,
         nullable=False,
         index=True,
-        doc="Unique stock-keeping unit (SKU) or barcode identifier"
+        doc="Stock-keeping unit (SKU) or barcode identifier (unique per pharmacy)"
     )
     name: Mapped[str] = mapped_column(
         String(150),

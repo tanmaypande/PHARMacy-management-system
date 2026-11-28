@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 from typing import Optional, List, TYPE_CHECKING
-from sqlalchemy import String, Text, DateTime, ForeignKey
+from sqlalchemy import String, Text, DateTime, ForeignKey, Integer
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 
@@ -46,6 +46,12 @@ class Customer(Base):
         Text,
         nullable=True,
         doc="Physical or residential address"
+    )
+    loyalty_points: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        doc="Accumulated pharmacy loyalty reward points"
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

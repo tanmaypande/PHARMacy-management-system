@@ -1,24 +1,27 @@
 """
 Database migration & Multi-Stakeholder Seeder for PostgreSQL.
-Ensures new columns exist on legacy tables and seeds default multi-stakeholder accounts.
+Ensures tenant isolation columns, composite unique constraints, indexes,
+and multi-pharmacy accounts exist without destroying existing data.
 """
 import uuid
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone, timedelta, date
 from decimal import Decimal
 from sqlalchemy import text
 from app.core.database import engine, SessionLocal, Base
 from app.models.pharmacy import Pharmacy, Subscription, Expense, SupportTicket
 from app.models.role import Role, Permission, RolePermission
-from app.models.user import User, AuditLog
+from app.models.user import User, AuditLog, UserSession
 from app.models.supplier import Supplier
 from app.models.customer import Customer
 from app.models.medicine import Medicine, Category
+from app.models.batch import MedicineBatch
+from app.models.sale import Sale, SaleItem
 from app.models.purchase_order import PurchaseOrder, PurchaseOrderItem
-from app.services.auth_service import hash_password
+from app.core.security import hash_password
 
 
 def run_migrations():
-    """Add any missing columns to existing tables safely."""
+    """Safely add tenant isolation columns, indexes, and composite constraints."""
     migration_statements = [
         # Users table extensions
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS pharmacy_id UUID REFERENCES pharmacies(id) ON DELETE SET NULL;",
@@ -32,41 +35,84 @@ def run_migrations():
         "ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS pharmacy_id UUID REFERENCES pharmacies(id) ON DELETE SET NULL;",
 
         # Domain tables tenant isolation
+        "ALTER TABLE categories ADD COLUMN IF NOT EXISTS pharmacy_id UUID REFERENCES pharmacies(id) ON DELETE CASCADE;",
         "ALTER TABLE medicines ADD COLUMN IF NOT EXISTS pharmacy_id UUID REFERENCES pharmacies(id) ON DELETE CASCADE;",
+        "ALTER TABLE medicine_batches ADD COLUMN IF NOT EXISTS pharmacy_id UUID REFERENCES pharmacies(id) ON DELETE CASCADE;",
         "ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS pharmacy_id UUID REFERENCES pharmacies(id) ON DELETE CASCADE;",
         "ALTER TABLE customers ADD COLUMN IF NOT EXISTS pharmacy_id UUID REFERENCES pharmacies(id) ON DELETE CASCADE;",
+        "ALTER TABLE customers ADD COLUMN IF NOT EXISTS loyalty_points INTEGER NOT NULL DEFAULT 0;",
         "ALTER TABLE purchases ADD COLUMN IF NOT EXISTS pharmacy_id UUID REFERENCES pharmacies(id) ON DELETE CASCADE;",
         "ALTER TABLE sales ADD COLUMN IF NOT EXISTS pharmacy_id UUID REFERENCES pharmacies(id) ON DELETE CASCADE;",
+        "ALTER TABLE sales ADD COLUMN IF NOT EXISTS cashier_id UUID REFERENCES users(id) ON DELETE SET NULL;",
         "ALTER TABLE prescriptions ADD COLUMN IF NOT EXISTS pharmacy_id UUID REFERENCES pharmacies(id) ON DELETE CASCADE;",
         "ALTER TABLE prescriptions ADD COLUMN IF NOT EXISTS prescription_number VARCHAR(50);",
         "ALTER TABLE prescriptions ADD COLUMN IF NOT EXISTS status VARCHAR(30) DEFAULT 'Pending';",
         "ALTER TABLE prescriptions ADD COLUMN IF NOT EXISTS verified_by VARCHAR(50);",
         "ALTER TABLE prescriptions ADD COLUMN IF NOT EXISTS dispensing_notes TEXT;",
         "ALTER TABLE prescriptions ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;",
+        "ALTER TABLE tqm_records ADD COLUMN IF NOT EXISTS pharmacy_id UUID REFERENCES pharmacies(id) ON DELETE CASCADE;",
+        "ALTER TABLE policies ADD COLUMN IF NOT EXISTS pharmacy_id UUID REFERENCES pharmacies(id) ON DELETE CASCADE;",
+
+        # Drop legacy global unique indexes & replace with per-pharmacy composite unique constraints
+        "DROP INDEX IF EXISTS ix_categories_name;",
+        "CREATE INDEX IF NOT EXISTS ix_categories_name ON categories(name);",
+        "ALTER TABLE categories ADD CONSTRAINT uq_category_pharmacy_name UNIQUE (pharmacy_id, name);",
+
+        "DROP INDEX IF EXISTS ix_medicines_medicine_code;",
+        "CREATE INDEX IF NOT EXISTS ix_medicines_medicine_code ON medicines(medicine_code);",
+        "ALTER TABLE medicines ADD CONSTRAINT uq_medicine_pharmacy_code UNIQUE (pharmacy_id, medicine_code);",
+
+        "DROP INDEX IF EXISTS ix_suppliers_name;",
+        "CREATE INDEX IF NOT EXISTS ix_suppliers_name ON suppliers(name);",
+        "ALTER TABLE suppliers ADD CONSTRAINT uq_supplier_pharmacy_name UNIQUE (pharmacy_id, name);",
+
+        "DROP INDEX IF EXISTS ix_purchases_invoice_number;",
+        "CREATE INDEX IF NOT EXISTS ix_purchases_invoice_number ON purchases(invoice_number);",
+        "ALTER TABLE purchases ADD CONSTRAINT uq_purchase_pharmacy_invoice UNIQUE (pharmacy_id, invoice_number);",
+
+        "DROP INDEX IF EXISTS ix_sales_invoice_number;",
+        "CREATE INDEX IF NOT EXISTS ix_sales_invoice_number ON sales(invoice_number);",
+        "ALTER TABLE sales ADD CONSTRAINT uq_sale_pharmacy_invoice UNIQUE (pharmacy_id, invoice_number);",
+
+        # Performance indexes for tenant filtering
+        "CREATE INDEX IF NOT EXISTS ix_categories_pharmacy_id ON categories(pharmacy_id);",
+        "CREATE INDEX IF NOT EXISTS ix_medicines_pharmacy_id ON medicines(pharmacy_id);",
+        "CREATE INDEX IF NOT EXISTS ix_medicine_batches_pharmacy_id ON medicine_batches(pharmacy_id);",
+        "CREATE INDEX IF NOT EXISTS ix_suppliers_pharmacy_id ON suppliers(pharmacy_id);",
+        "CREATE INDEX IF NOT EXISTS ix_customers_pharmacy_id ON customers(pharmacy_id);",
+        "CREATE INDEX IF NOT EXISTS ix_purchases_pharmacy_id ON purchases(pharmacy_id);",
+        "CREATE INDEX IF NOT EXISTS ix_sales_pharmacy_id ON sales(pharmacy_id);",
+        "CREATE INDEX IF NOT EXISTS ix_sales_cashier_id ON sales(cashier_id);",
+        "CREATE INDEX IF NOT EXISTS ix_prescriptions_pharmacy_id ON prescriptions(pharmacy_id);",
+        "CREATE INDEX IF NOT EXISTS ix_tqm_records_pharmacy_id ON tqm_records(pharmacy_id);",
+        "CREATE INDEX IF NOT EXISTS ix_policies_pharmacy_id ON policies(pharmacy_id);",
     ]
 
-    with engine.begin() as conn:
-        for stmt in migration_statements:
-            try:
+    for stmt in migration_statements:
+        try:
+            with engine.begin() as conn:
                 conn.execute(text(stmt))
-            except Exception as e:
-                # Column might already exist or table constraint already present
-                pass
+        except Exception:
+            # Constraint/index might already exist
+            pass
 
 
 def seed_multi_stakeholder_data():
     """
     Seeds:
-      1. Default Pharmacy (MediCare Central Pharmacy)
-      2. Active Enterprise Subscription
+      1. Pharmacy A (MediCare Central Pharmacy) & Pharmacy B (Sunrise Health Pharmacy)
+      2. Active Subscriptions
       3. Standard RBAC Roles & Permissions
-      4. Demo accounts for each of the 7 stakeholders
-      5. Sample Purchase Order for cross-panel testing
-      6. Sample Expenses & Support Tickets
+      4. Stakeholder accounts for Pharmacy A, Pharmacy B, and Super Admin
+      5. Sample isolated business records if absent
     """
     with SessionLocal() as db:
-        # 1. Default Pharmacy
-        pharmacy = db.query(Pharmacy).first()
+        now = datetime.now(timezone.utc)
+
+        # 1. Default Pharmacy A
+        pharmacy = db.query(Pharmacy).filter(Pharmacy.license_number == "DL-2026-MEDICARE-01").first()
+        if not pharmacy:
+            pharmacy = db.query(Pharmacy).first()
         if not pharmacy:
             pharmacy = Pharmacy(
                 name="MediCare Central Pharmacy",
@@ -81,8 +127,6 @@ def seed_multi_stakeholder_data():
             db.add(pharmacy)
             db.flush()
 
-            # Active Subscription
-            now = datetime.now(timezone.utc)
             sub = Subscription(
                 pharmacy_id=pharmacy.id,
                 plan_name="Enterprise Platinum",
@@ -95,19 +139,54 @@ def seed_multi_stakeholder_data():
             db.add(sub)
             db.flush()
 
-        # Update any null pharmacy_id on existing domain records
+        # Backfill any NULL pharmacy_id on legacy domain records -> Pharmacy A
+        backfill_tables = [
+            "categories", "medicines", "medicine_batches", "suppliers",
+            "customers", "purchases", "sales", "prescriptions",
+            "tqm_records", "policies"
+        ]
+        for tbl in backfill_tables:
+            try:
+                db.execute(text(f"UPDATE {tbl} SET pharmacy_id = :pid WHERE pharmacy_id IS NULL"), {"pid": pharmacy.id})
+            except Exception:
+                db.rollback()
         try:
-            db.execute(text(f"UPDATE medicines SET pharmacy_id = '{pharmacy.id}' WHERE pharmacy_id IS NULL"))
-            db.execute(text(f"UPDATE suppliers SET pharmacy_id = '{pharmacy.id}' WHERE pharmacy_id IS NULL"))
-            db.execute(text(f"UPDATE customers SET pharmacy_id = '{pharmacy.id}' WHERE pharmacy_id IS NULL"))
-            db.execute(text(f"UPDATE purchases SET pharmacy_id = '{pharmacy.id}' WHERE pharmacy_id IS NULL"))
-            db.execute(text(f"UPDATE sales SET pharmacy_id = '{pharmacy.id}' WHERE pharmacy_id IS NULL"))
-            db.execute(text(f"UPDATE prescriptions SET pharmacy_id = '{pharmacy.id}' WHERE pharmacy_id IS NULL"))
+            db.execute(
+                text("UPDATE users SET pharmacy_id = :pid WHERE pharmacy_id IS NULL AND role != 'super_admin'"),
+                {"pid": pharmacy.id}
+            )
             db.commit()
         except Exception:
             db.rollback()
 
-        # 2. Seed Standard Roles
+        # 2. Seed Pharmacy B (for immediate multi-pharmacy isolation verification)
+        pharmacy_b = db.query(Pharmacy).filter(Pharmacy.license_number == "DL-2026-SUNRISE-02").first()
+        if not pharmacy_b:
+            pharmacy_b = Pharmacy(
+                name="Sunrise Health Pharmacy",
+                license_number="DL-2026-SUNRISE-02",
+                owner_name="Dr. Meera Iyer",
+                phone="+91 98222 11000",
+                email="owner@sunrisehealth.com",
+                address="22 Lakeview Plaza, East District",
+                status="active",
+                subscription_plan="Professional"
+            )
+            db.add(pharmacy_b)
+            db.flush()
+
+            db.add(Subscription(
+                pharmacy_id=pharmacy_b.id,
+                plan_name="Professional",
+                status="active",
+                price=Decimal("149.00"),
+                billing_cycle="annual",
+                start_date=now,
+                end_date=now + timedelta(days=365)
+            ))
+            db.flush()
+
+        # 3. Seed Standard Roles
         roles_spec = [
             ("super_admin", "Super Administrator", "Software owner controlling platform, all pharmacies & licenses"),
             ("owner", "Pharmacy Owner", "Proprietor with full operational, financial & staffing control of pharmacy"),
@@ -117,16 +196,13 @@ def seed_multi_stakeholder_data():
             ("supplier", "Supplier / Distributor", "Wholesale vendor portal to confirm POs, quotations & delivery"),
             ("customer", "Patient / Customer", "Patient portal to browse catalog, upload Rx, view invoices & orders"),
         ]
-
         for role_name, disp_name, desc in roles_spec:
-            existing_role = db.query(Role).filter(Role.name == role_name).first()
-            if not existing_role:
+            if not db.query(Role).filter(Role.name == role_name).first():
                 db.add(Role(name=role_name, display_name=disp_name, description=desc))
         db.commit()
 
-        # 3. Seed demo accounts for each of the 7 stakeholders
-        # Link supplier to an existing or demo supplier
-        demo_supplier = db.query(Supplier).first()
+        # 4. Supplier & Customer profiles for Pharmacy A
+        demo_supplier = db.query(Supplier).filter(Supplier.pharmacy_id == pharmacy.id).first()
         if not demo_supplier:
             demo_supplier = Supplier(
                 name="Apex Pharma Distributors",
@@ -139,19 +215,34 @@ def seed_multi_stakeholder_data():
             db.add(demo_supplier)
             db.flush()
 
-        # Link customer to an existing or demo customer
-        demo_customer = db.query(Customer).first()
+        demo_customer = db.query(Customer).filter(Customer.pharmacy_id == pharmacy.id).first()
         if not demo_customer:
             demo_customer = Customer(
                 name="Amit Sharma",
                 phone="+91 99887 76655",
                 email="patient.amit@gmail.com",
                 address="12B Sunrise Apartments",
+                loyalty_points=120,
                 pharmacy_id=pharmacy.id
             )
             db.add(demo_customer)
             db.flush()
 
+        # Customer profile for Pharmacy B
+        demo_customer_b = db.query(Customer).filter(Customer.pharmacy_id == pharmacy_b.id).first()
+        if not demo_customer_b:
+            demo_customer_b = Customer(
+                name="Neha Kulkarni",
+                phone="+91 97777 88899",
+                email="neha.k@sunrise.com",
+                address="45 Riverfront Residency",
+                loyalty_points=40,
+                pharmacy_id=pharmacy_b.id
+            )
+            db.add(demo_customer_b)
+            db.flush()
+
+        # 5. Seed Stakeholder Accounts (Pharmacy A + Super Admin + Pharmacy B)
         stakeholders_accounts = [
             {
                 "username": "superadmin",
@@ -218,12 +309,32 @@ def seed_multi_stakeholder_data():
                 "email": "patient.amit@gmail.com",
                 "phone": "+91 99887 76655"
             },
+            # Pharmacy B Owner & Customer
+            {
+                "username": "owner_b",
+                "password": hash_password("owner123"),
+                "full_name": "Dr. Meera Iyer (Sunrise Owner)",
+                "role": "owner",
+                "pharmacy_id": pharmacy_b.id,
+                "email": "owner@sunrisehealth.com",
+                "phone": "+91 98222 11000"
+            },
+            {
+                "username": "customer_b",
+                "password": hash_password("patient123"),
+                "full_name": "Neha Kulkarni (Sunrise Patient)",
+                "role": "customer",
+                "pharmacy_id": pharmacy_b.id,
+                "customer_id": demo_customer_b.id,
+                "email": "neha.k@sunrise.com",
+                "phone": "+91 97777 88899"
+            },
         ]
 
         for acc in stakeholders_accounts:
             existing = db.query(User).filter(User.username == acc["username"]).first()
             if not existing:
-                u = User(
+                db.add(User(
                     username=acc["username"],
                     hashed_password=acc["password"],
                     full_name=acc["full_name"],
@@ -234,30 +345,107 @@ def seed_multi_stakeholder_data():
                     email=acc.get("email"),
                     phone=acc.get("phone"),
                     is_active=True
-                )
-                db.add(u)
+                ))
+        db.commit()
 
-        # 4. Sample Expenses
-        sample_expenses = [
-            ("Rent", Decimal("25000.00"), "Monthly dispensary premises rental"),
-            ("Utilities", Decimal("4500.00"), "Electricity and refrigerated storage cooling bill"),
-            ("Salaries", Decimal("85000.00"), "Staff payroll for current month"),
-            ("Supplies", Decimal("3200.00"), "Dispensing envelopes, barcode thermal paper rolls"),
-        ]
-        if db.query(Expense).count() == 0:
+        # 6. Seed distinct catalog/stock/sale for Pharmacy B if Pharmacy B has 0 medicines
+        if db.query(Medicine).filter(Medicine.pharmacy_id == pharmacy_b.id).count() == 0:
+            cat_b = Category(
+                pharmacy_id=pharmacy_b.id,
+                name="Sunrise Cardiac Care",
+                description="Cardiology formulary for Sunrise Health Pharmacy"
+            )
+            db.add(cat_b)
+            db.flush()
+
+            med_b = Medicine(
+                pharmacy_id=pharmacy_b.id,
+                medicine_code="SUN-CARD-01",
+                name="Atorvastatin 20mg Sunrise",
+                generic_name="Atorvastatin Calcium",
+                category_id=cat_b.id,
+                manufacturer="Sunrise Biopharma",
+                unit_of_measurement="Tablets",
+                reorder_level=20,
+                prescription_required=True,
+                is_active=True
+            )
+            db.add(med_b)
+            db.flush()
+
+            batch_b = MedicineBatch(
+                pharmacy_id=pharmacy_b.id,
+                medicine_id=med_b.id,
+                batch_number="SUN-LOT-101",
+                expiry_date=date.today() + timedelta(days=240),
+                cost_price=Decimal("45.00"),
+                selling_price=Decimal("85.00"),
+                quantity=150,
+                is_active=True
+            )
+            db.add(batch_b)
+            db.flush()
+
+            sale_b = Sale(
+                pharmacy_id=pharmacy_b.id,
+                invoice_number="INV-SUN-0001",
+                customer_id=demo_customer_b.id,
+                customer_name=demo_customer_b.name,
+                customer_phone=demo_customer_b.phone,
+                subtotal=Decimal("850.00"),
+                discount_percent=Decimal("0.00"),
+                discount_amount=Decimal("0.00"),
+                tax_percent=Decimal("5.00"),
+                tax_amount=Decimal("42.50"),
+                total_amount=Decimal("892.50"),
+                payment_method="UPI",
+                payment_status="Paid",
+                cashier_name="Dr. Meera Iyer"
+            )
+            db.add(sale_b)
+            db.flush()
+
+            db.add(SaleItem(
+                sale_id=sale_b.id,
+                medicine_id=med_b.id,
+                medicine_name=med_b.name,
+                medicine_code=med_b.medicine_code,
+                batch_id=batch_b.id,
+                batch_number=batch_b.batch_number,
+                expiry_date=batch_b.expiry_date,
+                quantity=10,
+                unit_price=Decimal("85.00"),
+                subtotal=Decimal("850.00")
+            ))
+
+            db.add(Expense(
+                pharmacy_id=pharmacy_b.id,
+                category="Rent",
+                amount=Decimal("18000.00"),
+                description="Sunrise Health Plaza Monthly Rent",
+                recorded_by="owner_b"
+            ))
+
+        # 7. Sample Expenses for Pharmacy A
+        if db.query(Expense).filter(Expense.pharmacy_id == pharmacy.id).count() == 0:
+            sample_expenses = [
+                ("Rent", Decimal("25000.00"), "Monthly dispensary premises rental"),
+                ("Utilities", Decimal("4500.00"), "Electricity and refrigerated storage cooling bill"),
+                ("Salaries", Decimal("85000.00"), "Staff payroll for current month"),
+                ("Supplies", Decimal("3200.00"), "Dispensing envelopes, barcode thermal paper rolls"),
+            ]
             for cat, amt, desc in sample_expenses:
-                exp = Expense(
+                db.add(Expense(
                     pharmacy_id=pharmacy.id,
                     category=cat,
                     amount=amt,
                     description=desc,
                     recorded_by="owner"
-                )
-                db.add(exp)
+                ))
 
-        # 5. Sample Support Ticket
+        # 8. Sample Support Ticket
         if db.query(SupportTicket).count() == 0:
-            ticket = SupportTicket(
+            db.add(SupportTicket(
                 ticket_number="TCK-2026-001",
                 pharmacy_id=pharmacy.id,
                 sender_name="Dr. Rajesh Varma",
@@ -266,8 +454,7 @@ def seed_multi_stakeholder_data():
                 message="We are onboarding two part-time dispensing pharmacists for weekend shifts. Please verify seat allowance.",
                 priority="Medium",
                 status="Open"
-            )
-            db.add(ticket)
+            ))
 
         db.commit()
 

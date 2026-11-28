@@ -34,6 +34,12 @@ class MedicineBatch(Base):
         default=uuid.uuid4,
         doc="Unique identifier for the batch record"
     )
+    pharmacy_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey("pharmacies.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+        doc="Tenant pharmacy ID"
+    )
     medicine_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("medicines.id", ondelete="CASCADE"),
         nullable=False,

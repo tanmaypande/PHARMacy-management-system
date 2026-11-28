@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 from typing import Optional, List, TYPE_CHECKING
-from sqlalchemy import String, Text, Boolean, DateTime, ForeignKey
+from sqlalchemy import String, Text, Boolean, DateTime, ForeignKey, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 
@@ -14,6 +14,9 @@ class Supplier(Base):
     Wholesale pharmaceutical distributor or vendor supplying medicines.
     """
     __tablename__ = "suppliers"
+    __table_args__ = (
+        UniqueConstraint("pharmacy_id", "name", name="uq_supplier_pharmacy_name"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True,
@@ -27,10 +30,10 @@ class Supplier(Base):
     )
     name: Mapped[str] = mapped_column(
         String(150),
-        unique=True,
+        unique=False,
         nullable=False,
         index=True,
-        doc="Company or distributor trade name"
+        doc="Company or distributor trade name (unique per pharmacy)"
     )
     contact_person: Mapped[Optional[str]] = mapped_column(
         String(100),
