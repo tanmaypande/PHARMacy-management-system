@@ -9,10 +9,6 @@ Faithfully styled after Mockup 1:
 """
 from typing import Dict, Any, List
 import customtkinter as ctk
-import matplotlib
-matplotlib.use("TkAgg")
-import matplotlib.pyplot as plt
-from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 from app.client.api_client import APIClient
 from app.ui.theme import Theme
@@ -21,6 +17,7 @@ from app.ui.common.async_task import run_in_background
 from app.ui.components.stat_card import StatCard
 from app.ui.components.badge import StatusBadge
 from app.ui.components.empty_state import EmptyState
+from app.ui.components.chart_card import ChartCard
 
 
 class DashboardView(ctk.CTkFrame):
@@ -142,35 +139,14 @@ class DashboardView(ctk.CTkFrame):
         mid_grid.grid_columnconfigure(1, weight=2)
 
         # Left: Live Stock Distribution Chart
-        self.chart_card = ctk.CTkFrame(
+        self.chart_card = ChartCard(
             mid_grid,
-            fg_color=Theme.BG_CARD,
-            corner_radius=Theme.RADIUS_CARD,
-            border_width=1,
-            border_color=Theme.BORDER
+            title="Physical Stock by Drug Category",
+            subtitle="Live PostgreSQL Data",
+            height=240,
+            figsize=(4.8, 2.3),
         )
         self.chart_card.grid(row=0, column=0, padx=(0, 8), sticky="nsew")
-
-        chart_hdr = ctk.CTkFrame(self.chart_card, fg_color="transparent")
-        chart_hdr.pack(fill="x", padx=18, pady=(16, 6))
-
-        ctk.CTkLabel(
-            chart_hdr,
-            text="📊 Physical Stock by Drug Category",
-            font=accessibility_manager.get_font(15, weight="bold"),
-            text_color=Theme.TEXT_MAIN
-        ).pack(side="left")
-
-        self.lbl_chart_meta = ctk.CTkLabel(
-            chart_hdr,
-            text="Live PostgreSQL Data",
-            font=accessibility_manager.get_font(11),
-            text_color=Theme.TEXT_MUTED
-        )
-        self.lbl_chart_meta.pack(side="right")
-
-        self.chart_container = ctk.CTkFrame(self.chart_card, fg_color="transparent", height=240)
-        self.chart_container.pack(fill="both", expand=True, padx=12, pady=(0, 14))
 
         # Right: Critical Stock & Expiry Alerts Feed
         self.alerts_card = ctk.CTkFrame(
@@ -319,9 +295,6 @@ class DashboardView(ctk.CTkFrame):
         self._render_recent_batches(batches)
 
     def _render_chart(self, medicines: list):
-        for w in self.chart_container.winfo_children():
-            w.destroy()
-
         cat_stock = {}
         for m in medicines:
             cname = m.get("category_name") or "Unclassified"
@@ -329,40 +302,37 @@ class DashboardView(ctk.CTkFrame):
             cat_stock[short_name] = cat_stock.get(short_name, 0) + m.get("total_stock", 0)
 
         sorted_cats = sorted(cat_stock.items(), key=lambda x: x[1], reverse=True)[:5]
-        if not sorted_cats or all(v == 0 for _, v in sorted_cats):
-            EmptyState(self.chart_container, title="No Physical Stock", description="Stock levels will appear here once batches are received.").pack(fill="both", expand=True)
-            return
 
-        labels = [k for k, _ in sorted_cats]
-        values = [v for _, v in sorted_cats]
+        def _draw(fig, p):
+            if not sorted_cats or all(v == 0 for _, v in sorted_cats):
+                return False
+            labels = [k for k, _ in sorted_cats]
+            values = [v for _, v in sorted_cats]
+            ax = fig.add_subplot(111)
+            ax.set_facecolor(p["bg"])
+            bars = ax.barh(labels, values, color=p["teal"], height=0.52, edgecolor="none")
+            ax.invert_yaxis()
+            ax.tick_params(colors=p["muted"], labelsize=9)
+            for s in ("top", "right"):
+                ax.spines[s].set_visible(False)
+            for s in ("bottom", "left"):
+                ax.spines[s].set_color(p["border"])
+            ax.grid(axis="x", color=p["border"], linestyle="--", alpha=0.55)
+            for bar in bars:
+                width = bar.get_width()
+                ax.text(
+                    width + 2,
+                    bar.get_y() + bar.get_height() / 2,
+                    f"{int(width)}",
+                    va="center",
+                    ha="left",
+                    color=p["text"],
+                    fontsize=8,
+                    fontweight="bold",
+                )
+            return True
 
-        is_dark = accessibility_manager.config.get("appearance_mode") in ("dark", "high-contrast")
-        bg_color = "#142826" if is_dark else "#FFFFFF"
-        text_color = "#F2F8F6" if is_dark else "#0F2926"
-        bar_color = "#046166" if not is_dark else "#057275"
-
-        fig, ax = plt.subplots(figsize=(4.5, 2.2), dpi=90)
-        fig.patch.set_facecolor(bg_color)
-        ax.set_facecolor(bg_color)
-
-        bars = ax.barh(labels, values, color=bar_color, height=0.52, edgecolor="none")
-        ax.invert_yaxis()
-
-        ax.tick_params(colors=text_color, labelsize=9)
-        for spine in ax.spines.values():
-            spine.set_visible(False)
-        ax.grid(axis="x", color="#20423E" if is_dark else "#E0ECE8", linestyle="--", alpha=0.7)
-
-        for bar in bars:
-            width = bar.get_width()
-            ax.text(width + 2, bar.get_y() + bar.get_height() / 2, f"{int(width)}",
-                    va="center", ha="left", color=text_color, fontsize=8, fontweight="bold")
-
-        plt.tight_layout()
-
-        canvas = FigureCanvasTkAgg(fig, master=self.chart_container)
-        canvas.draw()
-        canvas.get_tk_widget().pack(fill="both", expand=True)
+        self.chart_card.render(_draw, "Stock levels will appear here once batches are received.")
 
     def _render_alerts(self, medicines: list, expiring: list):
         for w in self.alerts_scroll.winfo_children():

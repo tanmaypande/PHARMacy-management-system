@@ -7,16 +7,20 @@ Implements:
 - Complete accessibility controls with global hotkeys (Ctrl+1..Ctrl+0, Ctrl+B, Ctrl+F, Esc)
 - 11 domain modules with honest, transparent milestone indicators
 """
+import logging
+import os
 import threading
 import time
+import traceback
 from typing import Dict, Any, List, Optional
 import customtkinter as ctk
 
 from app.client.api_client import APIClient
 from app.ui.theme import Theme
 from app.ui.accessibility.accessibility_manager import accessibility_manager
-from app.ui.common.async_task import init_async, run_in_background, _gui_queue
+from app.ui.common.async_task import init_async, stop_async, dispatch_to_ui, run_in_background
 from app.ui.components.header import TopHeader
+from app.ui.components.error_boundary import ErrorBoundaryCard
 from app.ui.components.icon_factory import get_lucide_icon
 from app.ui.components.ui_primitives import Tooltip
 from app.ui.dashboard.dashboard_view import DashboardView
@@ -852,206 +856,106 @@ class MainWindow(ctk.CTk):
         # Destroy old view
         if self.current_view_widget:
             self.current_view_widget.destroy()
+            self.current_view_widget = None
 
-        # Instantiate new view according to role + route key
+        try:
+            # Instantiate new view according to role + route key
+            widget = self._instantiate_view(key, role)
+            self.current_view_widget = widget
+            self.current_view_widget.grid(row=0, column=0, sticky="nsew")
+            if open_add:
+                self.after(120, self.trigger_new_record)
+            return True
+        except Exception as exc:
+            logging.getLogger("pharmacy.ui").exception("Error navigating to module '%s': %s", key, exc)
+            home_key = self.nav_items[0][0] if self.nav_items else "dashboard"
+            self.current_view_widget = ErrorBoundaryCard(
+                self.view_container,
+                module_name=key,
+                error_message=str(exc),
+                traceback_text=traceback.format_exc(),
+                on_retry=lambda k=key: self.navigate(k),
+                on_home=(lambda h=home_key: self.navigate(h)) if key != home_key else None,
+            )
+            self.current_view_widget.grid(row=0, column=0, sticky="nsew")
+            return False
+
+    def _instantiate_view(self, key: str, role: str) -> ctk.CTkFrame:
         if key == "super_admin":
-            self.current_view_widget = SuperAdminView(
-                self.view_container,
-                self.api_client,
-                initial_tab="System Analytics & Overview",
-                on_navigate=self.navigate
-            )
+            return SuperAdminView(self.view_container, self.api_client, initial_tab="System Analytics & Overview", on_navigate=self.navigate)
         elif key == "pharmacies":
-            self.current_view_widget = SuperAdminView(
-                self.view_container,
-                self.api_client,
-                initial_tab="Registered Pharmacies",
-                on_navigate=self.navigate
-            )
+            return SuperAdminView(self.view_container, self.api_client, initial_tab="Registered Pharmacies", on_navigate=self.navigate)
         elif key == "licenses":
-            self.current_view_widget = SuperAdminView(
-                self.view_container,
-                self.api_client,
-                initial_tab="Licenses & Subscriptions",
-                on_navigate=self.navigate
-            )
+            return SuperAdminView(self.view_container, self.api_client, initial_tab="Licenses & Subscriptions", on_navigate=self.navigate)
         elif key == "audit_logs":
-            self.current_view_widget = SuperAdminView(
-                self.view_container,
-                self.api_client,
-                initial_tab="System-Wide Audit Logs",
-                on_navigate=self.navigate
-            )
+            return SuperAdminView(self.view_container, self.api_client, initial_tab="System-Wide Audit Logs", on_navigate=self.navigate)
         elif key == "owner":
-            self.current_view_widget = OwnerView(
-                self.view_container,
-                self.api_client,
-                on_navigate=self.navigate
-            )
+            return OwnerView(self.view_container, self.api_client, on_navigate=self.navigate)
         elif key == "pharmacist":
-            self.current_view_widget = PharmacistView(
-                self.view_container,
-                self.api_client,
-                on_navigate=self.navigate
-            )
-        elif key == "cashier":
-            self.current_view_widget = CashierView(
-                self.view_container,
-                self.api_client,
-                initial_tab="Point of Sale Register"
-            )
-        elif key == "billing":
-            self.current_view_widget = CashierView(
-                self.view_container,
-                self.api_client,
-                initial_tab="Point of Sale Register"
-            )
+            return PharmacistView(self.view_container, self.api_client, on_navigate=self.navigate)
+        elif key in ("cashier", "billing"):
+            return CashierView(self.view_container, self.api_client, initial_tab="Point of Sale Register")
         elif key == "transactions":
-            self.current_view_widget = CashierView(
-                self.view_container,
-                self.api_client,
-                initial_tab="My Transaction History"
-            )
+            return CashierView(self.view_container, self.api_client, initial_tab="My Transaction History")
         elif key == "inventory_manager":
-            self.current_view_widget = InventoryManagerView(
-                self.view_container,
-                self.api_client,
-                on_navigate=self.navigate
-            )
+            return InventoryManagerView(self.view_container, self.api_client, on_navigate=self.navigate)
         elif key == "supplier":
-            self.current_view_widget = SupplierPortalView(
-                self.view_container,
-                self.api_client
-            )
+            return SupplierPortalView(self.view_container, self.api_client)
         elif key == "customer":
-            self.current_view_widget = CustomerPortalView(
-                self.view_container,
-                self.api_client,
-                initial_tab="Dashboard & Catalog"
-            )
+            return CustomerPortalView(self.view_container, self.api_client, initial_tab="Dashboard & Catalog")
         elif key == "my_profile":
-            self.current_view_widget = CustomerPortalView(
-                self.view_container,
-                self.api_client,
-                initial_tab="My Profile"
-            )
+            return CustomerPortalView(self.view_container, self.api_client, initial_tab="My Profile")
         elif key == "my_prescriptions":
-            self.current_view_widget = CustomerPortalView(
-                self.view_container,
-                self.api_client,
-                initial_tab="My Prescriptions"
-            )
+            return CustomerPortalView(self.view_container, self.api_client, initial_tab="My Prescriptions")
         elif key == "my_orders":
-            self.current_view_widget = CustomerPortalView(
-                self.view_container,
-                self.api_client,
-                initial_tab="My Orders & Invoices"
-            )
+            return CustomerPortalView(self.view_container, self.api_client, initial_tab="My Orders & Invoices")
         elif key == "dashboard":
-            self.current_view_widget = DashboardView(
-                self.view_container,
-                self.api_client,
-                on_navigate=self.navigate
-            )
+            return DashboardView(self.view_container, self.api_client, on_navigate=self.navigate)
         elif key == "medicines":
-            self.current_view_widget = MedicineView(
-                self.view_container,
-                self.api_client,
-                read_only=(role in ("cashier", "customer"))
-            )
+            return MedicineView(self.view_container, self.api_client, read_only=(role in ("cashier", "customer")))
         elif key == "categories":
-            self.current_view_widget = CategoryView(
-                self.view_container,
-                self.api_client
-            )
+            return CategoryView(self.view_container, self.api_client)
         elif key == "inventory":
-            self.current_view_widget = InventoryView(
-                self.view_container,
-                self.api_client
-            )
+            return InventoryView(self.view_container, self.api_client)
         elif key == "settings":
             if role == "super_admin":
-                self.current_view_widget = SuperAdminView(
-                    self.view_container,
-                    self.api_client,
-                    initial_tab="Global System Settings"
-                )
-            else:
-                self.current_view_widget = SettingsView(
-                    self.view_container,
-                    api_client=self.api_client,
-                    on_theme_change=self._on_accessibility_change
-                )
+                return SuperAdminView(self.view_container, self.api_client, initial_tab="Global System Settings", on_navigate=self.navigate)
+            return SettingsView(self.view_container, api_client=self.api_client, on_theme_change=self._on_accessibility_change)
         elif key == "sales":
-            self.current_view_widget = BillingView(
-                self.view_container,
-                self.api_client
-            )
+            return BillingView(self.view_container, self.api_client)
         elif key == "purchases":
-            self.current_view_widget = PurchaseView(
-                self.view_container,
-                self.api_client
-            )
+            return PurchaseView(self.view_container, self.api_client)
         elif key == "suppliers":
-            self.current_view_widget = SupplierView(
-                self.view_container,
-                self.api_client
-            )
+            return SupplierView(self.view_container, self.api_client)
         elif key == "customers":
-            self.current_view_widget = CustomerView(
-                self.view_container,
-                self.api_client
-            )
+            return CustomerView(self.view_container, self.api_client)
         elif key == "prescriptions":
-            self.current_view_widget = PrescriptionView(
-                self.view_container,
-                self.api_client
-            )
+            return PrescriptionView(self.view_container, self.api_client)
         elif key == "reports":
             if role == "super_admin":
-                self.current_view_widget = SuperAdminView(
-                    self.view_container,
-                    self.api_client,
-                    initial_tab="System Analytics & Overview"
-                )
-            else:
-                self.current_view_widget = ReportsView(
-                    self.view_container,
-                    self.api_client
-                )
+                return SuperAdminView(self.view_container, self.api_client, initial_tab="System Analytics & Overview", on_navigate=self.navigate)
+            return ReportsView(self.view_container, self.api_client)
         elif key == "stock_reports":
-            self.current_view_widget = ReportsView(
-                self.view_container,
-                self.api_client,
-                valuation_only=True
-            )
+            return ReportsView(self.view_container, self.api_client, valuation_only=True)
         elif key == "tqm":
-            self.current_view_widget = TQMView(
-                self.view_container,
-                self.api_client
-            )
+            return TQMView(self.view_container, self.api_client)
         elif key == "policies":
-            self.current_view_widget = PolicyView(
-                self.view_container,
-                self.api_client
-            )
+            return PolicyView(self.view_container, self.api_client)
         elif key == "users":
-            self.current_view_widget = UsersView(
-                self.view_container,
-                self.api_client
-            )
-
-        self.current_view_widget.grid(row=0, column=0, sticky="nsew")
-        if open_add:
-            self.after(120, self.trigger_new_record)
-        return True
+            return UsersView(self.view_container, self.api_client)
+        raise ValueError(f"Unknown navigation route: {key}")
 
     def _start_connection_monitor(self):
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+
         def _loop():
             consecutive_offline = 0
             while self._monitor_running:
                 try:
                     health = self.api_client.get_health()
+                    if not isinstance(health, dict):
+                        health = {}
                     is_api_up = health.get("api_service") == "running"
                     if not is_api_up:
                         consecutive_offline += 1
@@ -1086,21 +990,22 @@ class MainWindow(ctk.CTk):
                                     "variant": "warning",
                                     "message": f"{exp_soon} batches will expire within the next 30 days."
                                 })
-                        except Exception:
+                        except Exception as metric_exc:
+                            logging.getLogger("pharmacy.ui.monitor").debug("Alert metric poll skipped: %s", metric_exc)
                             alerts_list = []
 
                     if not self._monitor_running:
                         break
-                    _gui_queue.put((self._render_health, (health, alerts_list), {}))
-                except Exception:
+                    dispatch_to_ui(self._render_health, health, alerts_list, widget=self)
+                except Exception as exc:
+                    logging.getLogger("pharmacy.ui.monitor").warning("Health poll error: %s", exc)
                     consecutive_offline += 1
                     self._ensure_backend_process()
                     if not self._monitor_running:
                         break
-                    _gui_queue.put((self._render_health, ({}, []), {}))
+                    dispatch_to_ui(self._render_health, {}, [], widget=self)
 
-                # Fast 2s poll while offline/reconnecting, normal 10s poll when healthy
-                poll_delay = 2 if consecutive_offline > 0 else 10
+                poll_delay = 3 if consecutive_offline > 0 else 10
                 time.sleep(poll_delay)
 
         threading.Thread(target=_loop, daemon=True).start()
@@ -1137,6 +1042,8 @@ class MainWindow(ctk.CTk):
             pass
 
     def _render_health(self, health: dict, alerts: list):
+        if not self.winfo_exists():
+            return
         self._last_api_ok = health.get("api_service") == "running"
         self._last_db_ok = health.get("database", {}).get("database_connected", False)
 
@@ -1171,6 +1078,7 @@ class MainWindow(ctk.CTk):
 
     def destroy(self):
         self._monitor_running = False
+        stop_async()
         if hasattr(self, "_spawned_backend") and self._spawned_backend:
             try:
                 self._spawned_backend.terminate()
