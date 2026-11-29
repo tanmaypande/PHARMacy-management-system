@@ -141,10 +141,11 @@ class APIClient:
         return self._handle_response(res)
 
     # Batches (Inventory)
-    def list_batches(self, medicine_id: Optional[str] = None) -> List[Dict[str, Any]]:
-        url = f"{self.base_url}/api/v1/batches"
+    def list_batches(self, medicine_id: Optional[str] = None, active_only: bool = True) -> List[Dict[str, Any]]:
+        params = [f"active_only={'true' if active_only else 'false'}"]
         if medicine_id:
-            url += f"?medicine_id={medicine_id}"
+            params.append(f"medicine_id={medicine_id}")
+        url = f"{self.base_url}/api/v1/batches?{'&'.join(params)}"
         res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
