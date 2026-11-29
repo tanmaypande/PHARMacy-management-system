@@ -209,3 +209,48 @@ def test_mainwindow_logout(app_instance):
 
     assert isinstance(app_instance.current_view_widget, LoginView)
     assert not bool(app_instance.sidebar.grid_info())
+
+
+def test_mainwindow_responsive_collapse_and_theme_sync(app_instance):
+    """Verify responsive sidebar auto-collapse (<1040px), quick actions, and dark/light sync."""
+    from app.ui.accessibility.accessibility_manager import accessibility_manager
+
+    demo_owner = {
+        "id": 2,
+        "username": "owner",
+        "full_name": "Pharmacy Owner",
+        "role": "owner",
+        "email": "owner@medicare.com",
+        "pharmacy_name": "MediCare Central Pharmacy",
+    }
+    app_instance._on_login_success(demo_owner)
+    app_instance.update_idletasks()
+
+    # Quick Actions dropdown populated for owner
+    qa_values = app_instance.top_header.opt_quick_action.cget("values")
+    assert "⚡ Quick Action" in qa_values
+    assert len(qa_values) > 1
+
+    # Narrow viewport (<1040px) auto-collapses sidebar
+    app_instance._apply_responsive_shell(960)
+    assert app_instance.is_sidebar_collapsed is True
+    assert int(app_instance.sidebar.cget("width")) == 68
+
+    # Wide viewport (>=1040px) expands sidebar back
+    app_instance._apply_responsive_shell(1320)
+    assert app_instance.is_sidebar_collapsed is False
+    assert int(app_instance.sidebar.cget("width")) == 240
+
+    # Theme toggle updates controls synchronously
+    orig_dark = accessibility_manager.is_dark()
+    app_instance.top_header._handle_theme_toggle()
+    app_instance.update_idletasks()
+    assert accessibility_manager.is_dark() is (not orig_dark)
+    expected_icon = "☀️" if not orig_dark else "🌙"
+    assert app_instance.top_header.btn_theme.cget("text") == expected_icon
+
+    # Restore original mode
+    accessibility_manager.set_appearance_mode("dark" if orig_dark else "light")
+    app_instance._on_accessibility_change("theme")
+    app_instance.update_idletasks()
+    assert accessibility_manager.is_dark() is orig_dark
