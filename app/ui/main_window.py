@@ -858,25 +858,29 @@ class MainWindow(ctk.CTk):
             self.current_view_widget = SuperAdminView(
                 self.view_container,
                 self.api_client,
-                initial_tab="System Analytics & Overview"
+                initial_tab="System Analytics & Overview",
+                on_navigate=self.navigate
             )
         elif key == "pharmacies":
             self.current_view_widget = SuperAdminView(
                 self.view_container,
                 self.api_client,
-                initial_tab="Registered Pharmacies"
+                initial_tab="Registered Pharmacies",
+                on_navigate=self.navigate
             )
         elif key == "licenses":
             self.current_view_widget = SuperAdminView(
                 self.view_container,
                 self.api_client,
-                initial_tab="Licenses & Subscriptions"
+                initial_tab="Licenses & Subscriptions",
+                on_navigate=self.navigate
             )
         elif key == "audit_logs":
             self.current_view_widget = SuperAdminView(
                 self.view_container,
                 self.api_client,
-                initial_tab="System-Wide Audit Logs"
+                initial_tab="System-Wide Audit Logs",
+                on_navigate=self.navigate
             )
         elif key == "owner":
             self.current_view_widget = OwnerView(

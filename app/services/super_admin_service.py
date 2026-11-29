@@ -87,7 +87,7 @@ class SuperAdminService:
         }
 
     def get_system_analytics(self) -> Dict[str, Any]:
-        """System-wide pharmacy performance breakdown for Super Admin analytics."""
+        """System-wide pharmacy performance, time-series trends & approvals for Super Admin analytics."""
         pharmacies = self.pharmacy_repo.list_all()
         breakdown = []
         for p in pharmacies:
@@ -110,8 +110,63 @@ class SuperAdminService:
                 "medicines": int(med_cnt),
                 "users": int(user_cnt),
             })
+
+        # Monthly Pharmacy Registration Growth
+        reg_buckets: Dict[str, int] = {}
+        for p in pharmacies:
+            if p.created_at:
+                m = p.created_at.strftime("%Y-%m")
+                reg_buckets[m] = reg_buckets.get(m, 0) + 1
+        registration_growth = [{"month": k, "count": v} for k, v in sorted(reg_buckets.items())[-12:]]
+
+        # Monthly System-Wide Revenue Trend
+        rev_buckets: Dict[str, float] = {}
+        paid_sales = self.db.query(Sale.created_at, Sale.total_amount).filter(Sale.payment_status == "Paid").all()
+        for dt, amt in paid_sales:
+            if dt:
+                m = dt.strftime("%Y-%m")
+                rev_buckets[m] = rev_buckets.get(m, 0.0) + float(amt or 0)
+        revenue_trend = [{"month": k, "revenue": v} for k, v in sorted(rev_buckets.items())[-12:]]
+
+        # Monthly User Growth Analytics
+        user_buckets: Dict[str, int] = {}
+        for (dt,) in self.db.query(User.created_at).all():
+            if dt:
+                m = dt.strftime("%Y-%m")
+                user_buckets[m] = user_buckets.get(m, 0) + 1
+        user_growth = [{"month": k, "count": v} for k, v in sorted(user_buckets.items())[-12:]]
+
+        recent_pharmacies = [
+            {
+                "id": str(p.id),
+                "name": p.name,
+                "owner_name": p.owner_name,
+                "status": p.status,
+                "subscription_plan": p.subscription_plan,
+                "created_at": p.created_at.strftime("%Y-%m-%d") if p.created_at else "",
+            }
+            for p in sorted(pharmacies, key=lambda x: x.created_at or datetime.min.replace(tzinfo=timezone.utc), reverse=True)[:6]
+        ]
+
+        pending_approvals = [
+            {
+                "id": str(p.id),
+                "name": p.name,
+                "license_number": p.license_number,
+                "owner_name": p.owner_name,
+                "status": p.status,
+                "subscription_plan": p.subscription_plan,
+            }
+            for p in pharmacies if (p.status or "").lower() == "pending"
+        ]
+
         return {
             "pharmacy_performance": breakdown,
+            "registration_growth": registration_growth,
+            "revenue_trend": revenue_trend,
+            "user_growth": user_growth,
+            "recent_pharmacies": recent_pharmacies,
+            "pending_approvals": pending_approvals,
             "summary": self.get_dashboard_metrics()
         }
 

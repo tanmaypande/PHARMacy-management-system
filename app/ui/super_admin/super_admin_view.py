@@ -2,22 +2,37 @@ import customtkinter as ctk
 from typing import Dict, Any, List, Optional, Callable
 from app.ui.theme import Theme
 from app.ui.accessibility import accessibility_manager
-from app.ui.components.stat_card import StatCard
-from app.ui.components.data_table import DataTable
+from app.ui.components import (
+    StatCard,
+    ChartCard,
+    DataTable,
+    PageHeader,
+    SectionCard,
+    StatusBadge,
+    ResponsiveGrid,
+)
 from app.client.api_client import APIClient
 
 
 class SuperAdminView(ctk.CTkFrame):
     """
-    Panel 1: Super Admin Panel
-    Software owner controlling all registered pharmacies, licenses,
-    system-wide revenue/transactions/analytics, subscriptions, support tickets,
-    audit logs, and global settings.
+    Panel 1: Super Admin Commercial SaaS Console.
+    Provides platform-wide KPIs, 4 live Matplotlib telemetry charts, approval requests,
+    recent tenant registrations, audit logs, subscription management, and global settings.
     """
-    def __init__(self, parent, api_client: APIClient, initial_tab: Optional[str] = None):
+    def __init__(
+        self,
+        parent,
+        api_client: APIClient,
+        initial_tab: Optional[str] = None,
+        on_navigate: Optional[Callable[[str], None]] = None,
+    ):
         super().__init__(parent, fg_color=Theme.BG_APP)
         self.api_client = api_client
         self.initial_tab = initial_tab
+        self.on_navigate = on_navigate
+        self._kpi_grid: Optional[ResponsiveGrid] = None
+        self._charts_grid: Optional[ResponsiveGrid] = None
 
         self._build_ui()
         self.load_data()
@@ -31,62 +46,48 @@ class SuperAdminView(ctk.CTkFrame):
         self.grid_rowconfigure(2, weight=1)
         self.grid_columnconfigure(0, weight=1)
 
-        # 1. Header Banner
-        header = ctk.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, sticky="ew", padx=24, pady=(18, 10))
+        # 1. SaaS PageHeader + Quick Actions
+        self.page_header = PageHeader(
+            self,
+            title="Platform Administration",
+            subtitle="Multi-tenant governance, subscription licenses, revenue telemetry & audit trails",
+            primary_text="+ Register Pharmacy",
+            primary_command=self._open_register_modal,
+            on_refresh=self.load_data,
+        )
+        self.page_header.add_secondary_button("Manage Users", lambda: self._quick_nav("users"))
+        self.page_header.add_secondary_button("Review Apps", lambda: self.tabview.set("Registered Pharmacies"))
+        self.page_header.grid(row=0, column=0, sticky="ew", padx=24, pady=(18, 10))
 
-        ctk.CTkLabel(
-            header,
-            text="👑 Super Administrator — Global Platform Console",
-            font=accessibility_manager.get_font(20, weight="bold"),
-            text_color=Theme.TEXT_MAIN
-        ).pack(side="left")
-
-        btns = ctk.CTkFrame(header, fg_color="transparent")
-        btns.pack(side="right")
-
-        ctk.CTkButton(
-            btns,
-            text="↻ Refresh",
-            width=90,
-            font=accessibility_manager.get_font(12),
-            fg_color=Theme.BG_MUTED,
-            text_color=Theme.TEXT_MAIN,
-            command=self.load_data
-        ).pack(side="left", padx=(0, 8))
-
-        ctk.CTkButton(
-            btns,
-            text="+ Onboard New Pharmacy",
-            font=accessibility_manager.get_font(12, weight="bold"),
-            fg_color=Theme.PRIMARY,
-            hover_color=Theme.PRIMARY_HOVER,
-            command=self._open_register_modal
-        ).pack(side="left")
-
-        # 2. System-Wide KPI Cards (6 cards in 3x2 or single row of 6)
+        # 2. 5 Platform KPI Cards
         self.kpi_frame = ctk.CTkFrame(self, fg_color="transparent")
-        self.kpi_frame.grid(row=1, column=0, sticky="ew", padx=24, pady=(0, 12))
-        for col in range(5):
-            self.kpi_frame.grid_columnconfigure(col, weight=1)
+        self.kpi_frame.grid(row=1, column=0, sticky="ew", padx=19, pady=(0, 8))
 
-        self.card_total_p = StatCard(self.kpi_frame, title="Total Pharmacies", value="0", subtitle="Registered tenants", icon="🏥")
-        self.card_total_p.grid(row=0, column=0, sticky="nsew", padx=4)
+        self.card_total_p = StatCard(self.kpi_frame, title="Registered Pharmacies", value="0", subtitle="Total SaaS tenants", icon_name="building", variant="navy")
+        self.card_active_p = StatCard(self.kpi_frame, title="Active Pharmacies", value="0", subtitle="Licensed & operational", icon_name="shield", variant="success")
+        self.card_users = StatCard(self.kpi_frame, title="Total Users", value="0", subtitle="Across all pharmacies", icon_name="users", variant="info")
+        self.card_tx = StatCard(self.kpi_frame, title="Total Transactions", value="0", subtitle="Platform-wide invoices", icon_name="receipt", variant="primary")
+        self.card_rev = StatCard(self.kpi_frame, title="System Revenue", value="₹0.00", subtitle="Aggregate paid sales", icon_name="dollar", variant="primary")
 
-        self.card_active_p = StatCard(self.kpi_frame, title="Active Pharmacies", value="0", subtitle="Licensed & active", icon="✅")
-        self.card_active_p.grid(row=0, column=1, sticky="nsew", padx=4)
+        self._kpi_grid = ResponsiveGrid(
+            self.kpi_frame,
+            [self.card_total_p, self.card_active_p, self.card_users, self.card_tx, self.card_rev],
+            max_cols=5,
+        )
 
-        self.card_users = StatCard(self.kpi_frame, title="Platform Users", value="0", subtitle="Across all tenants", icon="👥")
-        self.card_users.grid(row=0, column=2, sticky="nsew", padx=4)
-
-        self.card_tx = StatCard(self.kpi_frame, title="System Transactions", value="0", subtitle="Total counter bills", icon="🧾")
-        self.card_tx.grid(row=0, column=3, sticky="nsew", padx=4)
-
-        self.card_rev = StatCard(self.kpi_frame, title="System-Wide Revenue", value="₹0.00", subtitle="Aggregate paid sales", icon="💰")
-        self.card_rev.grid(row=0, column=4, sticky="nsew", padx=4)
-
-        # 3. Tab Navigation
-        self.tabview = ctk.CTkTabview(self, fg_color=Theme.BG_CARD, corner_radius=12)
+        # 3. Tabs
+        self.tabview = ctk.CTkTabview(
+            self,
+            fg_color=Theme.BG_CARD,
+            segmented_button_fg_color=Theme.BG_MUTED,
+            segmented_button_selected_color=Theme.PRIMARY,
+            segmented_button_selected_hover_color=Theme.PRIMARY_HOVER,
+            segmented_button_unselected_color=Theme.BG_MUTED,
+            segmented_button_unselected_hover_color=Theme.SECONDARY_HOVER,
+            corner_radius=10,
+            border_width=1,
+            border_color=Theme.BORDER,
+        )
         self.tabview.grid(row=2, column=0, sticky="nsew", padx=24, pady=(0, 18))
 
         self.tab_analytics = self.tabview.add("System Analytics & Overview")
@@ -103,61 +104,117 @@ class SuperAdminView(ctk.CTkFrame):
         self._build_audit_tab()
         self._build_settings_tab()
 
-    def _build_analytics_tab(self):
-        tab = self.tab_analytics
-        tab.grid_columnconfigure(0, weight=1)
-        tab.grid_rowconfigure(1, weight=1)
+    def _quick_nav(self, route: str):
+        if self.on_navigate:
+            self.on_navigate(route)
 
-        info_bar = ctk.CTkFrame(tab, fg_color=Theme.BG_MUTED, corner_radius=8)
-        info_bar.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 10))
+    def on_viewport_resize(self, width: int):
+        if self._kpi_grid:
+            self._kpi_grid.update_for_width(width)
+        if self._charts_grid:
+            self._charts_grid.update_for_width(width)
+
+    def _build_analytics_tab(self):
+        scroll = ctk.CTkScrollableFrame(self.tab_analytics, fg_color="transparent")
+        scroll.pack(fill="both", expand=True, padx=8, pady=6)
+
+        # Quick status summary bar
+        info_bar = ctk.CTkFrame(scroll, fg_color=Theme.BG_MUTED, corner_radius=8, border_width=1, border_color=Theme.BORDER)
+        info_bar.pack(fill="x", padx=4, pady=(4, 12))
         self.lbl_reg_stats = ctk.CTkLabel(
             info_bar,
-            text="Loading platform analytics and pharmacy registration statistics...",
+            text="Loading platform telemetry...",
             font=accessibility_manager.get_font(12, weight="bold"),
-            text_color=Theme.TEXT_MAIN
+            text_color=Theme.TEXT_MAIN,
+            anchor="w"
         )
-        self.lbl_reg_stats.pack(anchor="w", padx=14, pady=10)
+        self.lbl_reg_stats.pack(fill="x", padx=14, pady=9)
+
+        # 2x2 Charts Grid
+        charts_wrap = ctk.CTkFrame(scroll, fg_color="transparent")
+        charts_wrap.pack(fill="x", pady=(0, 10))
+
+        self.chart_reg_growth = ChartCard(charts_wrap, title="Pharmacy Registration Growth", subtitle="Monthly onboarded dispensaries", height=220)
+        self.chart_rev_trend = ChartCard(charts_wrap, title="System-Wide Revenue Trends", subtitle="Monthly aggregate paid sales", height=220)
+        self.chart_perf_cmp = ChartCard(charts_wrap, title="Pharmacy Performance Comparison", subtitle="Revenue by pharmacy tenant", height=220)
+        self.chart_user_growth = ChartCard(charts_wrap, title="User Growth Analytics", subtitle="Registered accounts over time", height=220)
+
+        self._charts_grid = ResponsiveGrid(
+            charts_wrap,
+            [self.chart_reg_growth, self.chart_rev_trend, self.chart_perf_cmp, self.chart_user_growth],
+            max_cols=2,
+        )
+
+        # Recent Pharmacies + System Health Row
+        mid_row = ctk.CTkFrame(scroll, fg_color="transparent")
+        mid_row.pack(fill="x", padx=4, pady=(4, 12))
+        mid_row.grid_columnconfigure((0, 1), weight=1)
+
+        self.sec_recent_pharm = SectionCard(
+            mid_row,
+            title="Recently Registered & Approval Queue",
+            subtitle="Latest dispensaries and pending requests",
+            action_text="View Directory",
+            action_command=lambda: self.tabview.set("Registered Pharmacies"),
+        )
+        self.sec_recent_pharm.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+
+        self.sec_health = SectionCard(
+            mid_row,
+            title="System Health & Activity Snapshot",
+            subtitle="Live infrastructure & subscription status",
+            action_text="Full Audit Log",
+            action_command=lambda: self.tabview.set("System-Wide Audit Logs"),
+        )
+        self.sec_health.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+
+        # Performance Table
+        perf_sec = SectionCard(scroll, title="Tenant Performance Matrix", subtitle="Users, active catalog, invoices, and gross revenue per pharmacy")
+        perf_sec.pack(fill="x", padx=4, pady=(0, 8))
 
         cols = [
             {"key": "name", "title": "Pharmacy Name", "weight": 3, "align": "w"},
             {"key": "license_number", "title": "License No", "weight": 2, "align": "w"},
             {"key": "plan", "title": "Plan Tier", "weight": 2, "align": "center"},
-            {"key": "status", "title": "Status", "weight": 1, "align": "center"},
+            {"key": "status", "title": "Status", "weight": 1, "align": "center", "badge": True},
             {"key": "users", "title": "Users", "weight": 1, "align": "e"},
-            {"key": "medicines", "title": "Catalog Items", "weight": 1, "align": "e"},
-            {"key": "transactions", "title": "Sales Count", "weight": 1, "align": "e"},
+            {"key": "medicines", "title": "Catalog", "weight": 1, "align": "e"},
+            {"key": "transactions", "title": "Sales", "weight": 1, "align": "e"},
             {"key": "revenue", "title": "Revenue (₹)", "weight": 2, "align": "e"},
         ]
-        self.tbl_analytics = DataTable(tab, columns=cols)
-        self.tbl_analytics.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
+        self.tbl_analytics = DataTable(perf_sec.body, columns=cols, show_search=True, search_placeholder="Search pharmacy performance...", height=260)
+        self.tbl_analytics.pack(fill="both", expand=True)
 
     def _build_pharmacies_tab(self):
         tab = self.tab_pharmacies
         tab.grid_columnconfigure(0, weight=1)
-        tab.grid_rowconfigure(1, weight=1)
-
-        toolbar = ctk.CTkFrame(tab, fg_color="transparent")
-        toolbar.grid(row=0, column=0, sticky="ew", padx=10, pady=(6, 10))
-
-        ctk.CTkLabel(toolbar, text="Multi-Tenant Pharmacy Directory & Approvals", font=accessibility_manager.get_font(13, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left")
+        tab.grid_rowconfigure(0, weight=1)
 
         cols = [
             {"key": "name", "title": "Dispensary Trade Name", "weight": 3, "align": "w"},
             {"key": "license_number", "title": "Drug License No", "weight": 2, "align": "w"},
             {"key": "owner_name", "title": "Proprietor", "weight": 2, "align": "w"},
             {"key": "phone", "title": "Contact Phone", "weight": 2, "align": "w"},
-            {"key": "status", "title": "Status", "weight": 1, "align": "center"},
+            {"key": "status", "title": "Status", "weight": 1, "align": "center", "badge": True},
             {"key": "subscription_plan", "title": "Plan Tier", "weight": 1, "align": "center"},
         ]
 
         actions = [
-            {"icon": "Approve", "width": 70, "fg_color": Theme.SUCCESS_BG, "text_color": Theme.SUCCESS_TEXT, "command": lambda r: self._set_status(r, "active")},
-            {"icon": "Suspend", "width": 70, "fg_color": Theme.WARNING_BG, "text_color": Theme.WARNING_TEXT, "command": lambda r: self._set_status(r, "suspended")},
-            {"icon": "Reject", "width": 60, "fg_color": Theme.DANGER_BG, "text_color": Theme.DANGER_TEXT, "command": lambda r: self._set_status(r, "rejected")},
+            {"icon": "Approve", "width": 66, "fg_color": Theme.SUCCESS_BG, "text_color": Theme.SUCCESS_TEXT, "command": lambda r: self._set_status(r, "active")},
+            {"icon": "Suspend", "width": 66, "fg_color": Theme.WARNING_BG, "text_color": Theme.WARNING_TEXT, "command": lambda r: self._set_status(r, "suspended")},
+            {"icon": "Reject", "width": 56, "fg_color": Theme.DANGER_BG, "text_color": Theme.DANGER_TEXT, "command": lambda r: self._set_status(r, "rejected")},
         ]
 
-        self.tbl_pharmacies = DataTable(tab, columns=cols, actions=actions)
-        self.tbl_pharmacies.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
+        self.tbl_pharmacies = DataTable(
+            tab,
+            columns=cols,
+            actions=actions,
+            show_search=True,
+            search_placeholder="Search pharmacies by name, license, or owner...",
+            filter_key="status",
+            filter_options=["All", "active", "pending", "suspended", "rejected"],
+        )
+        self.tbl_pharmacies.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
 
     def _build_subs_tab(self):
         tab = self.tab_subs
@@ -168,40 +225,46 @@ class SuperAdminView(ctk.CTkFrame):
             {"key": "pharmacy_name", "title": "Pharmacy Name", "weight": 3, "align": "w"},
             {"key": "license_number", "title": "License No", "weight": 2, "align": "w"},
             {"key": "plan_name", "title": "Plan Tier", "weight": 2, "align": "w"},
-            {"key": "status", "title": "Status", "weight": 1, "align": "center"},
+            {"key": "status", "title": "Status", "weight": 1, "align": "center", "badge": True},
             {"key": "price", "title": "Fee ($)", "weight": 1, "align": "e"},
             {"key": "end_date", "title": "Expires", "weight": 2, "align": "center"},
         ]
         actions = [
-            {"icon": "Upgrade/Edit", "width": 95, "fg_color": Theme.SECONDARY, "text_color": Theme.TEXT_MAIN, "command": self._open_sub_modal}
+            {"icon": "Edit Plan", "width": 84, "fg_color": Theme.SECONDARY, "text_color": Theme.SECONDARY_TEXT, "command": self._open_sub_modal}
         ]
-        self.tbl_subs = DataTable(tab, columns=cols, actions=actions)
+        self.tbl_subs = DataTable(
+            tab,
+            columns=cols,
+            actions=actions,
+            show_search=True,
+            search_placeholder="Filter licenses...",
+            filter_key="status",
+            filter_options=["All", "active", "suspended", "expired"],
+        )
         self.tbl_subs.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
 
     def _build_tickets_tab(self):
         tab = self.tab_tickets
         tab.grid_columnconfigure(0, weight=1)
-        tab.grid_rowconfigure(1, weight=1)
-
-        toolbar = ctk.CTkFrame(tab, fg_color="transparent")
-        toolbar.grid(row=0, column=0, sticky="ew", padx=10, pady=(6, 10))
-        ctk.CTkLabel(toolbar, text="Inbound Support Tickets & Inquiries", font=accessibility_manager.get_font(13, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left")
+        tab.grid_rowconfigure(0, weight=1)
 
         cols = [
             {"key": "ticket_number", "title": "Ticket #", "weight": 1, "align": "w"},
             {"key": "pharmacy_name", "title": "Tenant / Sender", "weight": 2, "align": "w"},
             {"key": "subject", "title": "Subject", "weight": 3, "align": "w"},
             {"key": "priority", "title": "Priority", "weight": 1, "align": "center"},
-            {"key": "status", "title": "Status", "weight": 1, "align": "center"},
+            {"key": "status", "title": "Status", "weight": 1, "align": "center", "badge": True},
             {"key": "created_at", "title": "Received", "weight": 2, "align": "center"},
         ]
         self.tbl_tickets = DataTable(
             tab,
             columns=cols,
             on_action_click=self._on_ticket_action,
-            action_button_text="Reply"
+            action_button_text="Reply",
+            show_search=True,
+            search_placeholder="Search tickets...",
         )
-        self.tbl_tickets.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
+        self.tbl_tickets.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
 
     def _build_audit_tab(self):
         tab = self.tab_audit
@@ -215,38 +278,39 @@ class SuperAdminView(ctk.CTkFrame):
             {"key": "entity_type", "title": "Entity", "weight": 1, "align": "w"},
             {"key": "details", "title": "Audit Event Log", "weight": 4, "align": "w"},
         ]
-        self.tbl_audit = DataTable(tab, columns=cols)
+        self.tbl_audit = DataTable(tab, columns=cols, show_search=True, search_placeholder="Search actor, action, or details...")
         self.tbl_audit.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
 
     def _build_settings_tab(self):
         tab = self.tab_settings
-        box = ctk.CTkFrame(tab, fg_color=Theme.BG_MUTED, corner_radius=10)
+        box = SectionCard(tab, title="Global Platform Governance", subtitle="Configure defaults across all newly registered pharmacy tenants")
         box.pack(fill="x", padx=20, pady=20)
 
-        ctk.CTkLabel(box, text="⚙️ Global System Governance Settings", font=accessibility_manager.get_font(15, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=20, pady=(16, 10))
+        ctk.CTkLabel(box.body, text="Platform Name", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", pady=(4, 2))
+        self.txt_plat_name = ctk.CTkEntry(box.body, height=36, corner_radius=Theme.RADIUS_INPUT, fg_color=Theme.BG_INPUT, border_color=Theme.BORDER)
+        self.txt_plat_name.pack(fill="x", pady=(0, 10))
 
-        ctk.CTkLabel(box, text="Platform Name", font=accessibility_manager.get_font(11, weight="bold")).pack(anchor="w", padx=20, pady=(4, 2))
-        self.txt_plat_name = ctk.CTkEntry(box, height=34)
-        self.txt_plat_name.pack(fill="x", padx=20, pady=(0, 8))
+        ctk.CTkLabel(box.body, text="Default Trial Days", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", pady=(4, 2))
+        self.txt_trial_days = ctk.CTkEntry(box.body, height=36, corner_radius=Theme.RADIUS_INPUT, fg_color=Theme.BG_INPUT, border_color=Theme.BORDER)
+        self.txt_trial_days.pack(fill="x", pady=(0, 10))
 
-        ctk.CTkLabel(box, text="Default Trial Days", font=accessibility_manager.get_font(11, weight="bold")).pack(anchor="w", padx=20, pady=(4, 2))
-        self.txt_trial_days = ctk.CTkEntry(box, height=34)
-        self.txt_trial_days.pack(fill="x", padx=20, pady=(0, 8))
+        ctk.CTkLabel(box.body, text="Support Helpdesk Email", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", pady=(4, 2))
+        self.txt_support_email = ctk.CTkEntry(box.body, height=36, corner_radius=Theme.RADIUS_INPUT, fg_color=Theme.BG_INPUT, border_color=Theme.BORDER)
+        self.txt_support_email.pack(fill="x", pady=(0, 12))
 
-        ctk.CTkLabel(box, text="Support Helpdesk Email", font=accessibility_manager.get_font(11, weight="bold")).pack(anchor="w", padx=20, pady=(4, 2))
-        self.txt_support_email = ctk.CTkEntry(box, height=34)
-        self.txt_support_email.pack(fill="x", padx=20, pady=(0, 12))
-
-        self.lbl_settings_status = ctk.CTkLabel(box, text="", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.SUCCESS_TEXT)
-        self.lbl_settings_status.pack(anchor="w", padx=20)
+        self.lbl_settings_status = ctk.CTkLabel(box.body, text="", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.SUCCESS_TEXT)
+        self.lbl_settings_status.pack(anchor="w")
 
         ctk.CTkButton(
-            box,
+            box.body,
             text="Save Global Settings",
             height=36,
+            corner_radius=Theme.RADIUS_BUTTON,
             fg_color=Theme.PRIMARY,
+            hover_color=Theme.PRIMARY_HOVER,
+            font=accessibility_manager.get_font(12, weight="bold"),
             command=self._save_global_settings
-        ).pack(anchor="e", padx=20, pady=(8, 16))
+        ).pack(anchor="e", pady=(8, 4))
 
     def load_data(self):
         try:
@@ -260,15 +324,13 @@ class SuperAdminView(ctk.CTkFrame):
 
             reg_parts = [f"{s['plan']}: {s['count']}" for s in metrics.get("registration_stats", [])]
             self.lbl_reg_stats.configure(
-                text=f"System Inventory: {metrics.get('total_system_medicines', 0)} active products / {metrics.get('total_system_stock_units', 0)} stock units  |  Plans: {', '.join(reg_parts) or 'N/A'}"
+                text=f"System Inventory: {metrics.get('total_system_medicines', 0)} active formulations  |  {metrics.get('total_system_stock_units', 0):,} stock units  |  Active Plans: {', '.join(reg_parts) or 'N/A'}"
             )
 
-            perf_rows = []
-            for r in analytics.get("pharmacy_performance", []):
-                perf_rows.append({
-                    **r,
-                    "revenue": f"₹{r.get('revenue', 0):,.2f}"
-                })
+            self._render_charts(analytics)
+            self._render_recent_and_health(analytics, metrics)
+
+            perf_rows = [{**r, "revenue": f"₹{r.get('revenue', 0):,.2f}"} for r in analytics.get("pharmacy_performance", [])]
             self.tbl_analytics.set_data(perf_rows)
 
             pharmacies = self.api_client.list_pharmacies()
@@ -292,6 +354,119 @@ class SuperAdminView(ctk.CTkFrame):
             self.txt_support_email.insert(0, gs.get("support_email", "support@medicare-tqm.io"))
         except Exception:
             pass
+
+    def _render_charts(self, analytics: Dict[str, Any]):
+        reg = analytics.get("registration_growth", [])
+        rev = analytics.get("revenue_trend", [])
+        perf = analytics.get("pharmacy_performance", [])
+        usr = analytics.get("user_growth", [])
+
+        def _draw_reg(fig, p):
+            if not reg:
+                return False
+            ax = fig.add_subplot(111)
+            ax.set_facecolor(p["bg"])
+            labels = [r["month"] for r in reg]
+            vals = [r["count"] for r in reg]
+            ax.bar(labels, vals, color=p["navy"], width=0.5, alpha=0.9)
+            ax.tick_params(colors=p["muted"], labelsize=8)
+            for s in ("top", "right"):
+                ax.spines[s].set_visible(False)
+            for s in ("bottom", "left"):
+                ax.spines[s].set_color(p["border"])
+            return True
+
+        def _draw_rev(fig, p):
+            if not rev:
+                return False
+            ax = fig.add_subplot(111)
+            ax.set_facecolor(p["bg"])
+            labels = [r["month"] for r in rev]
+            vals = [r["revenue"] for r in rev]
+            ax.plot(labels, vals, marker="o", color=p["teal"], linewidth=2.2)
+            ax.fill_between(range(len(vals)), vals, color=p["teal"], alpha=0.14)
+            ax.tick_params(colors=p["muted"], labelsize=8)
+            for s in ("top", "right"):
+                ax.spines[s].set_visible(False)
+            for s in ("bottom", "left"):
+                ax.spines[s].set_color(p["border"])
+            return True
+
+        def _draw_perf(fig, p):
+            if not perf:
+                return False
+            ax = fig.add_subplot(111)
+            ax.set_facecolor(p["bg"])
+            top_p = sorted(perf, key=lambda x: x.get("revenue", 0), reverse=True)[:6]
+            labels = [x["name"][:14] for x in top_p]
+            vals = [x.get("revenue", 0) for x in top_p]
+            ax.barh(labels[::-1], vals[::-1], color=p["blue"], height=0.55)
+            ax.tick_params(colors=p["muted"], labelsize=8)
+            for s in ("top", "right"):
+                ax.spines[s].set_visible(False)
+            for s in ("bottom", "left"):
+                ax.spines[s].set_color(p["border"])
+            return True
+
+        def _draw_usr(fig, p):
+            if not usr:
+                return False
+            ax = fig.add_subplot(111)
+            ax.set_facecolor(p["bg"])
+            labels = [u["month"] for u in usr]
+            vals = [u["count"] for u in usr]
+            ax.plot(labels, vals, marker="s", color=p["blue"], linewidth=2.0)
+            ax.fill_between(range(len(vals)), vals, color=p["blue"], alpha=0.12)
+            ax.tick_params(colors=p["muted"], labelsize=8)
+            for s in ("top", "right"):
+                ax.spines[s].set_visible(False)
+            for s in ("bottom", "left"):
+                ax.spines[s].set_color(p["border"])
+            return True
+
+        self.chart_reg_growth.render(_draw_reg, "No pharmacy registration timeline yet.")
+        self.chart_rev_trend.render(_draw_rev, "No revenue timeline recorded yet.")
+        self.chart_perf_cmp.render(_draw_perf, "No tenant sales to compare yet.")
+        self.chart_user_growth.render(_draw_usr, "No user growth timeline yet.")
+
+    def _render_recent_and_health(self, analytics: Dict[str, Any], metrics: Dict[str, Any]):
+        for w in self.sec_recent_pharm.body.winfo_children():
+            w.destroy()
+        recent = analytics.get("recent_pharmacies", [])
+        pending = analytics.get("pending_approvals", [])
+        combined = (pending + [p for p in recent if p["id"] not in {x["id"] for x in pending}])[:5]
+        if not combined:
+            ctk.CTkLabel(self.sec_recent_pharm.body, text="No registered pharmacies found.", font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED).pack(pady=12)
+        else:
+            for p in combined:
+                row = ctk.CTkFrame(self.sec_recent_pharm.body, fg_color=Theme.BG_MUTED, corner_radius=6)
+                row.pack(fill="x", pady=3)
+                ctk.CTkLabel(row, text=f"{p.get('name')} ({p.get('subscription_plan', '')})", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=10, pady=6)
+                StatusBadge(row, text=str(p.get("status", "active")).title(), variant=p.get("status", "active")).pack(side="right", padx=8, pady=4)
+
+        for w in self.sec_health.body.winfo_children():
+            w.destroy()
+        health_rows = [
+            ("Active Subscriptions", str(metrics.get("total_active_subscriptions", 0)), "success"),
+            ("Suspended / Pending Tenants", f"{metrics.get('suspended_pharmacies', 0)} / {metrics.get('pending_pharmacies', 0)}", "warning"),
+            ("Open Support Tickets", str(metrics.get("pending_support_tickets", 0)), "info"),
+        ]
+        for k, v, var in health_rows:
+            r = ctk.CTkFrame(self.sec_health.body, fg_color=Theme.BG_MUTED, corner_radius=6)
+            r.pack(fill="x", pady=3)
+            ctk.CTkLabel(r, text=k, font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=10, pady=6)
+            StatusBadge(r, text=v, variant=var).pack(side="right", padx=8, pady=4)
+
+        for log in (metrics.get("recent_audit_trail") or [])[:3]:
+            lr = ctk.CTkFrame(self.sec_health.body, fg_color="transparent")
+            lr.pack(fill="x", pady=1)
+            ctk.CTkLabel(
+                lr,
+                text=f"• [{log.get('action')}] {log.get('username')} — {str(log.get('details', ''))[:55]}",
+                font=accessibility_manager.get_font(10),
+                text_color=Theme.TEXT_MUTED,
+                anchor="w"
+            ).pack(fill="x", padx=4)
 
     def _save_global_settings(self):
         try:
@@ -332,32 +507,33 @@ class EditSubscriptionModal(ctk.CTkToplevel):
         self.sub_data = sub_data
         self.on_saved = on_saved
         self.title("Manage License & Subscription")
-        self.geometry("420x340")
+        self.geometry("420x350")
         self.resizable(False, False)
         self.grab_set()
+        self.bind("<Escape>", lambda _e: self.destroy())
         self._build_ui()
 
     def _build_ui(self):
-        box = ctk.CTkFrame(self, fg_color=Theme.BG_CARD, corner_radius=12)
+        box = ctk.CTkFrame(self, fg_color=Theme.BG_CARD, corner_radius=12, border_width=1, border_color=Theme.BORDER)
         box.pack(fill="both", expand=True, padx=20, pady=20)
-        ctk.CTkLabel(box, text=f"License: {self.sub_data.get('pharmacy_name')}", font=accessibility_manager.get_font(15, weight="bold")).pack(pady=(16, 12))
+        ctk.CTkLabel(box, text=f"License: {self.sub_data.get('pharmacy_name')}", font=accessibility_manager.get_font(15, weight="bold"), text_color=Theme.TEXT_MAIN).pack(pady=(16, 12))
 
-        ctk.CTkLabel(box, text="Plan Tier").pack(anchor="w", padx=24)
+        ctk.CTkLabel(box, text="Plan Tier", font=accessibility_manager.get_font(11, weight="bold")).pack(anchor="w", padx=24)
         self.cmb_plan = ctk.CTkComboBox(box, values=["Enterprise", "Professional", "Starter"])
         self.cmb_plan.set(self.sub_data.get("plan_name", "Enterprise"))
         self.cmb_plan.pack(fill="x", padx=24, pady=(2, 8))
 
-        ctk.CTkLabel(box, text="License Status").pack(anchor="w", padx=24)
+        ctk.CTkLabel(box, text="License Status", font=accessibility_manager.get_font(11, weight="bold")).pack(anchor="w", padx=24)
         self.cmb_status = ctk.CTkComboBox(box, values=["active", "suspended", "expired"])
         self.cmb_status.set(self.sub_data.get("status", "active"))
         self.cmb_status.pack(fill="x", padx=24, pady=(2, 8))
 
-        ctk.CTkLabel(box, text="Fee ($)").pack(anchor="w", padx=24)
+        ctk.CTkLabel(box, text="Fee ($)", font=accessibility_manager.get_font(11, weight="bold")).pack(anchor="w", padx=24)
         self.txt_price = ctk.CTkEntry(box)
         self.txt_price.insert(0, str(self.sub_data.get("price", 299.0)))
         self.txt_price.pack(fill="x", padx=24, pady=(2, 12))
 
-        ctk.CTkButton(box, text="Save License Changes", fg_color=Theme.PRIMARY, command=self._save).pack(fill="x", padx=24)
+        ctk.CTkButton(box, text="Save License Changes", height=36, fg_color=Theme.PRIMARY, hover_color=Theme.PRIMARY_HOVER, command=self._save).pack(fill="x", padx=24)
 
     def _save(self):
         try:
@@ -384,6 +560,7 @@ class RegisterPharmacyModal(ctk.CTkToplevel):
         self.configure(fg_color=Theme.BG_APP)
         self.transient(parent)
         self.grab_set()
+        self.bind("<Escape>", lambda _e: self.destroy())
 
         self._build_ui()
 
@@ -464,6 +641,7 @@ class ReplyTicketModal(ctk.CTkToplevel):
         self.configure(fg_color=Theme.BG_APP)
         self.transient(parent)
         self.grab_set()
+        self.bind("<Escape>", lambda _e: self.destroy())
 
         self._build_ui()
 
