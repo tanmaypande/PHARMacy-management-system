@@ -1,0 +1,2 @@
+-- MediCare PMS Logical Snapshot created at 2026-11-28T21:14:56.990467
+-- Database: pharmacy_management (PostgreSQL 18)

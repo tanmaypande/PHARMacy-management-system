@@ -2,5 +2,6 @@
   "appearance_mode": "light",
   "font_scale": 1.0,
   "high_contrast": false,
-  "large_buttons": true
+  "large_buttons": true,
+  "reduced_motion": true
 }

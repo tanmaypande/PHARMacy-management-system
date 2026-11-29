@@ -132,8 +132,20 @@ class ChartCard(ctk.CTkFrame):
         canvas.draw()
         widget = canvas.get_tk_widget()
         widget.configure(background=palette["bg"], highlightthickness=0, takefocus=0)
+
+        # Guard focus methods so CustomTkinter theme redraws never raise TclError after view destruction
+        _orig_focus = widget.focus
+        def _safe_focus(*args, _w=widget, _fn=_orig_focus, **kwargs):
+            try:
+                if _w.winfo_exists():
+                    return _fn(*args, **kwargs)
+            except Exception:
+                return None
+        widget.focus = _safe_focus
+        widget.focus_set = lambda *a, **kw: None
+
         widget.pack(fill="both", expand=True)
-        # Prevent Matplotlib's FigureCanvasTk from holding keyboard focus across view transitions
+        # Restore focus off the canvas cleanly
         try:
             target_focus = prev_focus if (prev_focus and prev_focus.winfo_exists() and prev_focus is not widget) else self.winfo_toplevel()
             target_focus.focus_set()
