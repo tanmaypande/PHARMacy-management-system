@@ -1,83 +1,107 @@
 """
-Design System and Theme Tokens for MediCare Pharmacy Management System.
-Faithfully tailored to the Modern Healthcare Deep-Teal & Lime-Green Aesthetic.
-Features:
-- Clean off-white/mint canvas (#F2F6F5)
-- Crisp white sidebar (#FFFFFF) with deep-teal active pill (#046166)
-- Rich deep-teal hero banner (#046166 / #057275)
-- Vibrant lime-green accent buttons (#C6EB67) with dark forest text (#0F2926)
-- Soft mint-tinted card surfaces and table headers (#E8F2EF)
+TQM Pharmacy ERP Design System & Visual Tokens.
+Commercial Healthcare SaaS visual system inspired by Stripe, Linear, and Vercel:
+- Deep Medical Navy (#142D4E) brand authority
+- Professional Teal (#0D9488) interactive actions & active states
+- Medical Blue (#2563EB) informational & clinical highlights
+- Crisp Light Canvas (#F5F8FC) & Dark Slate Canvas (#0B1220)
+- Minimal 1px borders (#E2E8F0 / #253349), clean hierarchy, zero excessive motion
 """
-from typing import Tuple
+import customtkinter as ctk
 
 
 class Theme:
-    # Surface & Backgrounds (Light mode, Dark mode)
-    BG_APP = ("#F2F6F5", "#0B1716")            # Soft mint-tinted light canvas / Deep dark forest
-    BG_SIDEBAR = ("#FFFFFF", "#0F201E")        # Clean white sidebar / Dark forest sidebar
-    BG_CARD = ("#FFFFFF", "#142826")           # Pure white card / Forest card
-    BG_CARD_HOVER = ("#F8FAFA", "#1B3330")     # Subtle hover surface
-    BG_INPUT = ("#FFFFFF", "#0F201E")          # Clean input field surface
-    BG_MUTED = ("#E8F2EF", "#18302E")          # Soft mint-grey accent surface
-    BG_ROW_ALT = ("#F9FBFA", "#122523")        # Alternating table rows
-    BG_ROW_HOVER = ("#EDF6F3", "#1B3734")      # Table row hover
+    # Brand & Accent Palette
+    NAVY = ("#142D4E", "#1E3A5F")               # Deep Medical Navy
+    TEAL = ("#0D9488", "#14B8A6")               # Professional Teal
+    BLUE = ("#2563EB", "#3B82F6")               # Medical Blue
 
-    # Hero / Banner Surface (Deep Teal from Mockup 1)
-    BG_BANNER = ("#046166", "#044E52")         # Deep medical teal banner
-    BG_BANNER_ACCENT = ("#057275", "#066267")  # Secondary gradient tone
+    # Surface & Backgrounds (Light mode, Dark mode)
+    BG_APP = ("#F5F8FC", "#0B1220")             # Clean SaaS light canvas / Deep dark slate
+    BG_SIDEBAR = ("#FFFFFF", "#0F172A")         # Crisp white rail / Slate navy sidebar
+    BG_CARD = ("#FFFFFF", "#141E30")            # Clean elevated card / Dark surface
+    BG_CARD_HOVER = ("#F8FAFC", "#1C2940")      # Subtle card hover
+    BG_INPUT = ("#FFFFFF", "#0F172A")           # Form input surface
+    BG_MUTED = ("#F1F5F9", "#1E293B")           # Subtle slate surface / table header
+    BG_ROW_ALT = ("#F8FAFC", "#111A2B")         # Alternating table rows
+    BG_ROW_HOVER = ("#EFF6FF", "#1E293B")       # Clean table row hover
+
+    # Executive Banner Surface (Deep Medical Navy)
+    BG_BANNER = ("#142D4E", "#0F213B")          # Deep Medical Navy header banner
+    BG_BANNER_ACCENT = ("#1D3F6E", "#162E52")   # Secondary navy accent
 
     # Borders & Dividers
-    BORDER = ("#E0ECE8", "#20423E")            # Subtle mint-tinted border
-    BORDER_FOCUS = ("#057275", "#10B981")      # Deep teal / emerald focus ring
-    DIVIDER = ("#E8F2EF", "#18302E")
+    BORDER = ("#E2E8F0", "#253349")             # Minimal 1px border
+    BORDER_FOCUS = ("#0D9488", "#14B8A6")       # Teal focus ring
+    DIVIDER = ("#E2E8F0", "#1E293B")
 
-    # Primary Brand Colors (Deep Medical Teal)
-    PRIMARY = ("#046166", "#057275")           # Deep teal
-    PRIMARY_HOVER = ("#034E52", "#048E94")     # Darker / richer teal hover
-    PRIMARY_LIGHT = ("#E6F4F1", "#133532")     # Very light teal tint
+    # Interactive Brand Colors
+    PRIMARY = ("#0D9488", "#0D9488")            # Professional Teal primary CTA
+    PRIMARY_HOVER = ("#0F766E", "#14B8A6")
+    PRIMARY_LIGHT = ("#F0FDFA", "#133534")
     PRIMARY_TEXT = ("#FFFFFF", "#FFFFFF")
 
-    # Vibrant Lime-Green Accent (Mockup 2 Call-to-Action Buttons & Badges)
-    ACCENT_LIME = ("#C6EB67", "#A3E635")       # Vibrant lime/pistachio green
-    ACCENT_LIME_HOVER = ("#B5DF54", "#84CC16") # Deeper lime on hover
-    ACCENT_LIME_TEXT = ("#0F2926", "#0A1F1D")  # Dark forest green text for high contrast
+    ACCENT_BLUE = ("#2563EB", "#3B82F6")
+    ACCENT_BLUE_HOVER = ("#1D4ED8", "#2563EB")
 
-    # Secondary Button & Element Colors
-    SECONDARY = ("#E8F2EF", "#18302E")
-    SECONDARY_HOVER = ("#DCEAE5", "#22423E")
-    SECONDARY_TEXT = ("#0F2926", "#E8F4F1")
+    # Backwards-compatible accent tokens updated to clean SaaS Teal
+    ACCENT_LIME = ("#0D9488", "#14B8A6")
+    ACCENT_LIME_HOVER = ("#0F766E", "#0D9488")
+    ACCENT_LIME_TEXT = ("#FFFFFF", "#FFFFFF")
+
+    # Secondary Button & Neutral Elements
+    SECONDARY = ("#F1F5F9", "#1E293B")
+    SECONDARY_HOVER = ("#E2E8F0", "#334155")
+    SECONDARY_TEXT = ("#172B4D", "#F1F5F9")
 
     # Typography Colors
-    TEXT_MAIN = ("#0F2926", "#F2F8F6")         # Rich dark slate-forest / Crisp light
-    TEXT_MUTED = ("#5A7571", "#8FAFA9")        # Muted slate-mint text
-    TEXT_LIGHT = ("#8B9E9B", "#627E79")        # Subdued helper text
-    TEXT_NAV_ACTIVE = ("#FFFFFF", "#FFFFFF")   # High-contrast white on active teal pill
-    TEXT_NAV_INACTIVE = ("#5A7571", "#8FAFA9") # Muted nav item
+    TEXT_MAIN = ("#172B4D", "#F1F5F9")          # Crisp Navy-Ink / Soft White
+    TEXT_MUTED = ("#64748B", "#94A3B8")         # Secondary Slate
+    TEXT_LIGHT = ("#94A3B8", "#64748B")         # Subtle metadata text
+    TEXT_NAV_ACTIVE = ("#FFFFFF", "#FFFFFF")
+    TEXT_NAV_INACTIVE = ("#64748B", "#94A3B8")
 
-    # Status & TQM Alert Colors
-    SUCCESS_BG = ("#DCFCE7", "#064E3B")        # Soft emerald mint
-    SUCCESS_TEXT = ("#065F46", "#4ADE80")
+    # Semantic Status Colors
+    SUCCESS_BG = ("#DCFCE7", "#064E3B")
+    SUCCESS_TEXT = ("#15803D", "#4ADE80")
+    SUCCESS = ("#16A34A", "#22C55E")
 
-    WARNING_BG = ("#FEF3C7", "#78350F")        # Soft amber
-    WARNING_TEXT = ("#B45309", "#FCD34D")
+    WARNING_BG = ("#FEF3C7", "#78350F")
+    WARNING_TEXT = ("#B45309", "#FBBF24")
+    WARNING = ("#D97706", "#F59E0B")
 
-    DANGER_BG = ("#FEE2E2", "#7F1D1D")         # Soft coral red
-    DANGER_TEXT = ("#B91C1C", "#FCA5A5")
+    DANGER_BG = ("#FEE2E2", "#7F1D1D")
+    DANGER_TEXT = ("#B91C1C", "#F87171")
     DANGER = ("#DC2626", "#EF4444")
     DANGER_HOVER = ("#B91C1C", "#DC2626")
 
-    INFO_BG = ("#E0F2FE", "#0C4A6E")           # Soft sky blue
-    INFO_TEXT = ("#0284C7", "#38BDF8")
+    INFO_BG = ("#DBEAFE", "#1E3A8A")
+    INFO_TEXT = ("#1D4ED8", "#60A5FA")
+    INFO = ("#2563EB", "#3B82F6")
 
     # High Contrast Overrides (WCAG AAA)
     HC_CARD = "#000000"
     HC_TEXT = "#FFFFFF"
-    HC_ACCENT = "#FACC15"                      # High-visibility yellow
+    HC_ACCENT = "#FACC15"
     HC_BORDER = "#FACC15"
 
-    # Shape & Geometry Tokens
-    RADIUS_CARD = 14
-    RADIUS_BUTTON = 10
-    RADIUS_INPUT = 10
-    RADIUS_BADGE = 8
-    RADIUS_PILL = 20
+    # Spacing & Geometry Scale
+    SPACE_XS = 4
+    SPACE_SM = 8
+    SPACE_MD = 12
+    SPACE_LG = 16
+    SPACE_XL = 24
+
+    RADIUS_CARD = 10
+    RADIUS_BUTTON = 8
+    RADIUS_INPUT = 8
+    RADIUS_BADGE = 6
+    RADIUS_PILL = 16
+
+    @staticmethod
+    def resolve(token) -> str:
+        """Resolve a (light, dark) tuple token to a single hex string for Matplotlib/Tk."""
+        if isinstance(token, tuple):
+            is_dark = ctk.get_appearance_mode().lower() == "dark"
+            return token[1] if is_dark else token[0]
+        return str(token)

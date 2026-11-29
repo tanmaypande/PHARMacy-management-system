@@ -30,7 +30,8 @@ class AccessibilityManager:
             "appearance_mode": "light",     # light by default, dark, high-contrast
             "font_scale": 1.0,              # 1.0 (normal), 1.15 (large), 1.3 (extra large)
             "high_contrast": False,
-            "large_buttons": True
+            "large_buttons": True,
+            "reduced_motion": True
         }
         self.load_config()
 
@@ -114,12 +115,15 @@ class AccessibilityManager:
     def get_card_fg(self):
         if self.config.get("appearance_mode") == "high-contrast":
             return "#0A0A0A"
-        return ("#FFFFFF", "#142826")
+        return ("#FFFFFF", "#141E30")
 
     def get_accent_color(self):
         if self.config.get("appearance_mode") == "high-contrast":
             return "#FACC15"
-        return ("#046166", "#057275")
+        return ("#0D9488", "#0D9488")
+
+    def is_dark(self) -> bool:
+        return self.config.get("appearance_mode", "light") in ("dark", "high-contrast")
 
     def subscribe(self, callback: Callable[[], None]):
         if callback not in self.listeners:
