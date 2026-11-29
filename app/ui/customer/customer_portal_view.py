@@ -347,7 +347,7 @@ class CustomerPortalView(ctk.CTkFrame):
                 "name": item.get("name"),
                 "generic_name": item.get("generic_name"),
                 "category": item.get("category"),
-                "price": f"₹{item.get('price', 0):.2f}",
+                "price": f"₹{float(item.get('price') or 0):.2f}",
                 "rx_flag": rx_text,
                 "stock_status": stock_text
             })

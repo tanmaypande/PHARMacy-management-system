@@ -346,8 +346,8 @@ class InventoryManagerView(ctk.CTkFrame):
             b_data.append({
                 "medicine_name": b.get("medicine_name") or "Medicine",
                 "batch_number": b.get("batch_number") or "",
-                "cost_price": f"₹{b.get('cost_price', 0):.2f}",
-                "selling_price": f"₹{b.get('selling_price', 0):.2f}",
+                "cost_price": f"₹{float(b.get('cost_price') or 0):.2f}",
+                "selling_price": f"₹{float(b.get('selling_price') or 0):.2f}",
                 "current_stock": b.get("quantity", 0),
                 "expiry_date": str(b.get("expiry_date", "")),
                 "status": alert
@@ -489,7 +489,7 @@ class ReceiveGoodsModal(ctk.CTkToplevel):
         container.pack(fill="both", expand=True, padx=20, pady=20)
 
         ctk.CTkLabel(container, text=f"Receive PO: {self.po_data.get('po_number')}", font=accessibility_manager.get_font(15, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=24, pady=(16, 4))
-        ctk.CTkLabel(container, text=f"Supplier: {self.po_data.get('supplier_name')} | Value: ₹{self.po_data.get('total_amount', 0):,.2f}", font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED).pack(anchor="w", padx=24, pady=(0, 10))
+        ctk.CTkLabel(container, text=f"Supplier: {self.po_data.get('supplier_name')} | Value: ₹{float(self.po_data.get('total_amount') or 0):,.2f}", font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED).pack(anchor="w", padx=24, pady=(0, 10))
 
         ctk.CTkLabel(container, text="Batch / Lot Number Stamped *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=24, pady=(4, 2))
         self.txt_lot = ctk.CTkEntry(container, placeholder_text=f"LOT-{datetime.now(timezone.utc).strftime('%m%d%H%M')}", height=34)

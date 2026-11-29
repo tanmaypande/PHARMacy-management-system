@@ -80,8 +80,8 @@ def _poll_gui_queue():
 
 
 def dispatch_to_ui(callback: Callable[..., Any], *args, widget: Optional[Any] = None, **kwargs):
-    """Safely schedule a callback onto the main Tk UI queue."""
-    if _poll_active and _is_alive(widget):
+    """Safely schedule a callback onto the main Tk UI queue (never touches Tk from worker threads)."""
+    if _poll_active:
         _gui_queue.put((callback, widget, args, kwargs))
 
 
@@ -93,17 +93,16 @@ def run_in_background(
 ):
     """
     Execute task_fn on a daemon background thread and dispatch on_success / on_error
-    on the main Tk thread. When `widget` is supplied, stale callbacks for destroyed
-    views are skipped safely instead of raising TclError.
+    on the main Tk thread. Widget liveness is verified safely on the main thread
+    inside _poll_gui_queue() right before executing callbacks.
     """
     def _worker():
         try:
             result = task_fn()
-            if _is_alive(widget):
-                _gui_queue.put((on_success, widget, (result,), {}))
+            _gui_queue.put((on_success, widget, (result,), {}))
         except Exception as exc:
             logger.warning("Background task failed: %s", exc)
-            if on_error and _is_alive(widget):
+            if on_error:
                 _gui_queue.put((on_error, widget, (exc,), {}))
 
     thread = threading.Thread(target=_worker, daemon=True)
