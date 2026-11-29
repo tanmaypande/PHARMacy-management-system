@@ -1,17 +1,18 @@
 import customtkinter as ctk
-from typing import Dict, Any, List, Optional, Callable
+from typing import Dict, Any, Callable
 from app.ui.theme import Theme
 from app.ui.accessibility import accessibility_manager
+from app.ui.common.async_task import run_in_background
 from app.ui.components.stat_card import StatCard
 from app.ui.components.data_table import DataTable
+from app.ui.components.ui_primitives import PageHeader, ResponsiveGrid
 from app.client.api_client import APIClient
 
 
 class SupplierPortalView(ctk.CTkFrame):
     """
     Panel 6: Supplier / Wholesale Distributor Panel
-    Allows distributors to interact with pharmacies:
-    View assigned wholesale purchase orders, accept/reject with quotation notes,
+    View assigned wholesale purchase orders, confirm/ship/reject with dispatch notes,
     track fulfillment status, view supplied catalog, and inspect payment ledger.
     """
     def __init__(self, parent, api_client: APIClient):
@@ -25,47 +26,40 @@ class SupplierPortalView(ctk.CTkFrame):
         self.grid_rowconfigure(2, weight=1)
         self.grid_columnconfigure(0, weight=1)
 
-        # 1. Header Banner
-        header = ctk.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, sticky="ew", padx=24, pady=(20, 12))
+        # 1. SaaS Page Header
+        self.page_header = PageHeader(
+            self,
+            title="Wholesale Distributor & Supplier Portal",
+            subtitle="Inbound purchase orders, dispatch confirmation & payment settlement ledger",
+            primary_text="Respond to Selected PO",
+            primary_command=self._on_respond_po,
+            on_refresh=self.load_data,
+        )
+        self.page_header.grid(row=0, column=0, sticky="ew", padx=24, pady=(16, 10))
 
-        ctk.CTkLabel(
-            header,
-            text="🚚 Wholesale Distributor & Supplier Portal",
-            font=accessibility_manager.get_font(20, weight="bold"),
-            text_color=Theme.TEXT_MAIN
-        ).pack(side="left")
-
-        ctk.CTkButton(
-            header,
-            text="↻ Refresh Orders",
-            width=110,
-            font=accessibility_manager.get_font(12),
-            fg_color=Theme.BG_MUTED,
-            text_color=Theme.TEXT_MAIN,
-            command=self.load_data
-        ).pack(side="right")
-
-        # 2. KPI Cards
+        # 2. Responsive KPI Grid
         self.kpi_frame = ctk.CTkFrame(self, fg_color="transparent")
-        self.kpi_frame.grid(row=1, column=0, sticky="ew", padx=24, pady=(0, 16))
-        for col in range(4):
-            self.kpi_frame.grid_columnconfigure(col, weight=1)
+        self.kpi_frame.grid(row=1, column=0, sticky="ew", padx=24, pady=(0, 14))
 
-        self.card_orders = StatCard(self.kpi_frame, title="Assigned Orders", value="0", subtitle="Total POs issued", icon="📋")
-        self.card_orders.grid(row=0, column=0, sticky="nsew", padx=6)
+        self.card_orders = StatCard(self.kpi_frame, title="Assigned Orders", value="0", subtitle="Total POs issued", icon_name="purchases", variant="navy")
+        self.card_pending = StatCard(self.kpi_frame, title="Awaiting Acceptance", value="0", subtitle="Action required", icon_name="alert", variant="warning")
+        self.card_fulfilled = StatCard(self.kpi_frame, title="Delivered & Received", value="0", subtitle="Stock accepted by pharmacy", icon_name="tqm", variant="success")
+        self.card_business = StatCard(self.kpi_frame, title="Total Invoiced Value", value="₹0.00", subtitle="Gross trade volume", icon_name="billing", variant="primary")
 
-        self.card_pending = StatCard(self.kpi_frame, title="Awaiting Acceptance", value="0", subtitle="Action required", icon="⏳")
-        self.card_pending.grid(row=0, column=1, sticky="nsew", padx=6)
-
-        self.card_fulfilled = StatCard(self.kpi_frame, title="Delivered & Received", value="0", subtitle="Stock accepted by pharmacy", icon="✅")
-        self.card_fulfilled.grid(row=0, column=2, sticky="nsew", padx=6)
-
-        self.card_business = StatCard(self.kpi_frame, title="Total Invoiced Value", value="₹0.00", subtitle="Gross trade volume", icon="💰")
-        self.card_business.grid(row=0, column=3, sticky="nsew", padx=6)
+        self._kpi_grid = ResponsiveGrid(
+            self.kpi_frame,
+            [self.card_orders, self.card_pending, self.card_fulfilled, self.card_business],
+            max_cols=4,
+        )
 
         # 3. Tab Navigation
-        self.tabview = ctk.CTkTabview(self, fg_color=Theme.BG_CARD, corner_radius=12)
+        self.tabview = ctk.CTkTabview(
+            self,
+            fg_color=Theme.BG_CARD,
+            corner_radius=12,
+            border_width=1,
+            border_color=Theme.BORDER,
+        )
         self.tabview.grid(row=2, column=0, sticky="nsew", padx=24, pady=(0, 20))
 
         self.tab_orders = self.tabview.add("Inbound Purchase Orders")
@@ -76,6 +70,10 @@ class SupplierPortalView(ctk.CTkFrame):
         self._build_catalog_tab()
         self._build_ledger_tab()
 
+    def on_viewport_resize(self, width: int):
+        if hasattr(self, "_kpi_grid"):
+            self._kpi_grid.update_for_width(width)
+
     def _build_orders_tab(self):
         tab = self.tab_orders
         tab.grid_columnconfigure(0, weight=1)
@@ -84,26 +82,38 @@ class SupplierPortalView(ctk.CTkFrame):
         toolbar = ctk.CTkFrame(tab, fg_color="transparent")
         toolbar.grid(row=0, column=0, sticky="ew", padx=10, pady=(6, 10))
 
-        ctk.CTkLabel(toolbar, text="Purchase Orders Assigned to Your Distribution Firm", font=accessibility_manager.get_font(13, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left")
+        ctk.CTkLabel(
+            toolbar,
+            text="Purchase Orders Assigned to Your Distribution Firm",
+            font=accessibility_manager.get_font(13, weight="bold"),
+            text_color=Theme.TEXT_MAIN,
+        ).pack(side="left")
 
         ctk.CTkButton(
             toolbar,
-            text="✍ Respond / Confirm Selected PO",
+            text="Respond / Confirm Selected PO",
             font=accessibility_manager.get_font(11, weight="bold"),
             fg_color=Theme.PRIMARY,
-            command=self._on_respond_po
+            hover_color=Theme.PRIMARY_HOVER,
+            command=self._on_respond_po,
         ).pack(side="right")
 
         cols = [
             {"key": "po_number", "title": "PO Number", "width": 110, "anchor": "w"},
             {"key": "order_date", "title": "Date Issued", "width": 110, "anchor": "center"},
-            {"key": "status", "title": "Fulfillment Status", "width": 110, "anchor": "center"},
+            {"key": "status", "title": "Fulfillment Status", "width": 120, "anchor": "center", "badge": True},
             {"key": "total_amount", "title": "Order Value (₹)", "width": 120, "anchor": "e"},
             {"key": "items_count", "title": "Items", "width": 80, "anchor": "center"},
             {"key": "notes", "title": "Pharmacy Instructions", "width": 200, "anchor": "w"},
             {"key": "supplier_notes", "title": "Your Quotation / Dispatch Note", "width": 220, "anchor": "w"},
         ]
-        self.tbl_orders = DataTable(tab, columns=cols, on_row_select=self._on_select_order)
+        self.tbl_orders = DataTable(
+            tab,
+            columns=cols,
+            on_row_select=self._on_select_order,
+            show_search=True,
+            search_placeholder="Search PO number, status, or notes...",
+        )
         self.tbl_orders.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
         self.selected_order = None
 
@@ -119,7 +129,7 @@ class SupplierPortalView(ctk.CTkFrame):
             {"key": "current_stock", "title": "Dispensary On-Hand", "width": 130, "anchor": "e"},
             {"key": "expiry_date", "title": "Batch Expiry Date", "width": 120, "anchor": "center"},
         ]
-        self.tbl_catalog = DataTable(tab, columns=cols)
+        self.tbl_catalog = DataTable(tab, columns=cols, show_search=True, search_placeholder="Search medicine or batch...")
         self.tbl_catalog.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
 
     def _build_ledger_tab(self):
@@ -131,29 +141,30 @@ class SupplierPortalView(ctk.CTkFrame):
             {"key": "purchase_date", "title": "Billing Date", "width": 120, "anchor": "center"},
             {"key": "invoice_number", "title": "Vendor Bill Number", "width": 180, "anchor": "w"},
             {"key": "total_amount", "title": "Invoice Amount (₹)", "width": 150, "anchor": "e"},
-            {"key": "payment_status", "title": "Settlement Status", "width": 140, "anchor": "center"},
+            {"key": "payment_status", "title": "Settlement Status", "width": 140, "anchor": "center", "badge": True},
         ]
-        self.tbl_ledger = DataTable(tab, columns=cols)
+        self.tbl_ledger = DataTable(tab, columns=cols, show_search=True, search_placeholder="Search vendor bill #...")
         self.tbl_ledger.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
 
     def load_data(self):
-        try:
+        def _fetch():
             metrics = self.api_client.get_supplier_portal_dashboard()
-            self.card_orders.update_value(str(metrics.get("assigned_orders", 0)))
-            self.card_pending.update_value(str(metrics.get("pending_confirmation", 0)))
-            self.card_fulfilled.update_value(str(metrics.get("completed_orders", 0)))
-            self.card_business.update_value(f"₹{metrics.get('total_business_value', 0):,.2f}")
-
             orders = self.api_client.list_supplier_portal_orders()
-            self.tbl_orders.set_data(orders)
-
             catalog = self.api_client.get_supplier_catalog()
-            self.tbl_catalog.set_data(catalog)
-
             ledger = self.api_client.get_supplier_payment_ledger()
-            self.tbl_ledger.set_data(ledger)
-        except Exception:
-            pass
+            return metrics, orders, catalog, ledger
+
+        run_in_background(_fetch, on_success=self._on_loaded, on_error=lambda _e: None)
+
+    def _on_loaded(self, payload):
+        metrics, orders, catalog, ledger = payload
+        self.card_orders.update_value(str(metrics.get("assigned_orders", 0)))
+        self.card_pending.update_value(str(metrics.get("pending_confirmation", 0)))
+        self.card_fulfilled.update_value(str(metrics.get("completed_orders", 0)))
+        self.card_business.update_value(f"₹{metrics.get('total_business_value', 0):,.2f}")
+        self.tbl_orders.set_data(orders or [])
+        self.tbl_catalog.set_data(catalog or [])
+        self.tbl_ledger.set_data(ledger or [])
 
     def _on_select_order(self, row: Dict[str, Any]):
         self.selected_order = row

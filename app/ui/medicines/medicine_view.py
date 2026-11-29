@@ -592,3 +592,7 @@ class MedicineView(ctk.CTkFrame):
         self.table.set_data(self.raw_medicines)
         if self.search_entry.get().strip() or self.cat_filter_var.get() != "All Categories" or self.stock_filter_var.get() != "All Stock Levels" or self.status_filter_var.get() != "All Statuses":
             self._apply_filters()
+
+    def on_viewport_resize(self, width: int):
+        if hasattr(self, "_kpi_grid"):
+            self._kpi_grid.update_for_width(width)

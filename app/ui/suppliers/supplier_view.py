@@ -294,3 +294,7 @@ class SupplierView(ctk.CTkFrame):
                 on_success=lambda _: self.load_suppliers()
             )
         )
+
+    def on_viewport_resize(self, width: int):
+        if hasattr(self, "_kpi_grid"):
+            self._kpi_grid.update_for_width(width)

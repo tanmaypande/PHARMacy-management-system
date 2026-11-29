@@ -1057,8 +1057,8 @@ class BillingView(ctk.CTkFrame):
             self.winfo_toplevel(),
             title="Authorize Sale Return",
             message=f"Authorize return and stock restoration for invoice {inv}?\nAmount to refund: ₹{float(sale_dict.get('total_amount', 0)):.2f}",
-            confirm_label="Refund & Restore Stock",
-            danger=True,
+            confirm_text="Refund & Restore Stock",
+            is_destructive=True,
             on_confirm=_do_return
         )
 
@@ -1068,3 +1068,7 @@ class BillingView(ctk.CTkFrame):
             CustomerReceiptModal(self.winfo_toplevel(), created_sale)
 
         NewBillModal(self.winfo_toplevel(), self.api_client, on_success=_on_success)
+
+    def on_viewport_resize(self, width: int):
+        if hasattr(self, "_kpi_grid"):
+            self._kpi_grid.update_for_width(width)

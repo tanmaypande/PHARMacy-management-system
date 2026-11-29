@@ -37,12 +37,13 @@ class DashboardView(ctk.CTkFrame):
         self.scroll = ctk.CTkScrollableFrame(self, fg_color="transparent")
         self.scroll.pack(fill="both", expand=True, padx=22, pady=12)
 
-        # ================= 1. Hero Welcome Banner (Mockup 1 Signature) =================
+        # ================= 1. Executive Navy & Teal Banner =================
         hero = ctk.CTkFrame(
             self.scroll,
-            fg_color=Theme.BG_BANNER,
-            corner_radius=16,
-            border_width=0
+            fg_color=Theme.NAVY,
+            corner_radius=12,
+            border_width=1,
+            border_color=("#1E3A5F", "#1E293B")
         )
         hero.pack(fill="x", pady=(0, 16))
 
@@ -53,21 +54,21 @@ class DashboardView(ctk.CTkFrame):
         hero_left.pack(side="left", fill="both", expand=True)
 
         # Operational Tag Pill
-        tag_frame = ctk.CTkFrame(hero_left, fg_color="#034E52", corner_radius=12)
+        tag_frame = ctk.CTkFrame(hero_left, fg_color="#1E3A5F", corner_radius=6)
         tag_frame.pack(anchor="w", pady=(0, 8))
 
         ctk.CTkLabel(
             tag_frame,
-            text="🏥 CLINICAL OPERATIONS & COMPLIANCE",
+            text="CLINICAL OPERATIONS & COMPLIANCE",
             font=accessibility_manager.get_font(10, weight="bold"),
-            text_color="#C6EB67"
-        ).pack(padx=10, pady=4)
+            text_color="#5EEAD4"
+        ).pack(padx=10, pady=3)
 
         # Greeting Title
         ctk.CTkLabel(
             hero_left,
-            text="Good Morning, Dr. Pharmacist 👋",
-            font=accessibility_manager.get_font(22, weight="bold"),
+            text="TQM Pharmacy Operations Overview",
+            font=accessibility_manager.get_font(20, weight="bold"),
             text_color="#FFFFFF"
         ).pack(anchor="w", pady=(0, 4))
 
@@ -75,49 +76,46 @@ class DashboardView(ctk.CTkFrame):
             hero_left,
             text="Real-time pharmaceutical metrics, inventory levels, and safety compliance alerts.",
             font=accessibility_manager.get_font(12),
-            text_color="#D1FAE5"
-        ).pack(anchor="w", pady=(0, 16))
+            text_color="#CBD5E1"
+        ).pack(anchor="w", pady=(0, 14))
 
         # Hero Action Buttons
         hero_btn_row = ctk.CTkFrame(hero_left, fg_color="transparent")
         hero_btn_row.pack(anchor="w")
 
         if self.on_navigate:
-            # White Pill Button
             ctk.CTkButton(
                 hero_btn_row,
-                text="📋  View Inventory Batches",
-                height=36,
-                corner_radius=20,
+                text="View Inventory Batches",
+                height=34,
+                corner_radius=8,
                 fg_color="#FFFFFF",
-                hover_color="#F0FDFC",
-                text_color="#046166",
+                hover_color="#F1F5F9",
+                text_color="#142D4E",
                 font=accessibility_manager.get_font(12, weight="bold"),
                 command=lambda: self.on_navigate("inventory")
             ).pack(side="left", padx=(0, 10))
 
-            # Vibrant Lime Pill Button
             ctk.CTkButton(
                 hero_btn_row,
-                text="➕  Add New Medicine",
-                height=36,
-                corner_radius=20,
-                fg_color=Theme.ACCENT_LIME,
-                hover_color=Theme.ACCENT_LIME_HOVER,
-                text_color=Theme.ACCENT_LIME_TEXT,
+                text="+ Add New Medicine",
+                height=34,
+                corner_radius=8,
+                fg_color=Theme.PRIMARY,
+                hover_color=Theme.PRIMARY_HOVER,
+                text_color="#FFFFFF",
                 font=accessibility_manager.get_font(12, weight="bold"),
                 command=lambda: self.on_navigate("medicines", open_add=True)
             ).pack(side="left")
 
-        # Hero Right Side: Pill Watermark
         hero_right = ctk.CTkFrame(hero_inner, fg_color="transparent")
         hero_right.pack(side="right", padx=(20, 10))
 
         ctk.CTkLabel(
             hero_right,
-            text="💊",
-            font=ctk.CTkFont(size=64),
-            text_color="#057275"
+            text="Rx",
+            font=ctk.CTkFont(family="Segoe UI", size=44, weight="bold"),
+            text_color="#1E3A5F"
         ).pack(expand=True)
 
         # ================= 2. 6 Stat Metric Cards Row (Mockup 1) =================

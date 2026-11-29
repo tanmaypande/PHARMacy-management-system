@@ -434,3 +434,7 @@ class InventoryView(ctk.CTkFrame):
             text_color=Theme.TEXT_MUTED
         )
         self.table.set_data(self.raw_batches)
+
+    def on_viewport_resize(self, width: int):
+        if hasattr(self, "_kpi_grid"):
+            self._kpi_grid.update_for_width(width)

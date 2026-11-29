@@ -401,7 +401,7 @@ class MainWindow(ctk.CTk):
     def _sync_theme_controls(self):
         is_dark = accessibility_manager.is_dark()
         if hasattr(self, "btn_sb_theme"):
-            self.btn_sb_theme.configure(text="☀" if self.is_sidebar_collapsed else ("☀️ Light" if is_dark else "🌙 Dark"))
+            self.btn_sb_theme.configure(text=("☀" if is_dark else "🌙") if self.is_sidebar_collapsed else ("☀️ Light" if is_dark else "🌙 Dark"))
         if hasattr(self.top_header, "btn_theme"):
             self.top_header.btn_theme.configure(text="☀️" if is_dark else "🌙")
 
@@ -1163,6 +1163,7 @@ class MainWindow(ctk.CTk):
 
     def _on_accessibility_change(self, event="theme"):
         self.configure(fg_color=Theme.BG_APP)
+        self._sync_theme_controls()
         if event == "theme":
             self.navigate(self.current_view_key)
         else:
