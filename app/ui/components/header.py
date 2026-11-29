@@ -81,15 +81,38 @@ class UserProfileMenu(ctk.CTkToplevel):
                 command=lambda f=cmd: _act(f)
             ).pack(fill="x", padx=8, pady=2)
 
-        self.bind("<FocusOut>", lambda _e: self.after(100, self._safe_close))
+        self._close_after_id = None
+        self.bind("<FocusOut>", self._schedule_close)
         self.bind("<Escape>", lambda _e: self.destroy())
         self.focus_set()
 
-    def _safe_close(self):
+    def _schedule_close(self, _e=None):
+        if self._close_after_id:
+            try:
+                self.after_cancel(self._close_after_id)
+            except Exception:
+                pass
         try:
-            self.destroy()
+            self._close_after_id = self.after(100, self._safe_close)
+        except Exception:
+            self._close_after_id = None
+
+    def _safe_close(self):
+        self._close_after_id = None
+        try:
+            if self.winfo_exists():
+                self.destroy()
         except Exception:
             pass
+
+    def destroy(self):
+        if getattr(self, "_close_after_id", None):
+            try:
+                self.after_cancel(self._close_after_id)
+            except Exception:
+                pass
+            self._close_after_id = None
+        super().destroy()
 
 
 class TopHeader(ctk.CTkFrame):

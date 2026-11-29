@@ -368,9 +368,6 @@ class DataTable(ctk.CTkFrame):
             row_frame = ctk.CTkFrame(self.body_scroll, fg_color=base_bg, corner_radius=6, height=38)
             row_frame.pack(fill="x", pady=1)
 
-            row_frame.bind("<Enter>", lambda _e, rf=row_frame: rf.configure(fg_color=Theme.BG_ROW_HOVER), add="+")
-            row_frame.bind("<Leave>", lambda _e, rf=row_frame, bg=base_bg: rf.configure(fg_color=bg), add="+")
-
             if self.on_row_select:
                 row_frame.bind("<Button-1>", lambda _e, r=row_data: self.on_row_select(r), add="+")
 

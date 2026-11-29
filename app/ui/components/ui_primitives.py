@@ -260,6 +260,7 @@ class SearchBar(ctk.CTkFrame):
         self.entry.pack(side="left", fill="x", expand=True)
         self.entry.bind("<KeyRelease>", self._schedule)
         self.entry.bind("<Return>", self._fire_now)
+        self.bind("<Destroy>", self._cancel, add="+")
 
         self.btn_clear = ctk.CTkButton(
             self,
@@ -283,15 +284,22 @@ class SearchBar(ctk.CTkFrame):
         if self.on_change:
             self.on_change("")
 
-    def _schedule(self, _e=None):
+    def _cancel(self, _e=None):
         if self._after_id:
             try:
                 self.after_cancel(self._after_id)
             except Exception:
                 pass
+            self._after_id = None
+
+    def _schedule(self, _e=None):
+        self._cancel()
         self._after_id = self.after(140, self._fire_now)
 
     def _fire_now(self, _e=None):
+        self._after_id = None
+        if not self.winfo_exists():
+            return
         if self.on_change:
             self.on_change(self.get())
 
@@ -452,6 +460,11 @@ class ResponsiveGrid:
             self.apply_columns(cols)
 
     def apply_columns(self, cols: int):
+        try:
+            if not self.container.winfo_exists():
+                return
+        except Exception:
+            return
         self._last_cols = cols
         cols = max(1, cols)
         for c in range(max(cols, self.max_cols)):
