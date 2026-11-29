@@ -17,6 +17,8 @@ from app.ui.theme import Theme
 from app.ui.accessibility.accessibility_manager import accessibility_manager
 from app.ui.common.async_task import init_async, run_in_background, _gui_queue
 from app.ui.components.header import TopHeader
+from app.ui.components.icon_factory import get_lucide_icon
+from app.ui.components.ui_primitives import Tooltip
 from app.ui.dashboard.dashboard_view import DashboardView
 from app.ui.categories.category_view import CategoryView
 from app.ui.medicines.medicine_view import MedicineView
@@ -156,6 +158,12 @@ class MainWindow(ctk.CTk):
         self._monitor_running = True
         self.is_sidebar_collapsed = False
 
+        self.nav_buttons: Dict[str, ctk.CTkButton] = {}
+        self.section_headers: List[ctk.CTkLabel] = []
+        self._nav_tooltips: List[Tooltip] = []
+        self._auto_collapsed = False
+        self._resize_after_id = None
+
         # Default navigation specification
         self.nav_items = list(self.ROLE_NAV_CONFIGS["owner"])
 
@@ -167,12 +175,46 @@ class MainWindow(ctk.CTk):
 
         self._build_layout()
         self._bind_keyboard_shortcuts()
+        self.bind("<Configure>", self._on_window_resize, add="+")
         self._start_connection_monitor()
 
         if self.current_user:
             self._on_login_success(self.current_user)
         else:
             self._handle_logout()
+
+    ROUTE_GROUPS = {
+        "super_admin": "OVERVIEW",
+        "owner": "OVERVIEW",
+        "dashboard": "OVERVIEW",
+        "pharmacist": "OVERVIEW",
+        "inventory_manager": "OVERVIEW",
+        "cashier": "OVERVIEW",
+        "supplier": "OVERVIEW",
+        "customer": "OVERVIEW",
+        "pharmacies": "PLATFORM",
+        "licenses": "PLATFORM",
+        "audit_logs": "GOVERNANCE",
+        "medicines": "CATALOG & STOCK",
+        "categories": "CATALOG & STOCK",
+        "inventory": "CATALOG & STOCK",
+        "suppliers": "SUPPLY CHAIN",
+        "purchases": "SUPPLY CHAIN",
+        "customers": "CLINICAL & SALES",
+        "prescriptions": "CLINICAL & SALES",
+        "sales": "CLINICAL & SALES",
+        "billing": "CLINICAL & SALES",
+        "transactions": "CLINICAL & SALES",
+        "my_profile": "ACCOUNT",
+        "my_prescriptions": "CLINICAL & SALES",
+        "my_orders": "CLINICAL & SALES",
+        "reports": "ANALYTICS & QUALITY",
+        "stock_reports": "ANALYTICS & QUALITY",
+        "tqm": "ANALYTICS & QUALITY",
+        "policies": "GOVERNANCE",
+        "users": "GOVERNANCE",
+        "settings": "SYSTEM",
+    }
 
     def _build_layout(self):
         self.grid_columnconfigure(0, weight=0, minsize=240)
@@ -192,22 +234,22 @@ class MainWindow(ctk.CTk):
         self.sidebar.grid_propagate(False)
         self.sidebar.pack_propagate(False)
 
-        # Brand Container
+        # Brand Container (TQM Deep Medical Navy + Teal)
         self.brand_frame = ctk.CTkFrame(self.sidebar, fg_color="transparent")
-        self.brand_frame.pack(fill="x", padx=14, pady=(16, 10))
+        self.brand_frame.pack(fill="x", padx=14, pady=(14, 10))
 
         self.logo_row = ctk.CTkFrame(self.brand_frame, fg_color="transparent")
         self.logo_row.pack(anchor="w")
 
-        # Teal logo badge
-        self.logo_badge = ctk.CTkFrame(self.logo_row, fg_color=Theme.PRIMARY, width=36, height=36, corner_radius=8)
+        self.logo_badge = ctk.CTkFrame(self.logo_row, fg_color=Theme.NAVY, width=36, height=36, corner_radius=8)
         self.logo_badge.pack(side="left", padx=(0, 10))
         self.logo_badge.pack_propagate(False)
 
         self.lbl_logo_icon = ctk.CTkLabel(
             self.logo_badge,
-            text="🏥",
-            font=accessibility_manager.get_font(18)
+            text="TQM",
+            font=accessibility_manager.get_font(11, weight="bold"),
+            text_color="#FFFFFF"
         )
         self.lbl_logo_icon.pack(expand=True)
 
@@ -216,52 +258,113 @@ class MainWindow(ctk.CTk):
 
         self.lbl_logo_text = ctk.CTkLabel(
             self.logo_titles,
-            text="MediCare PMS",
-            font=accessibility_manager.get_font(16, weight="bold"),
+            text="TQM Pharmacy ERP",
+            font=accessibility_manager.get_font(14, weight="bold"),
             text_color=Theme.TEXT_MAIN
         )
         self.lbl_logo_text.pack(anchor="w")
 
         self.lbl_logo_sub = ctk.CTkLabel(
             self.logo_titles,
-            text="Clinical SaaS • TQM Q12",
+            text="Enterprise Healthcare",
             font=accessibility_manager.get_font(10),
             text_color=Theme.TEXT_MUTED
         )
         self.lbl_logo_sub.pack(anchor="w")
 
-        self.brand_sep = ctk.CTkFrame(self.sidebar, fg_color=Theme.BORDER, height=1)
-        self.brand_sep.pack(fill="x", padx=14, pady=(8, 10))
+        self.brand_sep = ctk.CTkFrame(self.sidebar, fg_color=Theme.DIVIDER, height=1)
+        self.brand_sep.pack(fill="x", padx=14, pady=(6, 8))
 
-        # Bottom Sidebar Connection Pill packed first at bottom so it never clips
-        self.bot_frame = ctk.CTkFrame(self.sidebar, fg_color=Theme.BG_MUTED, corner_radius=10)
+        # Bottom Sidebar User Profile + Theme + Logout + Health Dock
+        self.bot_frame = ctk.CTkFrame(
+            self.sidebar,
+            fg_color=Theme.BG_MUTED,
+            corner_radius=10,
+            border_width=1,
+            border_color=Theme.BORDER
+        )
         self.bot_frame.pack(side="bottom", fill="x", padx=12, pady=12)
+
+        self.sb_profile_row = ctk.CTkFrame(self.bot_frame, fg_color="transparent")
+        self.sb_profile_row.pack(fill="x", padx=10, pady=(8, 4))
+
+        sb_txt_col = ctk.CTkFrame(self.sb_profile_row, fg_color="transparent")
+        sb_txt_col.pack(side="left", fill="x", expand=True)
+
+        self.lbl_sb_user = ctk.CTkLabel(
+            sb_txt_col,
+            text="Stakeholder",
+            font=accessibility_manager.get_font(11, weight="bold"),
+            text_color=Theme.TEXT_MAIN,
+            anchor="w"
+        )
+        self.lbl_sb_user.pack(fill="x")
+
+        self.lbl_sb_role = ctk.CTkLabel(
+            sb_txt_col,
+            text="Signed In",
+            font=accessibility_manager.get_font(9),
+            text_color=Theme.TEXT_MUTED,
+            anchor="w"
+        )
+        self.lbl_sb_role.pack(fill="x")
+
+        self.sb_controls_row = ctk.CTkFrame(self.bot_frame, fg_color="transparent")
+        self.sb_controls_row.pack(fill="x", padx=10, pady=(2, 6))
+
+        self.btn_sb_theme = ctk.CTkButton(
+            self.sb_controls_row,
+            text="🌙 Dark",
+            height=26,
+            corner_radius=6,
+            fg_color=Theme.BG_CARD,
+            hover_color=Theme.SECONDARY_HOVER,
+            text_color=Theme.TEXT_MAIN,
+            border_width=1,
+            border_color=Theme.BORDER,
+            font=accessibility_manager.get_font(10, weight="bold"),
+            command=self._toggle_theme_from_sidebar
+        )
+        self.btn_sb_theme.pack(side="left", fill="x", expand=True, padx=(0, 4))
+
+        self.btn_sb_logout = ctk.CTkButton(
+            self.sb_controls_row,
+            text="Logout",
+            width=64,
+            height=26,
+            corner_radius=6,
+            fg_color=Theme.DANGER_BG,
+            hover_color=Theme.DANGER_HOVER,
+            text_color=Theme.DANGER_TEXT,
+            font=accessibility_manager.get_font(10, weight="bold"),
+            command=self._handle_logout
+        )
+        self.btn_sb_logout.pack(side="right")
+
+        ctk.CTkFrame(self.bot_frame, fg_color=Theme.DIVIDER, height=1).pack(fill="x", padx=8, pady=(0, 4))
 
         self.lbl_sidebar_status = ctk.CTkLabel(
             self.bot_frame,
             text="⏳ Checking API...",
-            font=accessibility_manager.get_font(11, weight="bold"),
+            font=accessibility_manager.get_font(10, weight="bold"),
             text_color=Theme.SUCCESS_TEXT
         )
-        self.lbl_sidebar_status.pack(anchor="w", padx=10, pady=(6, 1))
+        self.lbl_sidebar_status.pack(anchor="w", padx=10, pady=(2, 0))
 
         self.lbl_sidebar_db = ctk.CTkLabel(
             self.bot_frame,
-            text="PostgreSQL 18 • Port 5432",
-            font=accessibility_manager.get_font(10),
+            text="PostgreSQL 18 • FastAPI",
+            font=accessibility_manager.get_font(9),
             text_color=Theme.TEXT_MUTED
         )
         self.lbl_sidebar_db.pack(anchor="w", padx=10, pady=(0, 6))
 
         # Scrollable Nav Buttons in the middle
         self.nav_scroll = ctk.CTkScrollableFrame(self.sidebar, fg_color="transparent")
-        self.nav_scroll.pack(side="top", fill="both", expand=True, padx=6, pady=0)
+        self.nav_scroll.pack(side="top", fill="both", expand=True, padx=8, pady=0)
         self.nav_scroll.grid_columnconfigure(0, weight=1)
 
-        self.nav_buttons = {}
-        self.section_headers = []
         self._nav_row_counter = 0
-
         self._rebuild_nav_buttons()
 
         # ================= 2. Main Right Container =================
@@ -279,7 +382,8 @@ class MainWindow(ctk.CTk):
             on_toggle_theme=self._on_accessibility_change,
             on_toggle_sidebar=self.toggle_sidebar,
             on_search=self._handle_global_search,
-            on_logout=self._handle_logout
+            on_logout=self._handle_logout,
+            on_open_settings=lambda: self.navigate("settings") if self.is_route_allowed("settings") else None,
         )
         self.top_header.grid(row=0, column=0, sticky="ew")
 
@@ -289,33 +393,120 @@ class MainWindow(ctk.CTk):
         self.view_container.grid_rowconfigure(0, weight=1)
         self.view_container.grid_columnconfigure(0, weight=1)
 
+    def _toggle_theme_from_sidebar(self):
+        accessibility_manager.toggle_mode()
+        self._sync_theme_controls()
+        self._on_accessibility_change("theme")
+
+    def _sync_theme_controls(self):
+        is_dark = accessibility_manager.is_dark()
+        if hasattr(self, "btn_sb_theme"):
+            self.btn_sb_theme.configure(text="☀" if self.is_sidebar_collapsed else ("☀️ Light" if is_dark else "🌙 Dark"))
+        if hasattr(self.top_header, "btn_theme"):
+            self.top_header.btn_theme.configure(text="☀️" if is_dark else "🌙")
+
     def _rebuild_nav_buttons(self):
         for widget in self.nav_scroll.winfo_children():
             widget.destroy()
         self.nav_buttons.clear()
         self.section_headers.clear()
+        self._nav_tooltips.clear()
         self._nav_row_counter = 0
 
         accent = accessibility_manager.get_accent_color()
+        last_group = None
         for key, icon, label, _, _ in self.nav_items:
-            btn_text = icon if self.is_sidebar_collapsed else f"  {icon}   {label}"
+            grp = self.ROUTE_GROUPS.get(key, "WORKSPACE")
+            if grp != last_group:
+                last_group = grp
+                hdr = ctk.CTkLabel(
+                    self.nav_scroll,
+                    text=grp,
+                    font=accessibility_manager.get_font(9, weight="bold"),
+                    text_color=Theme.TEXT_LIGHT,
+                    anchor="w"
+                )
+                hdr.grid(row=self._nav_row_counter, column=0, sticky="ew", padx=10, pady=(10, 3))
+                if self.is_sidebar_collapsed:
+                    hdr.grid_remove()
+                self.section_headers.append(hdr)
+                self._nav_row_counter += 1
+
+            is_active = (key == self.current_view_key)
+            lucide_img = get_lucide_icon(
+                key,
+                "#FFFFFF" if is_active else "#64748B",
+                "#FFFFFF" if is_active else "#94A3B8",
+                size=16,
+            )
+            btn_text = "" if (self.is_sidebar_collapsed and lucide_img) else (icon if self.is_sidebar_collapsed else f"  {label}" if lucide_img else f"  {icon}   {label}")
             btn_anchor = "center" if self.is_sidebar_collapsed else "w"
-            btn_font = accessibility_manager.get_font(15 if self.is_sidebar_collapsed else 12)
+            btn_font = accessibility_manager.get_font(12, weight="bold" if is_active else "normal")
             btn = ctk.CTkButton(
                 self.nav_scroll,
                 text=btn_text,
-                height=38,
-                corner_radius=10,
+                image=lucide_img,
+                compound="center" if self.is_sidebar_collapsed else "left",
+                height=36,
+                corner_radius=8,
                 anchor=btn_anchor,
-                fg_color=accent if key == self.current_view_key else "transparent",
-                text_color="#FFFFFF" if key == self.current_view_key else Theme.TEXT_MUTED,
-                hover_color=Theme.SECONDARY_HOVER,
+                fg_color=accent if is_active else "transparent",
+                text_color="#FFFFFF" if is_active else Theme.TEXT_NAV_INACTIVE,
+                hover_color=Theme.PRIMARY_HOVER if is_active else Theme.SECONDARY_HOVER,
                 font=btn_font,
+                cursor="hand2",
                 command=lambda k=key: self.navigate(k)
             )
-            btn.grid(row=self._nav_row_counter, column=0, sticky="ew", pady=2, padx=2 if self.is_sidebar_collapsed else 4)
+            btn.grid(row=self._nav_row_counter, column=0, sticky="ew", pady=1, padx=2 if self.is_sidebar_collapsed else 4)
+            tip = Tooltip(btn, label, enabled_fn=lambda: self.is_sidebar_collapsed)
+            self._nav_tooltips.append(tip)
             self.nav_buttons[key] = btn
             self._nav_row_counter += 1
+
+    def _configure_quick_actions(self, role: str):
+        qa: Dict[str, Any] = {}
+        if role == "super_admin":
+            qa = {
+                "🏥 Register Pharmacy": lambda: self.navigate("pharmacies"),
+                "👤 Manage Users": lambda: self.navigate("users"),
+                "🎫 Review Licenses": lambda: self.navigate("licenses"),
+                "📈 Platform Reports": lambda: self.navigate("reports"),
+            }
+        elif role in ("owner", "admin"):
+            qa = {
+                "🧾 Create Counter Bill": lambda: self.navigate("sales"),
+                "💊 Add Medicine": lambda: self.navigate("medicines", open_add=True),
+                "🏢 Add Supplier": lambda: self.navigate("suppliers", open_add=True),
+                "👥 Add Customer": lambda: self.navigate("customers", open_add=True),
+                "📈 View Financial Reports": lambda: self.navigate("reports"),
+            }
+        elif role == "pharmacist":
+            qa = {
+                "📋 Review Prescriptions": lambda: self.navigate("prescriptions"),
+                "💊 Search Formulary": lambda: self.navigate("medicines"),
+                "🧾 Counter Dispensing": lambda: self.navigate("sales"),
+                "👥 Patient Records": lambda: self.navigate("customers"),
+            }
+        elif role == "inventory_manager":
+            qa = {
+                "📦 Receive Batch Stock": lambda: self.navigate("inventory", open_add=True),
+                "🛒 Purchase Orders": lambda: self.navigate("purchases"),
+                "🏢 View Suppliers": lambda: self.navigate("suppliers"),
+                "📈 Stock Valuation": lambda: self.navigate("stock_reports"),
+            }
+        elif role == "cashier":
+            qa = {
+                "💳 Open POS Register": lambda: self.navigate("billing"),
+                "📑 Recent Invoices": lambda: self.navigate("transactions"),
+                "👥 Lookup Customer": lambda: self.navigate("customers"),
+            }
+        elif role == "customer":
+            qa = {
+                "📋 My Prescriptions": lambda: self.navigate("my_prescriptions"),
+                "🛍️ My Orders & Bills": lambda: self.navigate("my_orders"),
+                "🪪 Update My Profile": lambda: self.navigate("my_profile"),
+            }
+        self.top_header.set_quick_actions(qa)
 
     def _on_login_success(self, user_data: Dict[str, Any]):
         self.current_user = user_data
@@ -328,7 +519,7 @@ class MainWindow(ctk.CTk):
         new_width = 68 if self.is_sidebar_collapsed else 240
         self.grid_columnconfigure(0, weight=0, minsize=new_width)
 
-        # Update top header with full user identity + pharmacy scope
+        # Update top header + sidebar user footer
         self.top_header.set_user_visible(True)
         avatar = self.ROLE_ICONS.get(role, "🧑‍⚕️")
         name = user_data.get("full_name") or user_data.get("username", "Stakeholder")
@@ -336,6 +527,10 @@ class MainWindow(ctk.CTk):
         pharmacy_name = user_data.get("pharmacy_name") or ("Global Platform" if role == "super_admin" else "")
         self.top_header.set_user_info(name, role_label, avatar, pharmacy_name=pharmacy_name)
 
+        self.lbl_sb_user.configure(text=name)
+        self.lbl_sb_role.configure(text=f"{role_label}" if not pharmacy_name else f"{role_label} • {pharmacy_name}")
+        self._sync_theme_controls()
+        self._configure_quick_actions(role)
         self._rebuild_nav_buttons()
 
         # Navigate to first panel
@@ -354,7 +549,7 @@ class MainWindow(ctk.CTk):
         self.api_client.set_auth_token(None)
         self.sidebar.grid_remove()
         self.grid_columnconfigure(0, weight=0, minsize=0)
-        self.top_header.set_title("MediCare Stakeholder Login", "Select or sign in with your stakeholder account")
+        self.top_header.set_title("Sign In", "Multi-Stakeholder Healthcare Workspace")
         self.top_header.set_user_visible(False)
 
         if self.current_view_widget:
@@ -368,63 +563,70 @@ class MainWindow(ctk.CTk):
         )
         self.current_view_widget.grid(row=0, column=0, sticky="nsew")
 
-    def toggle_sidebar(self):
-        self.is_sidebar_collapsed = not self.is_sidebar_collapsed
+    def toggle_sidebar(self, force_state: Optional[bool] = None):
+        target = (not self.is_sidebar_collapsed) if force_state is None else force_state
+        if target == self.is_sidebar_collapsed and force_state is not None:
+            return
+        self.is_sidebar_collapsed = target
         new_width = 68 if self.is_sidebar_collapsed else 240
         self.grid_columnconfigure(0, weight=0, minsize=new_width)
         self.sidebar.configure(width=new_width)
 
         if self.is_sidebar_collapsed:
-            # 1. Collapse logo header to icon badge only, centered
             self.logo_titles.pack_forget()
             self.logo_badge.pack_configure(padx=0)
             self.logo_row.pack_configure(anchor="center")
             self.brand_frame.pack_configure(padx=4)
-
-            # 2. Hide section headers cleanly (retaining grid positions)
-            for hdr in self.section_headers:
-                hdr.grid_remove()
-
-            # 3. Collapse nav buttons to icon-only centered with prominent icon font
-            for key, btn in self.nav_buttons.items():
-                item = next((it for it in self.nav_items if it[0] == key), None)
-                if item:
-                    btn.configure(text=item[1], anchor="center", font=accessibility_manager.get_font(15))
-                    btn.grid_configure(padx=2)
-
-            # 4. Collapse bottom status pill to compact dot
+            self.sb_profile_row.pack_forget()
+            self.btn_sb_logout.pack_forget()
+            self.btn_sb_theme.pack_configure(padx=0)
             self.bot_frame.pack_configure(padx=6, pady=8)
             self.lbl_sidebar_db.pack_forget()
-            self.lbl_sidebar_status.pack_configure(anchor="center", padx=0, pady=6)
-            self.lbl_sidebar_status.configure(text="●", font=accessibility_manager.get_font(16))
+            self.lbl_sidebar_status.pack_configure(anchor="center", padx=0, pady=4)
         else:
-            # 1. Expand logo header
             self.brand_frame.pack_configure(padx=14)
             self.logo_row.pack_configure(anchor="w")
             self.logo_badge.pack_configure(padx=(0, 10))
             self.logo_titles.pack(side="left")
-
-            # 2. Restore all section headers in their exact original spots
-            for hdr in self.section_headers:
-                hdr.grid()
-
-            # 3. Expand nav buttons to full icon + label
-            for key, btn in self.nav_buttons.items():
-                meta = next((it for it in self.nav_items if it[0] == key), None)
-                if meta:
-                    btn.configure(text=f"  {meta[1]}   {meta[2]}", anchor="w", font=accessibility_manager.get_font(12))
-                    btn.grid_configure(padx=4)
-
-            # 4. Expand bottom status pill to full text
             self.bot_frame.pack_configure(padx=12, pady=12)
-            self.lbl_sidebar_status.pack_configure(anchor="w", padx=10, pady=(6, 1))
-            self.lbl_sidebar_status.configure(font=accessibility_manager.get_font(11, weight="bold"))
+            self.sb_profile_row.pack(fill="x", padx=10, pady=(8, 4), before=self.sb_controls_row)
+            self.btn_sb_theme.pack_configure(padx=(0, 4))
+            self.btn_sb_logout.pack(side="right")
+            self.lbl_sidebar_status.pack_configure(anchor="w", padx=10, pady=(2, 0))
             self.lbl_sidebar_db.pack(anchor="w", padx=10, pady=(0, 6))
-            self._update_sidebar_health_display()
 
-        # 5. Visual update on top header hamburger button
+        self._sync_theme_controls()
+        self._update_sidebar_health_display()
+        self._rebuild_nav_buttons()
+
         if hasattr(self.top_header, "update_sidebar_button"):
             self.top_header.update_sidebar_button(self.is_sidebar_collapsed)
+
+    def _on_window_resize(self, event):
+        if event.widget is not self or not self.current_user:
+            return
+        if self._resize_after_id:
+            try:
+                self.after_cancel(self._resize_after_id)
+            except Exception:
+                pass
+        w = event.width
+        self._resize_after_id = self.after(140, lambda width=w: self._apply_responsive_shell(width))
+
+    def _apply_responsive_shell(self, width: int):
+        if width <= 100:
+            return
+        if width < 1040 and not self.is_sidebar_collapsed:
+            self._auto_collapsed = True
+            self.toggle_sidebar(force_state=True)
+        elif width >= 1180 and self._auto_collapsed and self.is_sidebar_collapsed:
+            self._auto_collapsed = False
+            self.toggle_sidebar(force_state=False)
+        if hasattr(self.current_view_widget, "on_viewport_resize"):
+            try:
+                self.current_view_widget.on_viewport_resize(width - (68 if self.is_sidebar_collapsed else 240))
+            except Exception:
+                pass
 
     def _bind_keyboard_shortcuts(self):
         # Universal dispatcher that handles all Ctrl keys, NumLock/CapsLock state, F-keys, and arrows
@@ -613,24 +815,38 @@ class MainWindow(ctk.CTk):
         self.current_view_key = key
         role = str((self.current_user or {}).get("role", "owner")).lower()
 
-        # Update TopHeader Title and Subtitle
+        # Update TopHeader Breadcrumb + Title
+        role_label = role.replace("_", " ").title()
         item_meta = next((item for item in self.nav_items if item[0] == key), None)
         if item_meta:
             _, _, _, title, subtitle = item_meta
-            self.top_header.set_title(title, subtitle)
+            self.top_header.set_title(title, subtitle, role_label=role_label)
 
-        # Highlight active sidebar button
+        # Highlight active sidebar button cleanly (updating icon tint in-place)
         accent = accessibility_manager.get_accent_color()
         for k, btn in self.nav_buttons.items():
-            if k == key:
+            is_act = (k == key)
+            img = get_lucide_icon(
+                k,
+                "#FFFFFF" if is_act else "#64748B",
+                "#FFFFFF" if is_act else "#94A3B8",
+                size=16,
+            )
+            if is_act:
                 btn.configure(
                     fg_color=accent,
-                    text_color="#FFFFFF" if accent != "#FACC15" else "#000000"
+                    hover_color=Theme.PRIMARY_HOVER,
+                    text_color="#FFFFFF" if accent != "#FACC15" else "#000000",
+                    image=img,
+                    font=accessibility_manager.get_font(12, weight="bold"),
                 )
             else:
                 btn.configure(
                     fg_color="transparent",
-                    text_color=Theme.TEXT_MUTED
+                    hover_color=Theme.SECONDARY_HOVER,
+                    text_color=Theme.TEXT_NAV_INACTIVE,
+                    image=img,
+                    font=accessibility_manager.get_font(12, weight="normal"),
                 )
 
         # Destroy old view
