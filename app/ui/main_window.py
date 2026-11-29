@@ -915,7 +915,8 @@ class MainWindow(ctk.CTk):
         elif key == "inventory_manager":
             self.current_view_widget = InventoryManagerView(
                 self.view_container,
-                self.api_client
+                self.api_client,
+                on_navigate=self.navigate
             )
         elif key == "supplier":
             self.current_view_widget = SupplierPortalView(

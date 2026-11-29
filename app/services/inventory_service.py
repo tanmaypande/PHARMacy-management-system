@@ -168,6 +168,27 @@ class InventoryService:
             sup_q = sup_q.filter(Supplier.pharmacy_id == pharmacy_id)
 
         recent_movements = self.list_movements(pharmacy_id=pharmacy_id, limit=10)
+        today = date.today()
+        threshold = today + timedelta(days=30)
+        exp_q = self.db.query(MedicineBatch).filter(
+            MedicineBatch.is_active == True,
+            MedicineBatch.quantity > 0,
+            MedicineBatch.expiry_date <= threshold,
+        )
+        if pharmacy_id is not None:
+            exp_q = exp_q.filter(MedicineBatch.pharmacy_id == pharmacy_id)
+        expiry_alerts = [
+            {
+                "medicine_name": b.medicine.name if b.medicine else "Medicine",
+                "batch_number": b.batch_number,
+                "expiry_date": b.expiry_date.strftime("%Y-%m-%d"),
+                "quantity": int(b.quantity or 0),
+                "status": "Expired" if b.expiry_date < today else "Expiring",
+            }
+            for b in exp_q.order_by(MedicineBatch.expiry_date.asc()).limit(8).all()
+        ]
+        healthy_batches = max(0, metrics.total_batches - metrics.expiring_soon_batches - metrics.expired_batches)
+
         return {
             "total_inventory_items": metrics.active_medicines,
             "total_stock_units": metrics.total_stock_units,
@@ -177,6 +198,13 @@ class InventoryService:
             "expired_batches": metrics.expired_batches,
             "pending_purchase_orders": po_q.count(),
             "active_suppliers": sup_q.count(),
+            "stock_health": {
+                "healthy": int(healthy_batches),
+                "low_stock": int(metrics.low_stock_medicines),
+                "expiring": int(metrics.expiring_soon_batches),
+                "expired": int(metrics.expired_batches),
+            },
+            "expiry_alerts": expiry_alerts,
             "recent_movements": recent_movements,
         }
 
