@@ -849,90 +849,26 @@ class BillingView(ctk.CTkFrame):
         self._load_data()
 
     def _build_ui(self):
-        # 1. Action Toolbar
-        toolbar = ctk.CTkFrame(self, fg_color="transparent")
-        toolbar.pack(fill="x", padx=20, pady=(15, 10))
-
-        title_box = ctk.CTkFrame(toolbar, fg_color="transparent")
-        title_box.pack(side="left")
-
-        ctk.CTkLabel(
-            title_box,
-            text="🧾 Point of Sale & Clinical Dispensing",
-            font=accessibility_manager.get_font(18, weight="bold"),
-            text_color=Theme.TEXT_MAIN
-        ).pack(anchor="w")
-
-        self.lbl_count = ctk.CTkLabel(
-            title_box,
-            text="Loading billing transactions from PostgreSQL...",
-            font=accessibility_manager.get_font(12),
-            text_color=Theme.TEXT_MUTED
+        from app.ui.components.ui_primitives import PageHeader, ResponsiveGrid
+        self.page_header = PageHeader(
+            self,
+            title="Point of Sale & Clinical Dispensing",
+            subtitle="Counter billing, invoice history, returns & itemized medical receipts",
+            primary_text="+ New Bill (Ctrl+N)",
+            primary_command=self._open_new_bill_modal,
+            on_refresh=self._load_data,
         )
-        self.lbl_count.pack(anchor="w")
-
-        btn_row = ctk.CTkFrame(toolbar, fg_color="transparent")
-        btn_row.pack(side="right")
-
-        ctk.CTkButton(
-            btn_row,
-            text="🔄 Refresh",
-            width=95,
-            height=36,
-            corner_radius=Theme.RADIUS_BUTTON,
-            fg_color=Theme.SECONDARY,
-            hover_color=Theme.SECONDARY_HOVER,
-            text_color=Theme.SECONDARY_TEXT,
-            command=self._load_data,
-            font=accessibility_manager.get_font(12, weight="bold")
-        ).pack(side="left", padx=5)
-
-        ctk.CTkButton(
-            btn_row,
-            text="➕ New Bill (Ctrl+N)",
-            width=150,
-            height=36,
-            corner_radius=Theme.RADIUS_BUTTON,
-            fg_color=Theme.PRIMARY,
-            hover_color=Theme.PRIMARY_HOVER,
-            command=self._open_new_bill_modal,
-            font=accessibility_manager.get_font(12, weight="bold")
-        ).pack(side="left", padx=5)
+        self.page_header.pack(fill="x", padx=20, pady=(16, 10))
+        self.lbl_count = self.page_header.lbl_sub
 
         # 2. KPI Summary Cards (Revenue, Bills, Units)
         cards_row = ctk.CTkFrame(self, fg_color="transparent")
-        cards_row.pack(fill="x", padx=20, pady=(0, 14))
-        cards_row.grid_columnconfigure((0, 1, 2), weight=1, uniform="bill_kpi")
+        cards_row.pack(fill="x", padx=15, pady=(0, 10))
 
-        self.card_revenue = StatCard(
-            cards_row,
-            title="Today's Revenue",
-            value="₹0.00",
-            subtitle="Gross clinical receipts",
-            icon="💵",
-            accent_color=Theme.PRIMARY
-        )
-        self.card_revenue.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-
-        self.card_bills = StatCard(
-            cards_row,
-            title="Bills Issued Today",
-            value="—",
-            subtitle="Patient checkouts",
-            icon="🧾",
-            accent_color=Theme.SUCCESS_TEXT
-        )
-        self.card_bills.grid(row=0, column=1, sticky="nsew", padx=4)
-
-        self.card_units = StatCard(
-            cards_row,
-            title="Units Dispensed Today",
-            value="—",
-            subtitle="Physical stock depleted",
-            icon="💊",
-            accent_color="#3B82F6"
-        )
-        self.card_units.grid(row=0, column=2, sticky="nsew", padx=(8, 0))
+        self.card_revenue = StatCard(cards_row, title="Today's Revenue", value="₹0.00", subtitle="Gross clinical receipts", icon_name="dollar", variant="primary")
+        self.card_bills = StatCard(cards_row, title="Bills Issued Today", value="—", subtitle="Patient checkouts", icon_name="receipt", variant="success")
+        self.card_units = StatCard(cards_row, title="Units Dispensed Today", value="—", subtitle="Physical stock depleted", icon_name="pill", variant="info")
+        self._kpi_grid = ResponsiveGrid(cards_row, [self.card_revenue, self.card_bills, self.card_units], max_cols=3)
 
         # 3. Responsive Filter Bar
         filter_bar = ctk.CTkFrame(self, fg_color="transparent")

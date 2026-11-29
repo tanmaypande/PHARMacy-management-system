@@ -172,63 +172,43 @@ class PrescriptionView(ctk.CTkFrame):
         self.load_prescriptions()
 
     def _build_ui(self):
-        toolbar = ctk.CTkFrame(self, fg_color="transparent")
-        toolbar.pack(fill="x", padx=20, pady=(15, 10))
-
-        title_box = ctk.CTkFrame(toolbar, fg_color="transparent")
-        title_box.pack(side="left")
-
-        ctk.CTkLabel(
-            title_box,
-            text="📋 Patient Prescriptions & Clinical Records",
-            font=accessibility_manager.get_font(18, weight="bold"),
-            text_color=Theme.TEXT_MAIN
-        ).pack(anchor="w")
-
-        self.lbl_count = ctk.CTkLabel(
-            title_box,
-            text="Loading prescriptions...",
-            font=accessibility_manager.get_font(12),
-            text_color=Theme.TEXT_MUTED
+        from app.ui.components.ui_primitives import PageHeader
+        self.page_header = PageHeader(
+            self,
+            title="Patient Prescriptions & Clinical Records",
+            subtitle="Track doctor prescriptions, diagnoses, dosage instructions & clinical records",
+            primary_text="+ New Prescription",
+            primary_command=self._open_add_modal,
+            on_refresh=self.load_prescriptions,
         )
-        self.lbl_count.pack(anchor="w")
+        self.page_header.pack(fill="x", padx=20, pady=(16, 10))
+        self.lbl_count = self.page_header.lbl_sub
 
-        btn_row = ctk.CTkFrame(toolbar, fg_color="transparent")
-        btn_row.pack(side="right")
-
-        ctk.CTkButton(
-            btn_row,
-            text="🔄 Refresh",
-            width=90,
-            height=36,
-            fg_color=Theme.SECONDARY,
-            text_color=Theme.SECONDARY_TEXT,
-            command=self.load_prescriptions
-        ).pack(side="left", padx=5)
-
-        ctk.CTkButton(
-            btn_row,
-            text="➕ New Prescription",
-            width=160,
-            height=36,
-            fg_color=Theme.PRIMARY,
-            command=self._open_add_modal
-        ).pack(side="left", padx=5)
-
-        # Table
         self.columns = [
-            {"key": "patient", "title": "Patient Name", "width": 220, "anchor": "w"},
-            {"key": "doctor", "title": "Prescribing Doctor", "width": 200, "anchor": "w"},
-            {"key": "date", "title": "Prescription Date", "width": 140, "anchor": "w"},
-            {"key": "diagnosis", "title": "Diagnosis", "width": 220, "anchor": "w"},
-            {"key": "notes", "title": "Dosage Notes", "width": 240, "anchor": "w"},
-            {"key": "actions", "title": "Actions", "width": 100, "anchor": "center"},
+            {"key": "patient", "title": "Patient Name", "weight": 2, "align": "w"},
+            {"key": "doctor", "title": "Prescribing Doctor", "weight": 2, "align": "w"},
+            {"key": "date", "title": "Date", "weight": 1, "align": "center"},
+            {"key": "diagnosis", "title": "Diagnosis", "weight": 2, "align": "w"},
+            {"key": "notes", "title": "Dosage Notes", "weight": 3, "align": "w"},
         ]
-        self.table = DataTable(self, columns=self.columns, rows_per_page=12)
-        self.table.pack(fill="both", expand=True, padx=20, pady=(10, 15))
+        actions = [
+            {"icon": "Delete", "width": 58, "fg_color": Theme.DANGER_BG, "hover_color": "#FCA5A5", "text_color": Theme.DANGER_TEXT, "command": lambda r: self._delete_prescription(r["_raw"])},
+        ]
+        self.table = DataTable(
+            self,
+            columns=self.columns,
+            actions=actions,
+            page_size=12,
+            show_search=True,
+            search_placeholder="Search patient, doctor, or diagnosis...",
+            empty_title="No Clinical Prescriptions Found",
+            empty_desc="Click '+ New Prescription' above to record a prescription."
+        )
+        self.table.pack(fill="both", expand=True, padx=20, pady=(4, 15))
 
     def load_prescriptions(self):
         self.lbl_count.configure(text="Fetching clinical prescriptions...")
+        self.table.show_loading(4)
         run_in_background(
             lambda: self.api_client.list_prescriptions(),
             on_success=self._on_loaded,
@@ -248,21 +228,7 @@ class PrescriptionView(ctk.CTkFrame):
                 "notes": p.get("notes") or "—",
                 "_raw": p
             })
-
-        def action_builder(parent, row):
-            box = ctk.CTkFrame(parent, fg_color="transparent")
-            ctk.CTkButton(
-                box,
-                text="🗑️",
-                width=32,
-                height=26,
-                fg_color=Theme.DANGER_BG,
-                text_color=Theme.DANGER_TEXT,
-                command=lambda raw=row["_raw"]: self._delete_prescription(raw)
-            ).pack(side="left", padx=2)
-            return box
-
-        self.table.set_data(rows, action_builder=action_builder)
+        self.table.set_data(rows)
 
     def _open_add_modal(self):
         PrescriptionModal(self.winfo_toplevel(), self.api_client, on_success=self.load_prescriptions)
@@ -271,9 +237,9 @@ class PrescriptionView(ctk.CTkFrame):
         ConfirmDialog(
             self.winfo_toplevel(),
             title="Delete Prescription",
-            message=f"Are you sure you want to delete prescription record for '{p['customer_name']}'?",
-            confirm_label="Delete",
-            danger=True,
+            message=f"Are you sure you want to delete prescription record for '{p.get('customer_name', 'Patient')}'?",
+            confirm_text="Delete",
+            is_destructive=True,
             on_confirm=lambda: run_in_background(
                 lambda: self.api_client.delete_prescription(p["id"]),
                 on_success=lambda _: self.load_prescriptions()

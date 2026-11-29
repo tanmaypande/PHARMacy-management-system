@@ -237,18 +237,22 @@ class PolicyView(ctk.CTkFrame):
 
         # Table
         self.columns = [
-            {"key": "title", "title": "SOP / Policy Title", "width": 260, "anchor": "w"},
-            {"key": "category", "title": "Domain Category", "width": 180, "anchor": "w"},
-            {"key": "role", "title": "Accountable Role", "width": 130, "anchor": "center"},
-            {"key": "version", "title": "Version", "width": 80, "anchor": "center"},
-            {"key": "updated", "title": "Last Reviewed", "width": 120, "anchor": "w"},
-            {"key": "actions", "title": "Actions", "width": 110, "anchor": "center"},
+            {"key": "title", "title": "SOP / Policy Title", "weight": 3, "anchor": "w"},
+            {"key": "category", "title": "Domain Category", "weight": 2, "anchor": "w"},
+            {"key": "role", "title": "Accountable Role", "weight": 2, "anchor": "center"},
+            {"key": "version", "title": "Version", "weight": 1, "anchor": "center"},
+            {"key": "updated", "title": "Last Reviewed", "weight": 2, "anchor": "center"},
         ]
-        self.table = DataTable(self, columns=self.columns, rows_per_page=10)
+        actions = [
+            {"icon": "Edit", "width": 52, "command": lambda r: self._open_edit_modal(r["_raw"])},
+            {"icon": "Delete", "width": 58, "fg_color": Theme.DANGER_BG, "hover_color": "#FCA5A5", "text_color": Theme.DANGER_TEXT, "command": lambda r: self._delete_policy(r["_raw"])},
+        ]
+        self.table = DataTable(self, columns=self.columns, actions=actions, page_size=10)
         self.table.pack(fill="both", expand=True, padx=20, pady=(0, 15))
 
     def load_policies(self):
         self.lbl_count.configure(text="Fetching active policies from database...")
+        self.table.show_loading(4)
         run_in_background(
             lambda: self.api_client.list_policies(),
             on_success=self._on_loaded,
@@ -282,31 +286,7 @@ class PolicyView(ctk.CTkFrame):
                 "updated": p.get("updated_at", ""),
                 "_raw": p
             })
-
-        def action_builder(parent, row):
-            box = ctk.CTkFrame(parent, fg_color="transparent")
-            ctk.CTkButton(
-                box,
-                text="✏️",
-                width=32,
-                height=26,
-                fg_color=Theme.SECONDARY,
-                text_color=Theme.SECONDARY_TEXT,
-                command=lambda raw=row["_raw"]: self._open_edit_modal(raw)
-            ).pack(side="left", padx=2)
-
-            ctk.CTkButton(
-                box,
-                text="🗑️",
-                width=32,
-                height=26,
-                fg_color=Theme.DANGER_BG,
-                text_color=Theme.DANGER_TEXT,
-                command=lambda raw=row["_raw"]: self._delete_policy(raw)
-            ).pack(side="left", padx=2)
-            return box
-
-        self.table.set_data(rows, action_builder=action_builder)
+        self.table.set_data(rows)
 
     def _open_add_modal(self):
         PolicyModal(self.winfo_toplevel(), self.api_client, on_success=self.load_policies)
@@ -319,8 +299,8 @@ class PolicyView(ctk.CTkFrame):
             self.winfo_toplevel(),
             title="Delete Policy SOP",
             message=f"Are you sure you want to remove policy '{policy['title']}'?",
-            confirm_label="Delete",
-            danger=True,
+            confirm_text="Delete",
+            is_destructive=True,
             on_confirm=lambda: run_in_background(
                 lambda: self.api_client.delete_policy(policy["id"]),
                 on_success=lambda _: self.load_policies()

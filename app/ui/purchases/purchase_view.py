@@ -306,60 +306,28 @@ class PurchaseView(ctk.CTkFrame):
         self.load_purchases()
 
     def _build_ui(self):
-        toolbar = ctk.CTkFrame(self, fg_color="transparent")
-        toolbar.pack(fill="x", padx=20, pady=(15, 10))
-
-        title_box = ctk.CTkFrame(toolbar, fg_color="transparent")
-        title_box.pack(side="left")
-
-        ctk.CTkLabel(
-            title_box,
-            text="🛒 Inbound Purchases & Consignments",
-            font=accessibility_manager.get_font(18, weight="bold"),
-            text_color=Theme.TEXT_MAIN
-        ).pack(anchor="w")
-
-        self.lbl_count = ctk.CTkLabel(
-            title_box,
-            text="Loading purchases...",
-            font=accessibility_manager.get_font(12),
-            text_color=Theme.TEXT_MUTED
+        from app.ui.components.ui_primitives import PageHeader
+        self.page_header = PageHeader(
+            self,
+            title="Inbound Purchases & Consignments",
+            subtitle="Direct distributor deliveries, invoice totals & stock batch intake",
+            primary_text="+ Receive Consignment",
+            primary_command=self._open_receive_modal,
+            on_refresh=self.load_purchases,
         )
-        self.lbl_count.pack(anchor="w")
+        self.page_header.pack(fill="x", padx=20, pady=(16, 10))
+        self.lbl_count = self.page_header.lbl_sub
 
-        btn_row = ctk.CTkFrame(toolbar, fg_color="transparent")
-        btn_row.pack(side="right")
-
-        ctk.CTkButton(
-            btn_row,
-            text="🔄 Refresh",
-            width=90,
-            height=36,
-            fg_color=Theme.SECONDARY,
-            text_color=Theme.SECONDARY_TEXT,
-            command=self.load_purchases
-        ).pack(side="left", padx=5)
-
-        ctk.CTkButton(
-            btn_row,
-            text="➕ Receive Consignment",
-            width=170,
-            height=36,
-            fg_color=Theme.PRIMARY,
-            command=self._open_receive_modal
-        ).pack(side="left", padx=5)
-
-        # Table
         self.columns = [
-            {"key": "invoice", "title": "Invoice #", "width": 160, "anchor": "w"},
-            {"key": "supplier", "title": "Supplier / Distributor", "width": 240, "anchor": "w"},
-            {"key": "date", "title": "Received Date", "width": 150, "anchor": "w"},
-            {"key": "items", "title": "Items", "width": 90, "anchor": "center"},
-            {"key": "total", "title": "Total Amount", "width": 140, "anchor": "e"},
-            {"key": "status", "title": "Status", "width": 110, "anchor": "center"},
+            {"key": "invoice", "title": "Invoice #", "weight": 2, "align": "w"},
+            {"key": "supplier", "title": "Supplier / Distributor", "weight": 3, "align": "w"},
+            {"key": "date", "title": "Received Date", "weight": 2, "align": "center"},
+            {"key": "items", "title": "Items", "weight": 1, "align": "center"},
+            {"key": "total", "title": "Total Amount", "weight": 2, "align": "e"},
+            {"key": "status", "title": "Status", "weight": 1, "align": "center", "badge": True},
         ]
-        self.table = DataTable(self, columns=self.columns, rows_per_page=12)
-        self.table.pack(fill="both", expand=True, padx=20, pady=(10, 15))
+        self.table = DataTable(self, columns=self.columns, page_size=12, show_search=True, search_placeholder="Search invoice # or supplier...")
+        self.table.pack(fill="both", expand=True, padx=20, pady=(4, 15))
 
     def load_purchases(self):
         self.lbl_count.configure(text="Fetching purchase orders...")
