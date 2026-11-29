@@ -891,7 +891,8 @@ class MainWindow(ctk.CTk):
         elif key == "pharmacist":
             self.current_view_widget = PharmacistView(
                 self.view_container,
-                self.api_client
+                self.api_client,
+                on_navigate=self.navigate
             )
         elif key == "cashier":
             self.current_view_widget = CashierView(

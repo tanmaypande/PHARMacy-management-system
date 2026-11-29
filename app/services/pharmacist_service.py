@@ -29,6 +29,7 @@ class PharmacistService:
         pending = rx_q.filter(Prescription.status == "Pending").count()
         verified = rx_q.filter(Prescription.status == "Verified").count()
         dispensed = rx_q.filter(Prescription.status == "Dispensed").count()
+        dispensed_today = rx_q.filter(Prescription.status == "Dispensed", Prescription.updated_at >= today_start).count() if hasattr(Prescription, "updated_at") else rx_q.filter(Prescription.status == "Dispensed", Prescription.created_at >= today_start).count()
         rejected = rx_q.filter(Prescription.status == "Rejected").count()
 
         batch_q = self.db.query(MedicineBatch).filter(
@@ -38,16 +39,47 @@ class PharmacistService:
         )
         if p_id:
             batch_q = batch_q.filter(MedicineBatch.pharmacy_id == p_id)
+        exp_soon_rows = batch_q.order_by(MedicineBatch.expiry_date.asc()).limit(10).all()
         exp_soon = batch_q.count()
+        near_expiry_list = [
+            {
+                "medicine_name": b.medicine.name if b.medicine else "Unknown",
+                "batch_number": b.batch_number,
+                "expiry_date": b.expiry_date.strftime("%Y-%m-%d"),
+                "quantity": int(b.quantity or 0),
+            }
+            for b in exp_soon_rows
+        ]
 
         med_q = self.db.query(Medicine).filter(Medicine.is_active == True)
         if p_id:
             med_q = med_q.filter(Medicine.pharmacy_id == p_id)
         low_stock_alerts = 0
+        medicine_availability = []
         for m in med_q.all():
             stock = sum(b.quantity for b in m.batches if b.is_active and b.expiry_date >= today)
             if stock <= m.reorder_level:
                 low_stock_alerts += 1
+            medicine_availability.append({
+                "name": m.name,
+                "medicine_code": m.medicine_code,
+                "generic_name": m.generic_name or "—",
+                "stock": int(stock),
+                "reorder_level": int(m.reorder_level or 0),
+                "status": "Out of Stock" if stock <= 0 else ("Low Stock" if stock <= m.reorder_level else "Available"),
+            })
+
+        recent_dispensing = [
+            {
+                "rx_number": rx.prescription_number or f"RX-{str(rx.id)[:8].upper()}",
+                "patient_name": rx.customer.name if rx.customer else "Walk-in Patient",
+                "doctor_name": rx.doctor_name,
+                "verified_by": getattr(rx, "verified_by", "") or "Pharmacist",
+                "status": rx.status,
+                "created_at": rx.created_at.strftime("%Y-%m-%d %H:%M"),
+            }
+            for rx in rx_q.filter(Prescription.status.in_(["Verified", "Dispensed"])).order_by(Prescription.created_at.desc()).limit(8).all()
+        ]
 
         sale_q = self.db.query(Sale)
         if p_id:
@@ -69,9 +101,13 @@ class PharmacistService:
             "pending_prescriptions": pending,
             "verified_prescriptions": verified,
             "dispensed_prescriptions": dispensed,
+            "dispensed_today": dispensed_today,
             "rejected_prescriptions": rejected,
             "near_expiry_batches": exp_soon,
+            "near_expiry_list": near_expiry_list,
             "low_stock_alerts": low_stock_alerts,
+            "recent_dispensing": recent_dispensing,
+            "medicine_availability": medicine_availability[:50],
             "recent_sales": recent_sales
         }
 
