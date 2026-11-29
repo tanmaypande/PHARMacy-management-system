@@ -144,56 +144,17 @@ class CategoryView(ctk.CTkFrame):
         self.load_categories()
 
     def _build_ui(self):
-        # Action Toolbar
-        toolbar = ctk.CTkFrame(self, fg_color="transparent")
-        toolbar.pack(fill="x", padx=20, pady=(15, 10))
-
-        title_box = ctk.CTkFrame(toolbar, fg_color="transparent")
-        title_box.pack(side="left")
-
-        ctk.CTkLabel(
-            title_box,
-            text="🗂 Drug Classification & Categories",
-            font=accessibility_manager.get_font(18, weight="bold"),
-            text_color=Theme.TEXT_MAIN
-        ).pack(anchor="w")
-
-        self.lbl_count = ctk.CTkLabel(
-            title_box,
-            text="Loading categories from database...",
-            font=accessibility_manager.get_font(12),
-            text_color=Theme.TEXT_MUTED
+        from app.ui.components.ui_primitives import PageHeader
+        self.page_header = PageHeader(
+            self,
+            title="Drug Classification & Categories",
+            subtitle="Therapeutic groupings and clinical formulary structure",
+            primary_text="+ New Category",
+            primary_command=self._open_add_modal,
+            on_refresh=self.load_categories,
         )
-        self.lbl_count.pack(anchor="w")
-
-        # Right side action buttons
-        btn_row = ctk.CTkFrame(toolbar, fg_color="transparent")
-        btn_row.pack(side="right")
-
-        ctk.CTkButton(
-            btn_row,
-            text="🔄 Refresh",
-            width=95,
-            height=36,
-            corner_radius=Theme.RADIUS_BUTTON,
-            fg_color=Theme.SECONDARY,
-            hover_color=Theme.SECONDARY_HOVER,
-            text_color=Theme.SECONDARY_TEXT,
-            command=self.load_categories,
-            font=accessibility_manager.get_font(12, weight="bold")
-        ).pack(side="left", padx=5)
-
-        ctk.CTkButton(
-            btn_row,
-            text="➕ New Category",
-            width=140,
-            height=36,
-            corner_radius=Theme.RADIUS_BUTTON,
-            fg_color=Theme.PRIMARY,
-            hover_color=Theme.PRIMARY_HOVER,
-            command=self._open_add_modal,
-            font=accessibility_manager.get_font(12, weight="bold")
-        ).pack(side="left", padx=5)
+        self.page_header.pack(fill="x", padx=20, pady=(16, 10))
+        self.lbl_count = self.page_header.lbl_sub
 
         # Search Bar Filter Row
         filter_bar = ctk.CTkFrame(self, fg_color="transparent")
@@ -201,9 +162,10 @@ class CategoryView(ctk.CTkFrame):
 
         self.search_entry = ctk.CTkEntry(
             filter_bar,
-            placeholder_text="🔍 Filter categories by name or clinical description...",
+            placeholder_text="Filter categories by name or clinical description...",
             height=36,
             corner_radius=Theme.RADIUS_INPUT,
+            fg_color=Theme.BG_INPUT,
             border_color=Theme.BORDER,
             font=accessibility_manager.get_font(12)
         )

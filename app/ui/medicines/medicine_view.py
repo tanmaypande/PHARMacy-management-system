@@ -13,6 +13,7 @@ from app.ui.components.badge import StatusBadge
 from app.ui.components.dialogs import ConfirmDialog, DetailModal
 from app.ui.components.data_table import DataTable
 from app.ui.components.stat_card import StatCard
+from app.ui.components.ui_primitives import PageHeader, ResponsiveGrid
 
 
 class MedicineModal(ctk.CTkToplevel):
@@ -307,102 +308,37 @@ class MedicineView(ctk.CTkFrame):
         self.load_medicines()
 
     def _build_ui(self):
-        # Action Toolbar
-        toolbar = ctk.CTkFrame(self, fg_color="transparent")
-        toolbar.pack(fill="x", padx=20, pady=(15, 10))
-
-        title_box = ctk.CTkFrame(toolbar, fg_color="transparent")
-        title_box.pack(side="left")
-
-        ctk.CTkLabel(
-            title_box,
-            text="💊 Medicines Formulary & Master Catalog",
-            font=accessibility_manager.get_font(18, weight="bold"),
-            text_color=Theme.TEXT_MAIN
-        ).pack(anchor="w")
-
-        self.lbl_count = ctk.CTkLabel(
-            title_box,
-            text="Loading products from PostgreSQL database...",
-            font=accessibility_manager.get_font(12),
-            text_color=Theme.TEXT_MUTED
+        # 1. Clean SaaS PageHeader
+        self.page_header = PageHeader(
+            self,
+            title="Medicines Formulary",
+            subtitle="Master pharmaceutical catalog, SKUs, stock thresholds & formulations",
+            primary_text="+ Add Medicine" if not self.read_only else None,
+            primary_command=self._open_add_modal if not self.read_only else None,
+            on_refresh=self.load_medicines,
         )
-        self.lbl_count.pack(anchor="w")
+        self.page_header.pack(fill="x", padx=20, pady=(16, 10))
+        self.lbl_count = self.page_header.lbl_sub
 
-        btn_row = ctk.CTkFrame(toolbar, fg_color="transparent")
-        btn_row.pack(side="right")
-
-        ctk.CTkButton(
-            btn_row,
-            text="🔄 Refresh",
-            width=95,
-            height=36,
-            corner_radius=Theme.RADIUS_BUTTON,
-            fg_color=Theme.SECONDARY,
-            hover_color=Theme.SECONDARY_HOVER,
-            text_color=Theme.SECONDARY_TEXT,
-            command=self.load_medicines,
-            font=accessibility_manager.get_font(12, weight="bold")
-        ).pack(side="left", padx=5)
-
-        if not self.read_only:
-            ctk.CTkButton(
-                btn_row,
-                text="➕  Add Medicine",
-                width=145,
-                height=38,
-                corner_radius=Theme.RADIUS_PILL,
-                fg_color=Theme.ACCENT_LIME,
-                hover_color=Theme.ACCENT_LIME_HOVER,
-                text_color=Theme.ACCENT_LIME_TEXT,
-                command=self._open_add_modal,
-                font=accessibility_manager.get_font(12, weight="bold")
-            ).pack(side="left", padx=5)
-
-        # 3 KPI Summary Cards (Mockup 2)
+        # 2. 3 KPI Summary Cards
         cards_row = ctk.CTkFrame(self, fg_color="transparent")
-        cards_row.pack(fill="x", padx=20, pady=(0, 14))
-        cards_row.grid_columnconfigure((0, 1, 2), weight=1, uniform="med_kpi")
+        cards_row.pack(fill="x", padx=15, pady=(0, 10))
 
-        self.card_total = StatCard(
-            cards_row,
-            title="Total Products",
-            value="—",
-            subtitle="Catalog master items",
-            icon="💊",
-            accent_color=Theme.PRIMARY
-        )
-        self.card_total.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        self.card_total = StatCard(cards_row, title="Total Products", value="—", subtitle="Catalog master items", icon_name="pill", variant="primary")
+        self.card_low = StatCard(cards_row, title="Low Stock Items", value="—", subtitle="At or below reorder level", icon_name="alert", variant="warning")
+        self.card_out = StatCard(cards_row, title="Out of Stock", value="—", subtitle="Requires immediate PO", icon_name="package", variant="danger")
+        self._kpi_grid = ResponsiveGrid(cards_row, [self.card_total, self.card_low, self.card_out], max_cols=3)
 
-        self.card_low = StatCard(
-            cards_row,
-            title="Low Stock Items",
-            value="—",
-            subtitle="At or below reorder level",
-            icon="⚠️",
-            accent_color=Theme.WARNING_TEXT
-        )
-        self.card_low.grid(row=0, column=1, sticky="nsew", padx=4)
-
-        self.card_out = StatCard(
-            cards_row,
-            title="Out of Stock",
-            value="—",
-            subtitle="Requires immediate PO",
-            icon="📦",
-            accent_color=Theme.DANGER_TEXT
-        )
-        self.card_out.grid(row=0, column=2, sticky="nsew", padx=(8, 0))
-
-        # Multi-Criteria Filter Bar
+        # 3. Search & Filter Bar
         filter_bar = ctk.CTkFrame(self, fg_color="transparent")
-        filter_bar.pack(fill="x", padx=20, pady=(0, 12))
+        filter_bar.pack(fill="x", padx=20, pady=(0, 10))
 
         self.search_entry = ctk.CTkEntry(
             filter_bar,
-            placeholder_text="🔍 Search brand name, SKU, or generic composition...",
-            height=38,
-            corner_radius=Theme.RADIUS_PILL,
+            placeholder_text="Search brand name, SKU, or generic composition...",
+            height=36,
+            corner_radius=Theme.RADIUS_INPUT,
+            fg_color=Theme.BG_INPUT,
             border_color=Theme.BORDER,
             font=accessibility_manager.get_font(12)
         )
@@ -412,56 +348,65 @@ class MedicineView(ctk.CTkFrame):
         self.btn_clear_search = ctk.CTkButton(
             filter_bar,
             text="✕",
-            width=38,
-            height=38,
-            corner_radius=Theme.RADIUS_PILL,
-            fg_color=Theme.BG_MUTED,
-            hover_color=Theme.BORDER,
+            width=34,
+            height=36,
+            corner_radius=Theme.RADIUS_INPUT,
+            fg_color=Theme.SECONDARY,
+            hover_color=Theme.SECONDARY_HOVER,
             text_color=Theme.TEXT_MUTED,
             font=accessibility_manager.get_font(12, weight="bold"),
             command=self._clear_search
         )
         self.btn_clear_search.pack(side="left", padx=(0, 8))
 
-        # Category Filter Dropdown
         self.cat_filter_var = ctk.StringVar(value="All Categories")
         self.cat_filter_opt = ctk.CTkOptionMenu(
             filter_bar,
             variable=self.cat_filter_var,
             values=["All Categories"],
-            height=38,
+            height=36,
             width=160,
-            corner_radius=Theme.RADIUS_PILL,
+            corner_radius=Theme.RADIUS_INPUT,
+            fg_color=Theme.BG_INPUT,
+            button_color=Theme.SECONDARY,
+            button_hover_color=Theme.SECONDARY_HOVER,
+            text_color=Theme.TEXT_MAIN,
             font=accessibility_manager.get_font(12),
-            command=lambda v: self._apply_filters()
+            command=lambda _v: self._apply_filters()
         )
         self.cat_filter_opt.pack(side="left", padx=(0, 8))
 
-        # Stock Filter Dropdown
         self.stock_filter_var = ctk.StringVar(value="All Stock Levels")
         self.stock_filter_opt = ctk.CTkOptionMenu(
             filter_bar,
             variable=self.stock_filter_var,
             values=["All Stock Levels", "In Stock Only", "Low Stock (≤10)", "Out of Stock (0)"],
-            height=38,
+            height=36,
             width=150,
-            corner_radius=Theme.RADIUS_PILL,
+            corner_radius=Theme.RADIUS_INPUT,
+            fg_color=Theme.BG_INPUT,
+            button_color=Theme.SECONDARY,
+            button_hover_color=Theme.SECONDARY_HOVER,
+            text_color=Theme.TEXT_MAIN,
             font=accessibility_manager.get_font(12),
-            command=lambda v: self._apply_filters()
+            command=lambda _v: self._apply_filters()
         )
         self.stock_filter_opt.pack(side="left", padx=(0, 8))
 
-        # Status Filter Dropdown
         self.status_filter_var = ctk.StringVar(value="All Statuses")
         self.status_filter_opt = ctk.CTkOptionMenu(
             filter_bar,
             variable=self.status_filter_var,
             values=["All Statuses", "Active Only", "Inactive Only"],
-            height=38,
+            height=36,
             width=130,
-            corner_radius=Theme.RADIUS_PILL,
+            corner_radius=Theme.RADIUS_INPUT,
+            fg_color=Theme.BG_INPUT,
+            button_color=Theme.SECONDARY,
+            button_hover_color=Theme.SECONDARY_HOVER,
+            text_color=Theme.TEXT_MAIN,
             font=accessibility_manager.get_font(12),
-            command=lambda v: self._apply_filters()
+            command=lambda _v: self._apply_filters()
         )
         self.status_filter_opt.pack(side="left")
 

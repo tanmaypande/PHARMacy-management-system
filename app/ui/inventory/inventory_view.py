@@ -13,6 +13,8 @@ from app.ui.common.async_task import run_in_background
 from app.ui.components.badge import StatusBadge
 from app.ui.components.dialogs import DetailModal
 from app.ui.components.data_table import DataTable
+from app.ui.components.stat_card import StatCard
+from app.ui.components.ui_primitives import PageHeader, ResponsiveGrid
 
 
 class BatchModal(ctk.CTkToplevel):
@@ -209,65 +211,37 @@ class InventoryView(ctk.CTkFrame):
         self.load_batches()
 
     def _build_ui(self):
-        # Action Toolbar
-        toolbar = ctk.CTkFrame(self, fg_color="transparent")
-        toolbar.pack(fill="x", padx=20, pady=(15, 10))
-
-        title_box = ctk.CTkFrame(toolbar, fg_color="transparent")
-        title_box.pack(side="left")
-
-        ctk.CTkLabel(
-            title_box,
-            text="📦 Pharmaceutical Batch Inventory",
-            font=accessibility_manager.get_font(18, weight="bold"),
-            text_color=Theme.TEXT_MAIN
-        ).pack(anchor="w")
-
-        self.lbl_count = ctk.CTkLabel(
-            title_box,
-            text="Loading batch inventory from PostgreSQL...",
-            font=accessibility_manager.get_font(12),
-            text_color=Theme.TEXT_MUTED
+        # 1. Clean SaaS PageHeader
+        self.page_header = PageHeader(
+            self,
+            title="Pharmaceutical Batch Inventory",
+            subtitle="Lot traceability, expiry dates, unit valuation & FEFO quarantine controls",
+            primary_text="+ Receive Batch",
+            primary_command=self._open_receive_modal,
+            on_refresh=self.load_batches,
         )
-        self.lbl_count.pack(anchor="w")
+        self.page_header.pack(fill="x", padx=20, pady=(16, 10))
+        self.lbl_count = self.page_header.lbl_sub
 
-        btn_row = ctk.CTkFrame(toolbar, fg_color="transparent")
-        btn_row.pack(side="right")
+        # 2. 3 Batch Health KPI Cards
+        kpi_row = ctk.CTkFrame(self, fg_color="transparent")
+        kpi_row.pack(fill="x", padx=15, pady=(0, 10))
 
-        ctk.CTkButton(
-            btn_row,
-            text="🔄 Refresh",
-            width=95,
-            height=36,
-            corner_radius=Theme.RADIUS_BUTTON,
-            fg_color=Theme.SECONDARY,
-            hover_color=Theme.SECONDARY_HOVER,
-            text_color=Theme.SECONDARY_TEXT,
-            command=self.load_batches,
-            font=accessibility_manager.get_font(12, weight="bold")
-        ).pack(side="left", padx=5)
+        self.card_total_lots = StatCard(kpi_row, title="Total Active Batches", value="0", subtitle="Physical stock lots", icon_name="package", variant="primary")
+        self.card_expiring_lots = StatCard(kpi_row, title="Expiring Soon (<30d)", value="0", subtitle="Priority FEFO clearance", icon_name="alert", variant="warning")
+        self.card_expired_lots = StatCard(kpi_row, title="Expired Quarantined", value="0", subtitle="Blocked from POS sale", icon_name="shield", variant="danger")
+        self._kpi_grid = ResponsiveGrid(kpi_row, [self.card_total_lots, self.card_expiring_lots, self.card_expired_lots], max_cols=3)
 
-        ctk.CTkButton(
-            btn_row,
-            text="➕ Receive Batch",
-            width=140,
-            height=36,
-            corner_radius=Theme.RADIUS_BUTTON,
-            fg_color=Theme.PRIMARY,
-            hover_color=Theme.PRIMARY_HOVER,
-            command=self._open_receive_modal,
-            font=accessibility_manager.get_font(12, weight="bold")
-        ).pack(side="left", padx=5)
-
-        # Filters Row
+        # 3. Filters Row
         filter_bar = ctk.CTkFrame(self, fg_color="transparent")
         filter_bar.pack(fill="x", padx=20, pady=(0, 10))
 
         self.search_entry = ctk.CTkEntry(
             filter_bar,
-            placeholder_text="🔍 Filter by batch number or medicine name...",
+            placeholder_text="Filter by batch number or medicine name...",
             height=36,
             corner_radius=Theme.RADIUS_INPUT,
+            fg_color=Theme.BG_INPUT,
             border_color=Theme.BORDER,
             font=accessibility_manager.get_font(12)
         )
@@ -277,11 +251,11 @@ class InventoryView(ctk.CTkFrame):
         self.btn_clear_search = ctk.CTkButton(
             filter_bar,
             text="✕",
-            width=36,
+            width=34,
             height=36,
             corner_radius=Theme.RADIUS_INPUT,
-            fg_color=Theme.BG_MUTED,
-            hover_color=Theme.BORDER,
+            fg_color=Theme.SECONDARY,
+            hover_color=Theme.SECONDARY_HOVER,
             text_color=Theme.TEXT_MUTED,
             font=accessibility_manager.get_font(12, weight="bold"),
             command=self._clear_search
@@ -450,6 +424,11 @@ class InventoryView(ctk.CTkFrame):
     def _render_batches(self, batches):
         self.raw_batches = batches or []
         tot_units = sum(b.get("quantity", 0) for b in self.raw_batches)
+        expiring_cnt = sum(1 for b in self.raw_batches if not b.get("is_expired") and 0 < b.get("days_until_expiry", 999) <= 30)
+        expired_cnt = sum(1 for b in self.raw_batches if b.get("is_expired") or b.get("days_until_expiry", 999) <= 0)
+        self.card_total_lots.update_value(str(len(self.raw_batches)), subtitle=f"{tot_units:,} physical units")
+        self.card_expiring_lots.update_value(str(expiring_cnt))
+        self.card_expired_lots.update_value(str(expired_cnt))
         self.lbl_count.configure(
             text=f"Total: {len(self.raw_batches)} active batches ({tot_units} physical units) in PostgreSQL",
             text_color=Theme.TEXT_MUTED
