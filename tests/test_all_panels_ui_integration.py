@@ -254,3 +254,65 @@ def test_mainwindow_responsive_collapse_and_theme_sync(app_instance):
     app_instance._on_accessibility_change("theme")
     app_instance.update_idletasks()
     assert accessibility_manager.is_dark() is orig_dark
+
+
+def test_mainwindow_view_cache_and_tab_reuse(app_instance):
+    """Verify instant cached navigation & tab switching without rebuilding frames."""
+    app_instance._on_login_success({
+        "id": 1, "username": "superadmin", "role": "super_admin", "full_name": "Super Admin"
+    })
+    sa_first = app_instance.current_view_widget
+    assert app_instance.navigate("pharmacies") is True
+    assert app_instance.current_view_widget is sa_first
+    assert sa_first.tabview.get() == "Registered Pharmacies"
+
+    app_instance._on_login_success({
+        "id": 2, "username": "owner", "role": "owner", "full_name": "Pharmacy Owner",
+        "pharmacy_name": "MediCare Central Pharmacy",
+    })
+    owner_first = app_instance.current_view_widget
+    assert app_instance.navigate("medicines") is True
+    med_view = app_instance.current_view_widget
+    assert app_instance.navigate("owner") is True
+    assert app_instance.current_view_widget is owner_first
+    assert not med_view.winfo_ismapped()
+
+    app_instance._handle_logout()
+    assert len(app_instance._view_cache) == 0
+
+
+def test_mainwindow_error_boundary_recovery(app_instance):
+    """Verify broken views show an interactive ErrorBoundaryCard instead of crashing."""
+    from app.ui.components.error_boundary import ErrorBoundaryCard
+
+    app_instance._on_login_success({
+        "id": 2, "username": "owner", "role": "owner", "full_name": "Pharmacy Owner",
+        "pharmacy_name": "MediCare Central Pharmacy",
+    })
+    orig_inst = app_instance._instantiate_view
+
+    def _boom(_k, _r):
+        raise RuntimeError("Injected module startup error")
+
+    try:
+        app_instance._instantiate_view = _boom
+        assert app_instance.navigate("suppliers") is False
+        assert isinstance(app_instance.current_view_widget, ErrorBoundaryCard)
+    finally:
+        app_instance._instantiate_view = orig_inst
+
+
+def test_async_task_destroyed_widget_safety(app_instance):
+    """Verify async background callbacks ignore widgets destroyed before task completion."""
+    import time
+    import customtkinter as ctk
+    from app.ui.common.async_task import run_in_background
+
+    temp = ctk.CTkFrame(app_instance.view_container)
+    called = []
+    temp.destroy()
+
+    run_in_background(lambda: "payload", on_success=lambda res: called.append(res), widget=temp)
+    time.sleep(0.12)
+    app_instance.update()
+    assert called == []
