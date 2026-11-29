@@ -150,77 +150,56 @@ class UsersView(ctk.CTkFrame):
         self.load_users()
 
     def _build_ui(self):
-        toolbar = ctk.CTkFrame(self, fg_color="transparent")
-        toolbar.pack(fill="x", padx=20, pady=(15, 10))
-
-        title_box = ctk.CTkFrame(toolbar, fg_color="transparent")
-        title_box.pack(side="left")
-
+        from app.ui.components import PageHeader, ConfirmDialog
+        self._ConfirmDialog = ConfirmDialog
         current_user = self.api_client.current_user or {}
         scope_label = "Platform-Wide Users & Permissions" if current_user.get("role") == "super_admin" else f"Pharmacy Employees — {current_user.get('pharmacy_name', 'Assigned Dispensary')}"
 
-        ctk.CTkLabel(
-            title_box,
-            text=f"👤 {scope_label}",
-            font=accessibility_manager.get_font(18, weight="bold"),
-            text_color=Theme.TEXT_MAIN
-        ).pack(anchor="w")
-
-        self.lbl_count = ctk.CTkLabel(
-            title_box,
-            text="Loading accounts...",
-            font=accessibility_manager.get_font(12),
-            text_color=Theme.TEXT_MUTED
+        self.page_header = PageHeader(
+            self,
+            title=scope_label,
+            subtitle="Provision staff logins, assign stakeholder roles & manage account access",
+            primary_text="+ Add Employee / User",
+            primary_command=self._open_add_modal,
+            on_refresh=self.load_users,
         )
-        self.lbl_count.pack(anchor="w")
-
-        btn_row = ctk.CTkFrame(toolbar, fg_color="transparent")
-        btn_row.pack(side="right")
-
-        ctk.CTkButton(
-            btn_row,
-            text="🔄 Refresh",
-            width=90,
-            height=36,
-            fg_color=Theme.SECONDARY,
-            text_color=Theme.SECONDARY_TEXT,
-            command=self.load_users
-        ).pack(side="left", padx=5)
-
-        ctk.CTkButton(
-            btn_row,
-            text="➕ Add Employee / User",
-            width=155,
-            height=36,
-            fg_color=Theme.PRIMARY,
-            command=self._open_add_modal
-        ).pack(side="left", padx=5)
+        self.page_header.pack(fill="x", padx=20, pady=(16, 10))
+        self.lbl_count = self.page_header.lbl_sub
 
         self.columns = [
             {"key": "username", "title": "Username", "weight": 2, "align": "w"},
             {"key": "full_name", "title": "Full Name", "weight": 2, "align": "w"},
             {"key": "role", "title": "Role", "weight": 2, "align": "center"},
             {"key": "pharmacy_name", "title": "Pharmacy Scope", "weight": 2, "align": "w"},
-            {"key": "status", "title": "Status", "weight": 1, "align": "center"},
+            {"key": "status", "title": "Status", "weight": 1, "align": "center", "badge": True},
         ]
         actions = [
             {
                 "icon": "Toggle Active",
-                "width": 95,
+                "width": 92,
                 "fg_color": Theme.WARNING_BG,
                 "text_color": Theme.WARNING_TEXT,
                 "command": self._toggle_user
             },
             {
                 "icon": "Delete",
-                "width": 65,
+                "width": 62,
                 "fg_color": Theme.DANGER_BG,
                 "text_color": Theme.DANGER_TEXT,
                 "command": self._delete_user
             }
         ]
-        self.table = DataTable(self, columns=self.columns, rows_per_page=12, actions=actions)
-        self.table.pack(fill="both", expand=True, padx=20, pady=(10, 15))
+        self.table = DataTable(
+            self,
+            columns=self.columns,
+            rows_per_page=12,
+            actions=actions,
+            show_search=True,
+            search_placeholder="Search username, full name, role, or pharmacy...",
+            filter_key="status",
+            filter_options=["All", "Active", "Disabled"],
+        )
+        self.table.pack(fill="both", expand=True, padx=20, pady=(4, 15))
 
     def load_users(self):
         self.lbl_count.configure(text="Fetching accounts...")
@@ -259,8 +238,17 @@ class UsersView(ctk.CTkFrame):
     def _delete_user(self, row: Dict[str, Any]):
         uid = row.get("id")
         if uid:
-            run_in_background(
-                lambda: self.api_client.delete_user(uid),
-                on_success=lambda _: self.load_users(),
-                on_error=lambda err: self.lbl_count.configure(text=f"Cannot delete: {str(err).replace('RuntimeError: ', '')}")
+            self._ConfirmDialog(
+                self,
+                title="Delete User Account",
+                message=f"Permanently delete user '{row.get('username', '')}'? This action cannot be undone.",
+                confirm_text="Delete",
+                is_destructive=True,
+                on_confirm=lambda: run_in_background(
+                    lambda: self.api_client.delete_user(uid),
+                    on_success=lambda _: self.load_users(),
+                    on_error=lambda err: self.lbl_count.configure(
+                        text=f"Cannot delete: {str(err).replace('RuntimeError: ', '')}"
+                    )
+                )
             )
