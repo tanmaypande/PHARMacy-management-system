@@ -2,17 +2,24 @@ import customtkinter as ctk
 from typing import Dict, Any, List, Optional, Callable
 from app.ui.theme import Theme
 from app.ui.accessibility import accessibility_manager
-from app.ui.components.stat_card import StatCard
-from app.ui.components.data_table import DataTable
+from app.ui.components import (
+    StatCard,
+    ChartCard,
+    DataTable,
+    PageHeader,
+    SectionCard,
+    StatusBadge,
+    ResponsiveGrid,
+)
 from app.client.api_client import APIClient
 
 
 class OwnerView(ctk.CTkFrame):
     """
-    Panel 2: Pharmacy Owner Panel
-    Proprietor dashboard scoped strictly to their assigned pharmacy:
-    Today's sales, Monthly revenue, Products, Low-stock, Expiring, Customers,
-    Pending purchases, Profit & Loss, Employee activity, Expenses, Dispensary Profile.
+    Panel 2: Pharmacy Owner Executive Dashboard.
+    Business KPIs, 4 live Matplotlib financial/product charts, operational feed cards
+    (Transactions, Low Stock, Near Expiry, Purchases, Employee Activity, Outstanding Payments),
+    Quick Actions, P&L Statement, Expenses Ledger, and Dispensary Profile.
     """
     def __init__(
         self,
@@ -25,6 +32,9 @@ class OwnerView(ctk.CTkFrame):
         self.api_client = api_client
         self.on_navigate = on_navigate
         self.initial_tab = initial_tab
+        self._kpi_grid: Optional[ResponsiveGrid] = None
+        self._charts_grid: Optional[ResponsiveGrid] = None
+        self._feeds_grid: Optional[ResponsiveGrid] = None
 
         self._build_ui()
         self.load_data()
@@ -34,122 +44,162 @@ class OwnerView(ctk.CTkFrame):
             except Exception:
                 pass
 
+    def _nav(self, route: str, open_add: bool = False):
+        if self.on_navigate:
+            try:
+                self.on_navigate(route, open_add=open_add)
+            except TypeError:
+                self.on_navigate(route)
+
     def _build_ui(self):
         self.grid_rowconfigure(2, weight=1)
         self.grid_columnconfigure(0, weight=1)
 
-        # 1. Header Banner
-        header = ctk.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, sticky="ew", padx=24, pady=(18, 10))
-
         user = self.api_client.current_user or {}
         pharm_name = user.get("pharmacy_name", "Pharmacy Operations")
 
-        ctk.CTkLabel(
-            header,
-            text=f"🏢 {pharm_name} — Owner Dashboard",
-            font=accessibility_manager.get_font(20, weight="bold"),
-            text_color=Theme.TEXT_MAIN
-        ).pack(side="left")
+        # 1. SaaS PageHeader + Quick Actions
+        self.page_header = PageHeader(
+            self,
+            title=f"{pharm_name}",
+            subtitle="Executive financial overview, inventory risk indicators & staff accountability",
+            primary_text="+ Create Bill",
+            primary_command=lambda: self._nav("sales"),
+            on_refresh=self.load_data,
+        )
+        self.page_header.add_secondary_button("+ Expense", self._open_expense_modal, width=96)
+        self.page_header.add_secondary_button("+ Product", lambda: self._nav("medicines", open_add=True), width=94)
+        self.page_header.add_secondary_button("+ Supplier", lambda: self._nav("suppliers", open_add=True), width=94)
+        self.page_header.add_secondary_button("+ Customer", lambda: self._nav("customers", open_add=True), width=100)
+        self.page_header.add_secondary_button("Reports", lambda: self._nav("reports"), width=82)
+        self.page_header.grid(row=0, column=0, sticky="ew", padx=24, pady=(18, 10))
 
-        actions_box = ctk.CTkFrame(header, fg_color="transparent")
-        actions_box.pack(side="right")
-
-        ctk.CTkButton(
-            actions_box,
-            text="+ Record Expense",
-            font=accessibility_manager.get_font(12, weight="bold"),
-            fg_color=Theme.PRIMARY,
-            hover_color=Theme.PRIMARY_HOVER,
-            command=self._open_expense_modal
-        ).pack(side="left", padx=(0, 8))
-
-        ctk.CTkButton(
-            actions_box,
-            text="↻ Refresh",
-            width=80,
-            font=accessibility_manager.get_font(12),
-            fg_color=Theme.BG_MUTED,
-            text_color=Theme.TEXT_MAIN,
-            command=self.load_data
-        ).pack(side="left")
-
-        # 2. Pharmacy Business KPI Cards (2 rows x 4 cols)
+        # 2. 6 Core Business KPI Cards
         self.kpi_frame = ctk.CTkFrame(self, fg_color="transparent")
-        self.kpi_frame.grid(row=1, column=0, sticky="ew", padx=24, pady=(0, 12))
-        for col in range(4):
-            self.kpi_frame.grid_columnconfigure(col, weight=1)
+        self.kpi_frame.grid(row=1, column=0, sticky="ew", padx=19, pady=(0, 8))
 
-        self.card_today = StatCard(self.kpi_frame, title="Today's Sales", value="₹0.00", subtitle="Current day revenue", icon="💵")
-        self.card_today.grid(row=0, column=0, sticky="nsew", padx=5, pady=(0, 6))
+        self.card_today = StatCard(self.kpi_frame, title="Today's Sales", value="₹0.00", subtitle="Paid counter bills", icon_name="dollar", variant="primary")
+        self.card_monthly = StatCard(self.kpi_frame, title="Monthly Revenue", value="₹0.00", subtitle="Month-to-date paid", icon_name="chart", variant="navy")
+        self.card_products = StatCard(self.kpi_frame, title="Total Products", value="0", subtitle="Active pharmacy formulary", icon_name="pill", variant="info")
+        self.card_customers = StatCard(self.kpi_frame, title="Total Customers", value="0", subtitle="Enrolled patients", icon_name="users", variant="info")
+        self.card_low_stock = StatCard(self.kpi_frame, title="Low Stock Items", value="0", subtitle="Below reorder level", icon_name="alert", variant="warning")
+        self.card_expiring = StatCard(self.kpi_frame, title="Expiring (30d)", value="0", subtitle="Near-expiry lots", icon_name="alert", variant="danger")
 
-        self.card_monthly = StatCard(self.kpi_frame, title="Monthly Revenue", value="₹0.00", subtitle="Month-to-date paid", icon="📅")
-        self.card_monthly.grid(row=0, column=1, sticky="nsew", padx=5, pady=(0, 6))
-
-        self.card_products = StatCard(self.kpi_frame, title="Products / Low Stock", value="0 / 0", subtitle="Active & reorder alerts", icon="💊")
-        self.card_products.grid(row=0, column=2, sticky="nsew", padx=5, pady=(0, 6))
-
-        self.card_expiring = StatCard(self.kpi_frame, title="Expiring (30d)", value="0", subtitle="Batches nearing expiry", icon="⚠️")
-        self.card_expiring.grid(row=0, column=3, sticky="nsew", padx=5, pady=(0, 6))
-
-        self.card_customers = StatCard(self.kpi_frame, title="Total Customers", value="0", subtitle="Enrolled pharmacy patients", icon="👥")
-        self.card_customers.grid(row=1, column=0, sticky="nsew", padx=5)
-
-        self.card_pending_po = StatCard(self.kpi_frame, title="Pending Purchases", value="0", subtitle="Open wholesale POs", icon="🛒")
-        self.card_pending_po.grid(row=1, column=1, sticky="nsew", padx=5)
-
-        self.card_net_profit = StatCard(self.kpi_frame, title="Net Business Profit", value="₹0.00", subtitle="Revenue minus expenses", icon="📈")
-        self.card_net_profit.grid(row=1, column=2, sticky="nsew", padx=5)
-
-        self.card_staff = StatCard(self.kpi_frame, title="Active Employees", value="0", subtitle="Pharmacy team accounts", icon="🧑‍⚕️")
-        self.card_staff.grid(row=1, column=3, sticky="nsew", padx=5)
+        self._kpi_grid = ResponsiveGrid(
+            self.kpi_frame,
+            [self.card_today, self.card_monthly, self.card_products, self.card_customers, self.card_low_stock, self.card_expiring],
+            max_cols=6,
+        )
 
         # 3. Tab Navigation
-        self.tabview = ctk.CTkTabview(self, fg_color=Theme.BG_CARD, corner_radius=12)
+        self.tabview = ctk.CTkTabview(
+            self,
+            fg_color=Theme.BG_CARD,
+            segmented_button_fg_color=Theme.BG_MUTED,
+            segmented_button_selected_color=Theme.PRIMARY,
+            segmented_button_selected_hover_color=Theme.PRIMARY_HOVER,
+            segmented_button_unselected_color=Theme.BG_MUTED,
+            segmented_button_unselected_hover_color=Theme.SECONDARY_HOVER,
+            corner_radius=10,
+            border_width=1,
+            border_color=Theme.BORDER,
+        )
         self.tabview.grid(row=2, column=0, sticky="nsew", padx=24, pady=(0, 18))
 
+        self.tab_overview = self.tabview.add("Business Overview & Analytics")
         self.tab_pnl = self.tabview.add("Profit & Loss Statement")
         self.tab_activity = self.tabview.add("Employee Activity")
         self.tab_expenses = self.tabview.add("Operating Expenses Ledger")
         self.tab_profile = self.tabview.add("Dispensary Profile & License")
 
+        self._build_overview_tab()
         self._build_pnl_tab()
         self._build_activity_tab()
         self._build_expenses_tab()
         self._build_profile_tab()
 
+    def on_viewport_resize(self, width: int):
+        if self._kpi_grid:
+            self._kpi_grid.update_for_width(width)
+        if self._charts_grid:
+            self._charts_grid.update_for_width(width)
+        if self._feeds_grid:
+            self._feeds_grid.update_for_width(width)
+
+    def _build_overview_tab(self):
+        scroll = ctk.CTkScrollableFrame(self.tab_overview, fg_color="transparent")
+        scroll.pack(fill="both", expand=True, padx=6, pady=6)
+
+        # Compact Net Profit & Team Ribbon
+        ribbon = ctk.CTkFrame(scroll, fg_color=Theme.BG_MUTED, corner_radius=8, border_width=1, border_color=Theme.BORDER)
+        ribbon.pack(fill="x", padx=4, pady=(2, 10))
+        self.lbl_exec_ribbon = ctk.CTkLabel(
+            ribbon,
+            text="Loading pharmacy profitability & staffing summary...",
+            font=accessibility_manager.get_font(12, weight="bold"),
+            text_color=Theme.TEXT_MAIN,
+            anchor="w"
+        )
+        self.lbl_exec_ribbon.pack(fill="x", padx=14, pady=9)
+
+        # 2x2 Charts Grid
+        charts_wrap = ctk.CTkFrame(scroll, fg_color="transparent")
+        charts_wrap.pack(fill="x", pady=(0, 10))
+
+        self.chart_daily = ChartCard(charts_wrap, title="Daily Sales Overview", subtitle="Last 14 days paid counter sales", height=220)
+        self.chart_monthly = ChartCard(charts_wrap, title="Monthly Revenue Trends", subtitle="Trailing 6-month trajectory", height=220)
+        self.chart_cat = ChartCard(charts_wrap, title="Sales by Category", subtitle="Revenue across therapeutic categories", height=220)
+        self.chart_top_med = ChartCard(charts_wrap, title="Top-Selling Medicines", subtitle="Highest-grossing catalog formulations", height=220)
+
+        self._charts_grid = ResponsiveGrid(
+            charts_wrap,
+            [self.chart_daily, self.chart_monthly, self.chart_cat, self.chart_top_med],
+            max_cols=2,
+        )
+
+        # Operational Feeds Grid (6 structured SectionCards)
+        feeds_wrap = ctk.CTkFrame(scroll, fg_color="transparent")
+        feeds_wrap.pack(fill="x", pady=(0, 8))
+
+        self.sec_tx = SectionCard(feeds_wrap, title="Recent Transactions", subtitle="Latest invoices settled", action_text="Open Sales", action_command=lambda: self._nav("sales"))
+        self.sec_low = SectionCard(feeds_wrap, title="Low Stock Alerts", subtitle="Items at or below reorder level", action_text="Inventory", action_command=lambda: self._nav("inventory"))
+        self.sec_exp = SectionCard(feeds_wrap, title="Near Expiry Medicines", subtitle="Batches expiring within 30 days", action_text="Batches", action_command=lambda: self._nav("inventory"))
+        self.sec_po = SectionCard(feeds_wrap, title="Recent Purchases", subtitle="Inbound wholesale purchase orders", action_text="Purchases", action_command=lambda: self._nav("purchases"))
+        self.sec_staff = SectionCard(feeds_wrap, title="Employee Activity", subtitle="Latest staff actions", action_text="Audit Log", action_command=lambda: self.tabview.set("Employee Activity"))
+        self.sec_out = SectionCard(feeds_wrap, title="Outstanding Payments", subtitle="Pending bills & open PO commitments", action_text="P&L", action_command=lambda: self.tabview.set("Profit & Loss Statement"))
+
+        self._feeds_grid = ResponsiveGrid(
+            feeds_wrap,
+            [self.sec_tx, self.sec_low, self.sec_exp, self.sec_po, self.sec_staff, self.sec_out],
+            max_cols=2,
+        )
+
     def _build_pnl_tab(self):
         tab = self.tab_pnl
-        tab.grid_columnconfigure(0, weight=1)
-        tab.grid_columnconfigure(1, weight=1)
+        tab.grid_columnconfigure((0, 1), weight=1)
 
-        left_frame = ctk.CTkFrame(tab, fg_color=Theme.BG_MUTED, corner_radius=10)
-        left_frame.grid(row=0, column=0, sticky="nsew", padx=12, pady=12)
+        left_card = SectionCard(tab, title="Income & Margin Statement", subtitle="Cumulative pharmacy financial performance")
+        left_card.grid(row=0, column=0, sticky="nsew", padx=(12, 6), pady=12)
 
-        ctk.CTkLabel(left_frame, text="📊 Financial Income & Margin Statement", font=accessibility_manager.get_font(14, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16, pady=(14, 10))
+        self.lbl_pnl_sales = self._make_stat_row(left_card.body, "Gross Counter Sales (Revenue):", "₹0.00")
+        self.lbl_pnl_cogs = self._make_stat_row(left_card.body, "Cost of Goods Procured (Purchases):", "₹0.00")
+        self.lbl_pnl_margin = self._make_stat_row(left_card.body, "Gross Merchandise Margin:", "₹0.00")
+        self.lbl_pnl_exp = self._make_stat_row(left_card.body, "Total Operating Overhead (Expenses):", "₹0.00")
 
-        self.lbl_pnl_sales = self._make_stat_row(left_frame, "Gross Counter Sales (Revenue):", "₹0.00")
-        self.lbl_pnl_cogs = self._make_stat_row(left_frame, "Cost of Goods Procured (Purchases):", "₹0.00")
-        self.lbl_pnl_margin = self._make_stat_row(left_frame, "Gross Merchandise Margin:", "₹0.00")
-        self.lbl_pnl_exp = self._make_stat_row(left_frame, "Total Operating Overhead (Expenses):", "₹0.00")
+        ctk.CTkFrame(left_card.body, height=1, fg_color=Theme.BORDER).pack(fill="x", padx=12, pady=8)
 
-        div = ctk.CTkFrame(left_frame, height=1, fg_color=Theme.BORDER)
-        div.pack(fill="x", padx=16, pady=8)
+        self.lbl_pnl_net = self._make_stat_row(left_card.body, "Net Commercial Profit:", "₹0.00", is_bold=True)
+        self.lbl_pnl_pct = self._make_stat_row(left_card.body, "Net Margin Percentage:", "0.0%", is_bold=True)
 
-        self.lbl_pnl_net = self._make_stat_row(left_frame, "Net Commercial Profit:", "₹0.00", is_bold=True)
-        self.lbl_pnl_pct = self._make_stat_row(left_frame, "Net Margin Percentage:", "0.0%", is_bold=True)
+        right_card = SectionCard(tab, title="Expense Distribution by Category", subtitle="Operating overhead allocation")
+        right_card.grid(row=0, column=1, sticky="nsew", padx=(6, 12), pady=12)
 
-        right_frame = ctk.CTkFrame(tab, fg_color=Theme.BG_MUTED, corner_radius=10)
-        right_frame.grid(row=0, column=1, sticky="nsew", padx=12, pady=12)
-
-        ctk.CTkLabel(right_frame, text="🏷️ Expense Distribution by Category", font=accessibility_manager.get_font(14, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16, pady=(14, 10))
-
-        self.expense_breakdown_box = ctk.CTkFrame(right_frame, fg_color="transparent")
-        self.expense_breakdown_box.pack(fill="both", expand=True, padx=16, pady=(0, 14))
+        self.expense_breakdown_box = ctk.CTkFrame(right_card.body, fg_color="transparent")
+        self.expense_breakdown_box.pack(fill="both", expand=True)
 
     def _make_stat_row(self, parent, label: str, val: str, is_bold: bool = False):
         row = ctk.CTkFrame(parent, fg_color="transparent")
-        row.pack(fill="x", padx=16, pady=4)
+        row.pack(fill="x", padx=12, pady=5)
         ctk.CTkLabel(row, text=label, font=accessibility_manager.get_font(12, weight="bold" if is_bold else "normal"), text_color=Theme.TEXT_MAIN).pack(side="left")
         lbl_val = ctk.CTkLabel(row, text=val, font=accessibility_manager.get_font(13, weight="bold"), text_color=Theme.PRIMARY if is_bold else Theme.TEXT_MAIN)
         lbl_val.pack(side="right")
@@ -167,7 +217,7 @@ class OwnerView(ctk.CTkFrame):
             {"key": "entity_type", "title": "Module", "weight": 1, "align": "w"},
             {"key": "details", "title": "Activity Details", "weight": 4, "align": "w"},
         ]
-        self.tbl_activity = DataTable(tab, columns=cols)
+        self.tbl_activity = DataTable(tab, columns=cols, show_search=True, search_placeholder="Search employee or action...")
         self.tbl_activity.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
 
     def _build_expenses_tab(self):
@@ -176,8 +226,18 @@ class OwnerView(ctk.CTkFrame):
         tab.grid_rowconfigure(1, weight=1)
 
         toolbar = ctk.CTkFrame(tab, fg_color="transparent")
-        toolbar.grid(row=0, column=0, sticky="ew", padx=10, pady=(6, 10))
+        toolbar.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 4))
         ctk.CTkLabel(toolbar, text="Dispensary Operating Overhead Ledger", font=accessibility_manager.get_font(13, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left")
+        ctk.CTkButton(
+            toolbar,
+            text="+ Record Expense",
+            height=30,
+            corner_radius=Theme.RADIUS_BUTTON,
+            fg_color=Theme.PRIMARY,
+            hover_color=Theme.PRIMARY_HOVER,
+            font=accessibility_manager.get_font(11, weight="bold"),
+            command=self._open_expense_modal
+        ).pack(side="right")
 
         cols = [
             {"key": "expense_date", "title": "Date", "weight": 2, "align": "center"},
@@ -190,39 +250,48 @@ class OwnerView(ctk.CTkFrame):
             tab,
             columns=cols,
             on_action_click=self._on_delete_expense,
-            action_button_text="Delete"
+            action_button_text="Delete",
+            show_search=True,
+            search_placeholder="Search expenses...",
+            filter_key="category",
+            filter_options=["All", "Rent", "Utilities", "Salaries", "Supplies", "Maintenance", "Other"],
         )
-        self.tbl_expenses.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
+        self.tbl_expenses.grid(row=1, column=0, sticky="nsew", padx=10, pady=(4, 10))
 
     def _build_profile_tab(self):
         tab = self.tab_profile
-        tab.grid_columnconfigure(0, weight=1)
+        card = SectionCard(tab, title="Dispensary Commercial Profile", subtitle="Regulatory license & pharmacy contact metadata")
+        card.pack(fill="x", padx=20, pady=20)
 
-        container = ctk.CTkFrame(tab, fg_color=Theme.BG_MUTED, corner_radius=10, width=540)
-        container.pack(fill="x", padx=20, pady=20)
-
-        ctk.CTkLabel(container, text="Dispensary Commercial Profile", font=accessibility_manager.get_font(15, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=20, pady=(16, 10))
-
-        self.txt_prof_name = self._make_input(container, "Pharmacy Trade Name", "")
-        self.txt_prof_lic = self._make_input(container, "Drug Controller License No (Locked)", "", state="disabled")
-        self.txt_prof_phone = self._make_input(container, "Phone Number", "")
-        self.txt_prof_email = self._make_input(container, "Official Email", "")
-        self.txt_prof_addr = self._make_input(container, "Physical Dispensary Address", "")
+        self.txt_prof_name = self._make_input(card.body, "Pharmacy Trade Name", "")
+        self.txt_prof_lic = self._make_input(card.body, "Drug Controller License No (Locked)", "", state="disabled")
+        self.txt_prof_phone = self._make_input(card.body, "Phone Number", "")
+        self.txt_prof_email = self._make_input(card.body, "Official Email", "")
+        self.txt_prof_addr = self._make_input(card.body, "Physical Dispensary Address", "")
 
         ctk.CTkButton(
-            container,
+            card.body,
             text="Save Profile Updates",
             height=36,
+            corner_radius=Theme.RADIUS_BUTTON,
             font=accessibility_manager.get_font(12, weight="bold"),
             fg_color=Theme.PRIMARY,
             hover_color=Theme.PRIMARY_HOVER,
             command=self._save_profile
-        ).pack(anchor="e", padx=20, pady=(10, 16))
+        ).pack(anchor="e", pady=(12, 4))
 
     def _make_input(self, parent, label: str, val: str, state: str = "normal"):
-        ctk.CTkLabel(parent, text=label, font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=20, pady=(4, 2))
-        entry = ctk.CTkEntry(parent, height=32, font=accessibility_manager.get_font(12), state=state)
-        entry.pack(fill="x", padx=20, pady=(0, 4))
+        ctk.CTkLabel(parent, text=label, font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", pady=(6, 2))
+        entry = ctk.CTkEntry(
+            parent,
+            height=34,
+            corner_radius=Theme.RADIUS_INPUT,
+            fg_color=Theme.BG_INPUT,
+            border_color=Theme.BORDER,
+            font=accessibility_manager.get_font(12),
+            state=state
+        )
+        entry.pack(fill="x", pady=(0, 4))
         entry.insert(0, val)
         return entry
 
@@ -231,13 +300,22 @@ class OwnerView(ctk.CTkFrame):
             metrics = self.api_client.get_owner_dashboard()
             self.card_today.update_value(f"₹{metrics.get('today_sales', 0):,.2f}")
             self.card_monthly.update_value(f"₹{metrics.get('monthly_revenue', 0):,.2f}")
-            self.card_products.update_value(f"{metrics.get('total_medicines', 0)} / {metrics.get('low_stock_items', 0)}")
-            self.card_expiring.update_value(str(metrics.get("expiring_medicines", 0)))
+            self.card_products.update_value(str(metrics.get("total_medicines", 0)))
             self.card_customers.update_value(str(metrics.get("total_customers", 0)))
-            self.card_pending_po.update_value(str(metrics.get("pending_purchases", 0)))
-            self.card_net_profit.update_value(f"₹{metrics.get('net_profit', 0):,.2f}")
-            self.card_staff.update_value(str(metrics.get("total_employees", 0)))
+            self.card_low_stock.update_value(str(metrics.get("low_stock_items", 0)))
+            self.card_expiring.update_value(str(metrics.get("expiring_medicines", 0)))
 
+            self.lbl_exec_ribbon.configure(
+                text=(
+                    f"Net Profit: ₹{metrics.get('net_profit', 0):,.2f}   |   "
+                    f"Active Employees: {metrics.get('total_employees', 0)}   |   "
+                    f"Pending Purchase Orders: {metrics.get('pending_purchases', 0)}   |   "
+                    f"Pending Prescriptions: {metrics.get('pending_prescriptions', 0)}"
+                )
+            )
+
+            self._render_charts(metrics)
+            self._render_feeds(metrics)
             self.tbl_activity.set_data(metrics.get("employee_activity", []))
 
             pnl = self.api_client.get_profit_and_loss()
@@ -251,10 +329,10 @@ class OwnerView(ctk.CTkFrame):
             for w in self.expense_breakdown_box.winfo_children():
                 w.destroy()
             for b in pnl.get("expenses_breakdown", []):
-                row = ctk.CTkFrame(self.expense_breakdown_box, fg_color="transparent")
-                row.pack(fill="x", pady=2)
-                ctk.CTkLabel(row, text=f"• {b['category']}", font=accessibility_manager.get_font(12), text_color=Theme.TEXT_MAIN).pack(side="left")
-                ctk.CTkLabel(row, text=f"₹{b['amount']:,.2f}", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="right")
+                row = ctk.CTkFrame(self.expense_breakdown_box, fg_color=Theme.BG_MUTED, corner_radius=6)
+                row.pack(fill="x", pady=3)
+                ctk.CTkLabel(row, text=f"{b['category']}", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=12, pady=7)
+                ctk.CTkLabel(row, text=f"₹{b['amount']:,.2f}", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.PRIMARY).pack(side="right", padx=12, pady=7)
 
             expenses = self.api_client.list_expenses()
             self.tbl_expenses.set_data(expenses)
@@ -274,6 +352,126 @@ class OwnerView(ctk.CTkFrame):
             self.txt_prof_addr.insert(0, prof.get("address", ""))
         except Exception:
             pass
+
+    def _render_charts(self, metrics: Dict[str, Any]):
+        daily = metrics.get("daily_sales_trend", [])
+        monthly = metrics.get("monthly_revenue_trend", [])
+        by_cat = metrics.get("sales_by_category", [])
+        top_meds = metrics.get("top_selling_medicines", [])
+
+        def _draw_daily(fig, p):
+            if not daily:
+                return False
+            ax = fig.add_subplot(111)
+            ax.set_facecolor(p["bg"])
+            labels = [d["day"] for d in daily]
+            vals = [d["amount"] for d in daily]
+            ax.plot(labels, vals, marker="o", color=p["teal"], linewidth=2.2)
+            ax.fill_between(range(len(vals)), vals, color=p["teal"], alpha=0.14)
+            ax.tick_params(colors=p["muted"], labelsize=8)
+            for s in ("top", "right"):
+                ax.spines[s].set_visible(False)
+            for s in ("bottom", "left"):
+                ax.spines[s].set_color(p["border"])
+            return True
+
+        def _draw_monthly(fig, p):
+            if not monthly:
+                return False
+            ax = fig.add_subplot(111)
+            ax.set_facecolor(p["bg"])
+            labels = [m["month"] for m in monthly]
+            vals = [m["amount"] for m in monthly]
+            ax.bar(labels, vals, color=p["navy"], width=0.5, alpha=0.9)
+            ax.tick_params(colors=p["muted"], labelsize=8)
+            for s in ("top", "right"):
+                ax.spines[s].set_visible(False)
+            for s in ("bottom", "left"):
+                ax.spines[s].set_color(p["border"])
+            return True
+
+        def _draw_cat(fig, p):
+            if not by_cat:
+                return False
+            ax = fig.add_subplot(111)
+            ax.set_facecolor(p["bg"])
+            labels = [c["category"][:14] for c in by_cat][::-1]
+            vals = [c["amount"] for c in by_cat][::-1]
+            ax.barh(labels, vals, color=p["blue"], height=0.55)
+            ax.tick_params(colors=p["muted"], labelsize=8)
+            for s in ("top", "right"):
+                ax.spines[s].set_visible(False)
+            for s in ("bottom", "left"):
+                ax.spines[s].set_color(p["border"])
+            return True
+
+        def _draw_top(fig, p):
+            if not top_meds:
+                return False
+            ax = fig.add_subplot(111)
+            ax.set_facecolor(p["bg"])
+            labels = [m["name"][:14] for m in top_meds][::-1]
+            vals = [m["revenue"] for m in top_meds][::-1]
+            ax.barh(labels, vals, color=p["teal"], height=0.55)
+            ax.tick_params(colors=p["muted"], labelsize=8)
+            for s in ("top", "right"):
+                ax.spines[s].set_visible(False)
+            for s in ("bottom", "left"):
+                ax.spines[s].set_color(p["border"])
+            return True
+
+        self.chart_daily.render(_draw_daily, "No daily paid invoices recorded in the past 14 days.")
+        self.chart_monthly.render(_draw_monthly, "No monthly revenue history yet.")
+        self.chart_cat.render(_draw_cat, "No category revenue breakdown yet.")
+        self.chart_top_med.render(_draw_top, "No product sales ranking yet.")
+
+    def _populate_feed(self, card: SectionCard, rows: List[tuple], empty_msg: str):
+        for w in card.body.winfo_children():
+            w.destroy()
+        if not rows:
+            ctk.CTkLabel(card.body, text=empty_msg, font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED).pack(pady=10)
+            return
+        for left_txt, badge_txt, badge_var in rows[:5]:
+            r = ctk.CTkFrame(card.body, fg_color=Theme.BG_MUTED, corner_radius=6)
+            r.pack(fill="x", pady=2)
+            ctk.CTkLabel(r, text=left_txt, font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN, anchor="w").pack(side="left", padx=10, pady=5)
+            StatusBadge(r, text=badge_txt, variant=badge_var).pack(side="right", padx=8, pady=4)
+
+    def _render_feeds(self, metrics: Dict[str, Any]):
+        self._populate_feed(
+            self.sec_tx,
+            [(f"{t['invoice_number']} • {t['customer_name']}", f"₹{t['total_amount']:,.2f}", t.get("payment_status", "paid")) for t in metrics.get("recent_transactions", [])],
+            "No recent transactions recorded."
+        )
+        self._populate_feed(
+            self.sec_low,
+            [(f"{m['name']} ({m['medicine_code']})", f"{m['stock']} / min {m['reorder_level']}", "low_stock") for m in metrics.get("low_stock_alerts", [])],
+            "All active items are above reorder thresholds."
+        )
+        self._populate_feed(
+            self.sec_exp,
+            [(f"{b['medicine_name']} ({b['batch_number']})", f"Exp {b['expiry_date']}", "warning") for b in metrics.get("near_expiry_list", [])],
+            "No batches expiring within the next 30 days."
+        )
+        self._populate_feed(
+            self.sec_po,
+            [(f"{p['po_number']} • {p['supplier_name']}", f"{p['status']} (₹{p['total_amount']:,.0f})", p.get("status", "pending")) for p in metrics.get("recent_purchases", [])],
+            "No recent wholesale purchase orders."
+        )
+        self._populate_feed(
+            self.sec_staff,
+            [(f"{a['username']}: {a['action']}", a.get("entity_type", "Audit"), "info") for a in metrics.get("employee_activity", [])],
+            "No recent staff activity logs."
+        )
+        out = metrics.get("outstanding_payments", {})
+        self._populate_feed(
+            self.sec_out,
+            [
+                (f"Pending Customer Invoices ({out.get('pending_customer_bills_count', 0)})", f"₹{out.get('pending_customer_amount', 0):,.2f}", "warning" if out.get("pending_customer_amount", 0) > 0 else "success"),
+                (f"Open Supplier POs ({out.get('open_supplier_po_count', 0)})", f"₹{out.get('open_supplier_po_amount', 0):,.2f}", "info"),
+            ],
+            "No outstanding financial obligations."
+        )
 
     def _open_expense_modal(self):
         AddExpenseModal(self.winfo_toplevel(), self.api_client, on_saved=self.load_data)
@@ -308,11 +506,12 @@ class AddExpenseModal(ctk.CTkToplevel):
         self.on_saved = on_saved
 
         self.title("Record Operating Expense")
-        self.geometry("440x420")
+        self.geometry("440x430")
         self.resizable(False, False)
         self.configure(fg_color=Theme.BG_APP)
         self.transient(parent)
         self.grab_set()
+        self.bind("<Escape>", lambda _e: self.destroy())
 
         self._build_ui()
 
@@ -320,18 +519,18 @@ class AddExpenseModal(ctk.CTkToplevel):
         container = ctk.CTkFrame(self, fg_color=Theme.BG_CARD, corner_radius=12, border_width=1, border_color=Theme.BORDER)
         container.pack(fill="both", expand=True, padx=20, pady=20)
 
-        ctk.CTkLabel(container, text="📉 Record Dispensary Expense", font=accessibility_manager.get_font(16, weight="bold"), text_color=Theme.TEXT_MAIN).pack(pady=(16, 12))
+        ctk.CTkLabel(container, text="Record Operating Expense", font=accessibility_manager.get_font(16, weight="bold"), text_color=Theme.TEXT_MAIN).pack(pady=(16, 12))
 
         ctk.CTkLabel(container, text="Expense Category *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=24, pady=(4, 2))
-        self.cmb_cat = ctk.CTkComboBox(container, values=["Rent", "Utilities", "Salaries", "Supplies", "Maintenance", "Other"], height=32, font=accessibility_manager.get_font(12))
+        self.cmb_cat = ctk.CTkComboBox(container, values=["Rent", "Utilities", "Salaries", "Supplies", "Maintenance", "Other"], height=34, font=accessibility_manager.get_font(12))
         self.cmb_cat.pack(fill="x", padx=24, pady=(0, 8))
 
         ctk.CTkLabel(container, text="Amount (₹) *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=24, pady=(4, 2))
-        self.txt_amt = ctk.CTkEntry(container, placeholder_text="e.g. 5000.00", height=32, font=accessibility_manager.get_font(12))
+        self.txt_amt = ctk.CTkEntry(container, placeholder_text="e.g. 5000.00", height=34, font=accessibility_manager.get_font(12))
         self.txt_amt.pack(fill="x", padx=24, pady=(0, 8))
 
         ctk.CTkLabel(container, text="Description / Justification *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=24, pady=(4, 2))
-        self.txt_desc = ctk.CTkTextbox(container, height=80, font=accessibility_manager.get_font(12))
+        self.txt_desc = ctk.CTkTextbox(container, height=84, font=accessibility_manager.get_font(12))
         self.txt_desc.pack(fill="x", padx=24, pady=(0, 8))
 
         self.lbl_err = ctk.CTkLabel(container, text="", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.DANGER_TEXT)
@@ -341,6 +540,7 @@ class AddExpenseModal(ctk.CTkToplevel):
             container,
             text="Save Expense Record",
             height=36,
+            corner_radius=Theme.RADIUS_BUTTON,
             font=accessibility_manager.get_font(12, weight="bold"),
             fg_color=Theme.PRIMARY,
             hover_color=Theme.PRIMARY_HOVER,

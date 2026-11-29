@@ -8,7 +8,7 @@ from app.models.pharmacy import Pharmacy, Expense
 from app.models.sale import Sale, SaleItem
 from app.models.purchase import Purchase
 from app.models.purchase_order import PurchaseOrder
-from app.models.medicine import Medicine
+from app.models.medicine import Medicine, Category
 from app.models.batch import MedicineBatch
 from app.models.customer import Customer
 from app.models.prescription import Prescription
@@ -110,6 +110,125 @@ class OwnerService:
         # 10. Recent Employee Activity (pharmacy-scoped audit log)
         employee_activity = self.get_employee_activity(p_id, limit=10)
 
+        # 11. Daily Sales Overview (last 14 days) & Monthly Revenue Trend (last 6 months)
+        since_14d = today_start - timedelta(days=13)
+        sales_q = self.db.query(Sale).filter(Sale.payment_status == "Paid")
+        if p_id:
+            sales_q = sales_q.filter(Sale.pharmacy_id == p_id)
+        paid_sales = sales_q.order_by(Sale.created_at.desc()).all()
+
+        daily_map: Dict[str, float] = {}
+        monthly_map: Dict[str, float] = {}
+        for s in paid_sales:
+            if s.created_at:
+                if s.created_at >= since_14d:
+                    d_k = s.created_at.strftime("%m-%d")
+                    daily_map[d_k] = daily_map.get(d_k, 0.0) + float(s.total_amount or 0)
+                m_k = s.created_at.strftime("%Y-%m")
+                monthly_map[m_k] = monthly_map.get(m_k, 0.0) + float(s.total_amount or 0)
+
+        daily_sales_trend = [{"day": k, "amount": v} for k, v in sorted(daily_map.items())]
+        monthly_revenue_trend = [{"month": k, "amount": v} for k, v in sorted(monthly_map.items())[-6:]]
+
+        # 12. Sales by Category & Top-Selling Medicines
+        cat_rev_q = (
+            self.db.query(Category.name, func.coalesce(func.sum(SaleItem.subtotal), Decimal("0.00")))
+            .join(Medicine, Medicine.category_id == Category.id)
+            .join(SaleItem, SaleItem.medicine_id == Medicine.id)
+            .join(Sale, SaleItem.sale_id == Sale.id)
+            .filter(Sale.payment_status == "Paid")
+        )
+        if p_id:
+            cat_rev_q = cat_rev_q.filter(Sale.pharmacy_id == p_id)
+        sales_by_category = [
+            {"category": cat_name or "General", "amount": float(val or 0)}
+            for cat_name, val in cat_rev_q.group_by(Category.name).order_by(func.sum(SaleItem.subtotal).desc()).limit(6).all()
+        ]
+
+        top_med_q = (
+            self.db.query(
+                SaleItem.medicine_name,
+                func.coalesce(func.sum(SaleItem.quantity), 0),
+                func.coalesce(func.sum(SaleItem.subtotal), Decimal("0.00")),
+            )
+            .join(Sale, SaleItem.sale_id == Sale.id)
+            .filter(Sale.payment_status == "Paid")
+        )
+        if p_id:
+            top_med_q = top_med_q.filter(Sale.pharmacy_id == p_id)
+        top_selling_medicines = [
+            {"name": m_name or "Medicine", "units": int(qty or 0), "revenue": float(rev or 0)}
+            for m_name, qty, rev in top_med_q.group_by(SaleItem.medicine_name).order_by(func.sum(SaleItem.subtotal).desc()).limit(6).all()
+        ]
+
+        # 13. Recent Transactions & Outstanding Payments
+        all_sales_q = self.db.query(Sale)
+        if p_id:
+            all_sales_q = all_sales_q.filter(Sale.pharmacy_id == p_id)
+        recent_tx_rows = all_sales_q.order_by(Sale.created_at.desc()).limit(8).all()
+        recent_transactions = [
+            {
+                "invoice_number": s.invoice_number,
+                "customer_name": s.customer_name or "Walk-in",
+                "total_amount": float(s.total_amount or 0),
+                "payment_method": s.payment_method,
+                "payment_status": s.payment_status,
+                "created_at": s.created_at.strftime("%Y-%m-%d %H:%M") if s.created_at else "",
+            }
+            for s in recent_tx_rows
+        ]
+        pending_sales = all_sales_q.filter(Sale.payment_status.notin_(["Paid", "Refunded"])).all()
+        pending_sales_amt = sum(float(s.total_amount or 0) for s in pending_sales)
+
+        # 14. Low Stock List & Near Expiry Medicines
+        low_stock_alerts = []
+        for m in all_meds:
+            stock = sum(b.current_stock for b in m.batches if b.is_active and b.current_stock > 0 and b.expiry_date >= today_date)
+            if stock <= m.reorder_level:
+                low_stock_alerts.append({
+                    "name": m.name,
+                    "medicine_code": m.medicine_code,
+                    "stock": int(stock),
+                    "reorder_level": int(m.reorder_level or 0),
+                })
+        low_stock_alerts = low_stock_alerts[:6]
+
+        near_expiry_rows = exp_q.order_by(MedicineBatch.expiry_date.asc()).limit(6).all()
+        near_expiry_list = [
+            {
+                "medicine_name": b.medicine.name if b.medicine else "Unknown",
+                "batch_number": b.batch_number,
+                "expiry_date": b.expiry_date.strftime("%Y-%m-%d"),
+                "quantity": int(b.quantity or 0),
+            }
+            for b in near_expiry_rows
+        ]
+
+        # 15. Recent Purchases & Pending POs Outstanding
+        recent_po_q = self.db.query(PurchaseOrder)
+        if p_id:
+            recent_po_q = recent_po_q.filter(PurchaseOrder.pharmacy_id == p_id)
+        po_rows = recent_po_q.order_by(PurchaseOrder.order_date.desc()).limit(6).all()
+        supp_ids = [po.supplier_id for po in po_rows if po.supplier_id]
+        supp_map = {}
+        if supp_ids:
+            from app.models.supplier import Supplier
+            supp_map = {s.id: s.name for s in self.db.query(Supplier).filter(Supplier.id.in_(supp_ids)).all()}
+        recent_purchases = [
+            {
+                "po_number": po.po_number,
+                "supplier_name": supp_map.get(po.supplier_id, "Distributor"),
+                "total_amount": float(po.total_amount or 0),
+                "status": po.status,
+                "created_at": po.order_date.strftime("%Y-%m-%d") if po.order_date else "",
+            }
+            for po in po_rows
+        ]
+        open_po_amt = sum(
+            float(po.total_amount or 0)
+            for po in recent_po_q.filter(PurchaseOrder.status.in_(["Pending", "Confirmed", "Shipped"])).all()
+        )
+
         return {
             "today_sales": float(today_sales),
             "monthly_revenue": float(monthly_revenue),
@@ -125,6 +244,20 @@ class OwnerService:
             "total_employees": total_employees,
             "pending_prescriptions": pending_prescriptions,
             "employee_activity": employee_activity,
+            "daily_sales_trend": daily_sales_trend,
+            "monthly_revenue_trend": monthly_revenue_trend,
+            "sales_by_category": sales_by_category,
+            "top_selling_medicines": top_selling_medicines,
+            "recent_transactions": recent_transactions,
+            "low_stock_alerts": low_stock_alerts,
+            "near_expiry_list": near_expiry_list,
+            "recent_purchases": recent_purchases,
+            "outstanding_payments": {
+                "pending_customer_bills_count": len(pending_sales),
+                "pending_customer_amount": float(pending_sales_amt),
+                "open_supplier_po_count": pending_purchases,
+                "open_supplier_po_amount": float(open_po_amt),
+            },
         }
 
     def get_employee_activity(self, pharmacy_id: Optional[uuid.UUID], limit: int = 25) -> List[Dict[str, Any]]:

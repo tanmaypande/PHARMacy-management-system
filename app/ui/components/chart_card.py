@@ -36,7 +36,7 @@ class ChartCard(ctk.CTkFrame):
         )
         self.figsize = figsize
         self.chart_height = height
-        self._canvas: Optional[FigureCanvasTkAgg] = None
+        self._mpl_canvas: Optional[FigureCanvasTkAgg] = None
         self._last_drawer: Optional[Callable] = None
         self._last_empty_msg: str = "No analytics records available yet."
 
@@ -89,7 +89,7 @@ class ChartCard(ctk.CTkFrame):
 
         for child in self.body.winfo_children():
             child.destroy()
-        self._canvas = None
+        self._mpl_canvas = None
 
         palette = {
             "bg": Theme.resolve(Theme.BG_CARD),
@@ -129,7 +129,7 @@ class ChartCard(ctk.CTkFrame):
         widget = canvas.get_tk_widget()
         widget.configure(background=palette["bg"], highlightthickness=0)
         widget.pack(fill="both", expand=True)
-        self._canvas = canvas
+        self._mpl_canvas = canvas
 
     def refresh_theme(self):
         if self._last_drawer:
