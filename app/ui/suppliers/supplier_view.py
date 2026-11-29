@@ -9,8 +9,10 @@ from app.ui.theme import Theme
 from app.ui.accessibility.accessibility_manager import accessibility_manager
 from app.ui.common.async_task import run_in_background
 from app.ui.components.badge import StatusBadge
-from app.ui.components.dialogs import ConfirmDialog
+from app.ui.components.dialogs import ConfirmDialog, DetailModal
 from app.ui.components.data_table import DataTable
+from app.ui.components.stat_card import StatCard
+from app.ui.components.ui_primitives import PageHeader, ResponsiveGrid
 
 
 class SupplierModal(ctk.CTkToplevel):
@@ -161,75 +163,58 @@ class SupplierView(ctk.CTkFrame):
         self.load_suppliers()
 
     def _build_ui(self):
-        toolbar = ctk.CTkFrame(self, fg_color="transparent")
-        toolbar.pack(fill="x", padx=20, pady=(15, 10))
-
-        title_box = ctk.CTkFrame(toolbar, fg_color="transparent")
-        title_box.pack(side="left")
-
-        ctk.CTkLabel(
-            title_box,
-            text="🏢 Wholesale Pharmaceutical Suppliers",
-            font=accessibility_manager.get_font(18, weight="bold"),
-            text_color=Theme.TEXT_MAIN
-        ).pack(anchor="w")
-
-        self.lbl_count = ctk.CTkLabel(
-            title_box,
-            text="Loading suppliers...",
-            font=accessibility_manager.get_font(12),
-            text_color=Theme.TEXT_MUTED
+        self.page_header = PageHeader(
+            self,
+            title="Wholesale Pharmaceutical Suppliers",
+            subtitle="Manage verified drug distributors, procurement contacts & depot addresses",
+            primary_text="+ New Supplier",
+            primary_command=self._open_add_modal,
+            on_refresh=self.load_suppliers,
         )
-        self.lbl_count.pack(anchor="w")
+        self.page_header.pack(fill="x", padx=20, pady=(16, 10))
+        self.lbl_count = self.page_header.lbl_sub
 
-        btn_row = ctk.CTkFrame(toolbar, fg_color="transparent")
-        btn_row.pack(side="right")
+        kpi_row = ctk.CTkFrame(self, fg_color="transparent")
+        kpi_row.pack(fill="x", padx=15, pady=(0, 10))
+        self.card_total = StatCard(kpi_row, title="Total Suppliers", value="0", subtitle="Registered distributors", icon_name="truck", variant="primary")
+        self.card_active = StatCard(kpi_row, title="Active Partners", value="0", subtitle="Verified for PO issue", icon_name="shield", variant="success")
+        self.card_emails = StatCard(kpi_row, title="Portal Contacts", value="0", subtitle="With verified email", icon_name="users", variant="info")
+        self._kpi_grid = ResponsiveGrid(kpi_row, [self.card_total, self.card_active, self.card_emails], max_cols=3)
 
-        ctk.CTkButton(
-            btn_row,
-            text="🔄 Refresh",
-            width=90,
-            height=36,
-            fg_color=Theme.SECONDARY,
-            text_color=Theme.SECONDARY_TEXT,
-            command=self.load_suppliers
-        ).pack(side="left", padx=5)
-
-        ctk.CTkButton(
-            btn_row,
-            text="➕ New Supplier",
-            width=130,
-            height=36,
-            fg_color=Theme.PRIMARY,
-            command=self._open_add_modal
-        ).pack(side="left", padx=5)
-
-        # Search Bar
         search_bar = ctk.CTkFrame(self, fg_color="transparent")
         search_bar.pack(fill="x", padx=20, pady=(0, 10))
 
         self.search_entry = ctk.CTkEntry(
             search_bar,
-            placeholder_text="🔍 Search supplier by name, contact person, or phone number...",
-            height=36
+            placeholder_text="Search supplier by name, contact person, email or phone...",
+            height=36,
+            corner_radius=Theme.RADIUS_INPUT,
+            fg_color=Theme.BG_INPUT,
+            border_color=Theme.BORDER,
+            font=accessibility_manager.get_font(12)
         )
-        self.search_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
-        self.search_entry.bind("<KeyRelease>", lambda e: self._on_search())
+        self.search_entry.pack(side="left", fill="x", expand=True)
+        self.search_entry.bind("<KeyRelease>", lambda _e: self._on_search())
 
-        # Table
         self.columns = [
-            {"key": "name", "title": "Supplier Name", "width": 240, "anchor": "w"},
-            {"key": "contact_person", "title": "Contact Person", "width": 160, "anchor": "w"},
-            {"key": "phone", "title": "Phone Number", "width": 140, "anchor": "w"},
-            {"key": "email", "title": "Email Address", "width": 200, "anchor": "w"},
-            {"key": "address", "title": "Depot Address", "width": 220, "anchor": "w"},
-            {"key": "actions", "title": "Actions", "width": 140, "anchor": "center"},
+            {"key": "name", "title": "Supplier Name", "weight": 3, "align": "w"},
+            {"key": "contact_person", "title": "Contact Person", "weight": 2, "align": "w"},
+            {"key": "phone", "title": "Phone", "weight": 2, "align": "w"},
+            {"key": "email", "title": "Email", "weight": 2, "align": "w"},
+            {"key": "address", "title": "Depot Address", "weight": 3, "align": "w"},
+            {"key": "status", "title": "Status", "weight": 1, "align": "center", "badge": True},
         ]
-        self.table = DataTable(self, columns=self.columns, rows_per_page=12)
+        actions = [
+            {"icon": "View", "width": 52, "command": lambda r: self._view_supplier(r["_raw"])},
+            {"icon": "Edit", "width": 50, "command": lambda r: self._open_edit_modal(r["_raw"])},
+            {"icon": "Delete", "width": 58, "fg_color": Theme.DANGER_BG, "hover_color": "#FCA5A5", "text_color": Theme.DANGER_TEXT, "command": lambda r: self._delete_supplier(r["_raw"])},
+        ]
+        self.table = DataTable(self, columns=self.columns, actions=actions, page_size=12, empty_title="No Suppliers Registered", empty_desc="Click '+ New Supplier' above to add a pharmaceutical distributor.")
         self.table.pack(fill="both", expand=True, padx=20, pady=(0, 15))
 
     def load_suppliers(self):
         self.lbl_count.configure(text="Fetching suppliers from database...")
+        self.table.show_loading(4)
         run_in_background(
             lambda: self.api_client.list_suppliers(),
             on_success=self._on_loaded,
@@ -238,6 +223,11 @@ class SupplierView(ctk.CTkFrame):
 
     def _on_loaded(self, suppliers):
         self.suppliers_list = suppliers or []
+        active_cnt = sum(1 for s in self.suppliers_list if s.get("is_active", True))
+        email_cnt = sum(1 for s in self.suppliers_list if s.get("email"))
+        self.card_total.update_value(str(len(self.suppliers_list)))
+        self.card_active.update_value(str(active_cnt))
+        self.card_emails.update_value(str(email_cnt))
         self.lbl_count.configure(text=f"Total: {len(self.suppliers_list)} verified distributors")
         self._render_table(self.suppliers_list)
 
@@ -252,6 +242,7 @@ class SupplierView(ctk.CTkFrame):
             if query in s.get("name", "").lower()
             or query in (s.get("contact_person") or "").lower()
             or query in (s.get("phone") or "").lower()
+            or query in (s.get("email") or "").lower()
         ]
         self._render_table(filtered)
 
@@ -264,33 +255,26 @@ class SupplierView(ctk.CTkFrame):
                 "phone": s.get("phone") or "—",
                 "email": s.get("email") or "—",
                 "address": s.get("address") or "—",
+                "status": "Active" if s.get("is_active", True) else "Inactive",
                 "_raw": s
             })
+        self.table.set_data(rows)
 
-        def action_builder(parent, row):
-            box = ctk.CTkFrame(parent, fg_color="transparent")
-            ctk.CTkButton(
-                box,
-                text="✏️",
-                width=32,
-                height=26,
-                fg_color=Theme.SECONDARY,
-                text_color=Theme.SECONDARY_TEXT,
-                command=lambda raw=row["_raw"]: self._open_edit_modal(raw)
-            ).pack(side="left", padx=2)
-
-            ctk.CTkButton(
-                box,
-                text="🗑️",
-                width=32,
-                height=26,
-                fg_color=Theme.DANGER_BG,
-                text_color=Theme.DANGER_TEXT,
-                command=lambda raw=row["_raw"]: self._delete_supplier(raw)
-            ).pack(side="left", padx=2)
-            return box
-
-        self.table.set_data(rows, action_builder=action_builder)
+    def _view_supplier(self, supplier):
+        DetailModal(
+            self.winfo_toplevel(),
+            title=supplier.get("name", "Supplier"),
+            subtitle="Wholesale Pharmaceutical Distributor Record",
+            data_dict={
+                "Company Name": supplier.get("name"),
+                "Contact Person": supplier.get("contact_person") or "—",
+                "Phone": supplier.get("phone") or "—",
+                "Email": supplier.get("email") or "—",
+                "Address": supplier.get("address") or "—",
+                "Status": "Active" if supplier.get("is_active", True) else "Inactive",
+                "Supplier ID": supplier.get("id"),
+            }
+        )
 
     def _open_add_modal(self):
         SupplierModal(self.winfo_toplevel(), self.api_client, on_success=self.load_suppliers)
@@ -303,8 +287,8 @@ class SupplierView(ctk.CTkFrame):
             self.winfo_toplevel(),
             title="Delete Supplier",
             message=f"Are you sure you want to delete supplier '{supplier['name']}'?",
-            confirm_label="Delete",
-            danger=True,
+            confirm_text="Delete",
+            is_destructive=True,
             on_confirm=lambda: run_in_background(
                 lambda: self.api_client.delete_supplier(supplier["id"]),
                 on_success=lambda _: self.load_suppliers()
