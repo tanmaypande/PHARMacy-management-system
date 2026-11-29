@@ -165,6 +165,7 @@ class MainWindow(ctk.CTk):
         self.nav_buttons: Dict[str, ctk.CTkButton] = {}
         self.section_headers: List[ctk.CTkLabel] = []
         self._nav_tooltips: List[Tooltip] = []
+        self._view_cache: Dict[str, ctk.CTkFrame] = {}
         self._auto_collapsed = False
         self._resize_after_id = None
 
@@ -513,6 +514,7 @@ class MainWindow(ctk.CTk):
         self.top_header.set_quick_actions(qa)
 
     def _on_login_success(self, user_data: Dict[str, Any]):
+        self._clear_view_cache()
         self.current_user = user_data
         self.api_client.current_user = user_data
         role = str(user_data.get("role", "owner")).lower()
@@ -541,6 +543,22 @@ class MainWindow(ctk.CTk):
         first_key = self.nav_items[0][0]
         self.navigate(first_key)
 
+    def _clear_view_cache(self):
+        for w in list(self._view_cache.values()):
+            try:
+                if w.winfo_exists():
+                    w.destroy()
+            except Exception:
+                pass
+        self._view_cache.clear()
+        if self.current_view_widget is not None:
+            try:
+                if self.current_view_widget.winfo_exists():
+                    self.current_view_widget.destroy()
+            except Exception:
+                pass
+            self.current_view_widget = None
+
     def _handle_logout(self):
         try:
             if getattr(self.api_client, "auth_token", None):
@@ -556,9 +574,7 @@ class MainWindow(ctk.CTk):
         self.top_header.set_title("Sign In", "Multi-Stakeholder Healthcare Workspace")
         self.top_header.set_user_visible(False)
 
-        if self.current_view_widget:
-            self.current_view_widget.destroy()
-            self.current_view_widget = None
+        self._clear_view_cache()
 
         self.current_view_widget = LoginView(
             self.view_container,
@@ -740,17 +756,26 @@ class MainWindow(ctk.CTk):
             except Exception:
                 pass
 
-    def refresh_active_view(self):
-        if not self.current_view_widget:
+    def refresh_active_view(self, widget=None):
+        target = widget or self.current_view_widget
+        if not target:
             return
-        if hasattr(self.current_view_widget, "_load_data"):
-            self.current_view_widget._load_data()
-        elif hasattr(self.current_view_widget, "load_batches"):
-            self.current_view_widget.load_batches()
-        elif hasattr(self.current_view_widget, "_fetch_data"):
-            self.current_view_widget._fetch_data()
-        elif hasattr(self.current_view_widget, "_load_dashboard"):
-            self.current_view_widget._load_dashboard()
+        for method_name in (
+            "load_data",
+            "_load_data",
+            "refresh_dashboard",
+            "load_batches",
+            "load_medicines",
+            "load_suppliers",
+            "load_customers",
+            "load_users",
+            "_fetch_data",
+            "_load_dashboard",
+        ):
+            fn = getattr(target, method_name, None)
+            if callable(fn):
+                fn()
+                return
 
     def trigger_new_record(self):
         if not self.current_view_widget:
@@ -853,21 +878,58 @@ class MainWindow(ctk.CTk):
                     font=accessibility_manager.get_font(12, weight="normal"),
                 )
 
-        # Destroy old view
-        if self.current_view_widget:
-            self.current_view_widget.destroy()
-            self.current_view_widget = None
+        # Hide cached previous view cleanly instead of destroying; destroy non-cached views (Login/ErrorBoundary)
+        prev = self.current_view_widget
+        cache_key, tab_name = self._resolve_cache_target(key, role)
+
+        cached = self._view_cache.get(cache_key)
+        is_cached_reuse = False
+        if cached is not None:
+            try:
+                is_cached_reuse = bool(cached.winfo_exists())
+            except Exception:
+                is_cached_reuse = False
+            if not is_cached_reuse:
+                self._view_cache.pop(cache_key, None)
 
         try:
-            # Instantiate new view according to role + route key
-            widget = self._instantiate_view(key, role)
+            if is_cached_reuse:
+                widget = cached
+                if tab_name and hasattr(widget, "tabview"):
+                    try:
+                        widget.tabview.set(tab_name)
+                    except Exception:
+                        pass
+            else:
+                widget = self._instantiate_view(key, role)
+                self._view_cache[cache_key] = widget
+
+            if prev is not None and prev is not widget:
+                if prev in self._view_cache.values():
+                    prev.grid_remove()
+                else:
+                    prev.destroy()
+
             self.current_view_widget = widget
             self.current_view_widget.grid(row=0, column=0, sticky="nsew")
+            if hasattr(self.current_view_widget, "on_viewport_resize"):
+                try:
+                    w = self.winfo_width() or 1240
+                    self.current_view_widget.on_viewport_resize(w - (68 if self.is_sidebar_collapsed else 240))
+                except Exception:
+                    pass
             if open_add:
                 self.after(120, self.trigger_new_record)
             return True
         except Exception as exc:
             logging.getLogger("pharmacy.ui").exception("Error navigating to module '%s': %s", key, exc)
+            if prev is not None and prev not in self._view_cache.values():
+                try:
+                    prev.destroy()
+                except Exception:
+                    pass
+            elif prev is not None:
+                prev.grid_remove()
             home_key = self.nav_items[0][0] if self.nav_items else "dashboard"
             self.current_view_widget = ErrorBoundaryCard(
                 self.view_container,
@@ -879,6 +941,31 @@ class MainWindow(ctk.CTk):
             )
             self.current_view_widget.grid(row=0, column=0, sticky="nsew")
             return False
+
+    def _resolve_cache_target(self, key: str, role: str) -> tuple[str, Optional[str]]:
+        if key == "super_admin" or (role == "super_admin" and key in ("reports",)):
+            return "__super_admin__", "System Analytics & Overview"
+        if key == "pharmacies":
+            return "__super_admin__", "Registered Pharmacies"
+        if key == "licenses":
+            return "__super_admin__", "Licenses & Subscriptions"
+        if key == "audit_logs":
+            return "__super_admin__", "System-Wide Audit Logs"
+        if key == "settings" and role == "super_admin":
+            return "__super_admin__", "Global System Settings"
+        if key in ("cashier", "billing"):
+            return "__cashier__", "Point of Sale Register"
+        if key == "transactions":
+            return "__cashier__", "My Transaction History"
+        if key == "customer":
+            return "__customer__", "Dashboard & Catalog"
+        if key == "my_profile":
+            return "__customer__", "My Profile"
+        if key == "my_prescriptions":
+            return "__customer__", "My Prescriptions"
+        if key == "my_orders":
+            return "__customer__", "My Orders & Invoices"
+        return key, None
 
     def _instantiate_view(self, key: str, role: str) -> ctk.CTkFrame:
         if key == "super_admin":
@@ -1072,6 +1159,7 @@ class MainWindow(ctk.CTk):
         self.configure(fg_color=Theme.BG_APP)
         self._sync_theme_controls()
         if event == "theme":
+            self._clear_view_cache()
             self.navigate(self.current_view_key)
         else:
             self.update_idletasks()
@@ -1079,6 +1167,7 @@ class MainWindow(ctk.CTk):
     def destroy(self):
         self._monitor_running = False
         stop_async()
+        self._clear_view_cache()
         if hasattr(self, "_spawned_backend") and self._spawned_backend:
             try:
                 self._spawned_backend.terminate()
