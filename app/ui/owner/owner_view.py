@@ -2,6 +2,7 @@ import customtkinter as ctk
 from typing import Dict, Any, List, Optional, Callable
 from app.ui.theme import Theme
 from app.ui.accessibility import accessibility_manager
+from app.ui.common.async_task import run_in_background
 from app.ui.components import (
     StatCard,
     ChartCard,
@@ -296,62 +297,84 @@ class OwnerView(ctk.CTkFrame):
         return entry
 
     def load_data(self):
-        try:
-            metrics = self.api_client.get_owner_dashboard()
-            self.card_today.update_value(f"₹{metrics.get('today_sales', 0):,.2f}")
-            self.card_monthly.update_value(f"₹{metrics.get('monthly_revenue', 0):,.2f}")
-            self.card_products.update_value(str(metrics.get("total_medicines", 0)))
-            self.card_customers.update_value(str(metrics.get("total_customers", 0)))
-            self.card_low_stock.update_value(str(metrics.get("low_stock_items", 0)))
-            self.card_expiring.update_value(str(metrics.get("expiring_medicines", 0)))
+        if getattr(self, "_is_loading", False):
+            return
+        self._is_loading = True
+        self._default_sub = getattr(self, "_default_sub", self.page_header.lbl_sub.cget("text"))
+        self.page_header.lbl_sub.configure(text="Syncing dispensary KPIs, P&L & analytics...", text_color=Theme.TEXT_MUTED)
 
-            self.lbl_exec_ribbon.configure(
-                text=(
-                    f"Net Profit: ₹{metrics.get('net_profit', 0):,.2f}   |   "
-                    f"Active Employees: {metrics.get('total_employees', 0)}   |   "
-                    f"Pending Purchase Orders: {metrics.get('pending_purchases', 0)}   |   "
-                    f"Pending Prescriptions: {metrics.get('pending_prescriptions', 0)}"
-                )
+        def _fetch():
+            return {
+                "metrics": self.api_client.get_owner_dashboard(),
+                "pnl": self.api_client.get_profit_and_loss(),
+                "expenses": self.api_client.list_expenses(),
+                "profile": self.api_client.get_pharmacy_profile(),
+            }
+
+        run_in_background(_fetch, on_success=self._on_data_loaded, on_error=self._on_data_error, widget=self)
+
+    def _on_data_error(self, exc: Exception):
+        self._is_loading = False
+        self.page_header.lbl_sub.configure(
+            text=f"Error loading dashboard: {str(exc).replace('RuntimeError: ', '')}",
+            text_color=Theme.DANGER_TEXT,
+        )
+
+    def _on_data_loaded(self, payload: Dict[str, Any]):
+        self._is_loading = False
+        self.page_header.lbl_sub.configure(text=getattr(self, "_default_sub", ""), text_color=Theme.TEXT_MUTED)
+        metrics = payload.get("metrics") or {}
+        self.card_today.update_value(f"₹{metrics.get('today_sales', 0):,.2f}")
+        self.card_monthly.update_value(f"₹{metrics.get('monthly_revenue', 0):,.2f}")
+        self.card_products.update_value(str(metrics.get("total_medicines", 0)))
+        self.card_customers.update_value(str(metrics.get("total_customers", 0)))
+        self.card_low_stock.update_value(str(metrics.get("low_stock_items", 0)))
+        self.card_expiring.update_value(str(metrics.get("expiring_medicines", 0)))
+
+        self.lbl_exec_ribbon.configure(
+            text=(
+                f"Net Profit: ₹{metrics.get('net_profit', 0):,.2f}   |   "
+                f"Active Employees: {metrics.get('total_employees', 0)}   |   "
+                f"Pending Purchase Orders: {metrics.get('pending_purchases', 0)}   |   "
+                f"Pending Prescriptions: {metrics.get('pending_prescriptions', 0)}"
             )
+        )
 
-            self._render_charts(metrics)
-            self._render_feeds(metrics)
-            self.tbl_activity.set_data(metrics.get("employee_activity", []))
+        self._render_charts(metrics)
+        self._render_feeds(metrics)
+        self.tbl_activity.set_data(metrics.get("employee_activity", []))
 
-            pnl = self.api_client.get_profit_and_loss()
-            self.lbl_pnl_sales.configure(text=f"₹{pnl.get('gross_sales', 0):,.2f}")
-            self.lbl_pnl_cogs.configure(text=f"₹{pnl.get('cost_of_goods_sold', 0):,.2f}")
-            self.lbl_pnl_margin.configure(text=f"₹{pnl.get('gross_margin', 0):,.2f}")
-            self.lbl_pnl_exp.configure(text=f"₹{pnl.get('total_expenses', 0):,.2f}")
-            self.lbl_pnl_net.configure(text=f"₹{pnl.get('net_profit', 0):,.2f}")
-            self.lbl_pnl_pct.configure(text=f"{pnl.get('net_margin_percentage', 0):.1f}%")
+        pnl = payload.get("pnl") or {}
+        self.lbl_pnl_sales.configure(text=f"₹{pnl.get('gross_sales', 0):,.2f}")
+        self.lbl_pnl_cogs.configure(text=f"₹{pnl.get('cost_of_goods_sold', 0):,.2f}")
+        self.lbl_pnl_margin.configure(text=f"₹{pnl.get('gross_margin', 0):,.2f}")
+        self.lbl_pnl_exp.configure(text=f"₹{pnl.get('total_expenses', 0):,.2f}")
+        self.lbl_pnl_net.configure(text=f"₹{pnl.get('net_profit', 0):,.2f}")
+        self.lbl_pnl_pct.configure(text=f"{pnl.get('net_margin_percentage', 0):.1f}%")
 
-            for w in self.expense_breakdown_box.winfo_children():
-                w.destroy()
-            for b in pnl.get("expenses_breakdown", []):
-                row = ctk.CTkFrame(self.expense_breakdown_box, fg_color=Theme.BG_MUTED, corner_radius=6)
-                row.pack(fill="x", pady=3)
-                ctk.CTkLabel(row, text=f"{b['category']}", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=12, pady=7)
-                ctk.CTkLabel(row, text=f"₹{b['amount']:,.2f}", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.PRIMARY).pack(side="right", padx=12, pady=7)
+        for w in self.expense_breakdown_box.winfo_children():
+            w.destroy()
+        for b in pnl.get("expenses_breakdown", []):
+            row = ctk.CTkFrame(self.expense_breakdown_box, fg_color=Theme.BG_MUTED, corner_radius=6)
+            row.pack(fill="x", pady=3)
+            ctk.CTkLabel(row, text=f"{b['category']}", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=12, pady=7)
+            ctk.CTkLabel(row, text=f"₹{b['amount']:,.2f}", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.PRIMARY).pack(side="right", padx=12, pady=7)
 
-            expenses = self.api_client.list_expenses()
-            self.tbl_expenses.set_data(expenses)
+        self.tbl_expenses.set_data(payload.get("expenses") or [])
 
-            prof = self.api_client.get_pharmacy_profile()
-            self.txt_prof_name.delete(0, "end")
-            self.txt_prof_name.insert(0, prof.get("name", ""))
-            self.txt_prof_lic.configure(state="normal")
-            self.txt_prof_lic.delete(0, "end")
-            self.txt_prof_lic.insert(0, prof.get("license_number", ""))
-            self.txt_prof_lic.configure(state="disabled")
-            self.txt_prof_phone.delete(0, "end")
-            self.txt_prof_phone.insert(0, prof.get("phone", ""))
-            self.txt_prof_email.delete(0, "end")
-            self.txt_prof_email.insert(0, prof.get("email", ""))
-            self.txt_prof_addr.delete(0, "end")
-            self.txt_prof_addr.insert(0, prof.get("address", ""))
-        except Exception:
-            pass
+        prof = payload.get("profile") or {}
+        self.txt_prof_name.delete(0, "end")
+        self.txt_prof_name.insert(0, prof.get("name", ""))
+        self.txt_prof_lic.configure(state="normal")
+        self.txt_prof_lic.delete(0, "end")
+        self.txt_prof_lic.insert(0, prof.get("license_number", ""))
+        self.txt_prof_lic.configure(state="disabled")
+        self.txt_prof_phone.delete(0, "end")
+        self.txt_prof_phone.insert(0, prof.get("phone", ""))
+        self.txt_prof_email.delete(0, "end")
+        self.txt_prof_email.insert(0, prof.get("email", ""))
+        self.txt_prof_addr.delete(0, "end")
+        self.txt_prof_addr.insert(0, prof.get("address", ""))
 
     def _render_charts(self, metrics: Dict[str, Any]):
         daily = metrics.get("daily_sales_trend", [])

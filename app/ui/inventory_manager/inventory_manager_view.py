@@ -3,6 +3,7 @@ from typing import Dict, Any, List, Optional, Callable
 from datetime import datetime, timezone
 from app.ui.theme import Theme
 from app.ui.accessibility import accessibility_manager
+from app.ui.common.async_task import run_in_background
 from app.ui.components import (
     StatCard,
     ChartCard,
@@ -236,103 +237,122 @@ class InventoryManagerView(ctk.CTkFrame):
         self.tbl_suppliers.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
 
     def load_data(self):
-        try:
-            metrics = self.api_client.get_inventory_manager_dashboard()
-            self.card_units.update_value(
-                str(metrics.get("total_inventory_items", 0)),
-                subtitle=f"{metrics.get('total_stock_units', 0):,} warehouse units"
-            )
-            self.card_reorders.update_value(str(metrics.get("low_stock_products", 0)))
-            self.card_expired.update_value(
-                str(metrics.get("expiring_products", 0)),
-                subtitle=f"{metrics.get('expired_batches', 0)} quarantined expired"
-            )
-            self.card_pos.update_value(str(metrics.get("pending_purchase_orders", 0)))
-            self.card_suppliers.update_value(str(metrics.get("active_suppliers", 0)))
+        if getattr(self, "_is_loading", False):
+            return
+        self._is_loading = True
+        self._default_sub = getattr(self, "_default_sub", self.page_header.lbl_sub.cget("text"))
+        self.page_header.lbl_sub.configure(text="Syncing batch stock, expiry & wholesale orders...", text_color=Theme.TEXT_MUTED)
+        st = self.cmb_po_status.get()
 
-            # Stock status bar chart
-            sh = metrics.get("stock_health", {})
-            def _draw_status(fig, p):
-                vals = [sh.get("healthy", 0), sh.get("low_stock", 0), sh.get("expiring", 0), sh.get("expired", 0)]
-                if sum(vals) == 0:
-                    return False
-                ax = fig.add_subplot(111)
-                ax.set_facecolor(p["bg"])
-                labels = ["Healthy Lots", "Low Stock Items", "Expiring (30d)", "Expired Lots"]
-                colors = [p["teal"], p["amber"], p["blue"], p["red"]]
-                ax.bar(labels, vals, color=colors, width=0.45)
-                ax.tick_params(colors=p["muted"], labelsize=9)
-                for s in ("top", "right"):
-                    ax.spines[s].set_visible(False)
-                for s in ("bottom", "left"):
-                    ax.spines[s].set_color(p["border"])
-                return True
+        def _fetch():
+            return {
+                "metrics": self.api_client.get_inventory_manager_dashboard(),
+                "supps": self.api_client.list_suppliers(),
+                "orders": self.api_client.list_purchase_orders(status=st),
+                "movements": self.api_client.list_stock_movements(),
+                "batches": self.api_client.list_batches(),
+            }
 
-            self.chart_stock_status.render(_draw_status, "No inventory lots recorded yet.")
+        run_in_background(_fetch, on_success=self._on_data_loaded, on_error=self._on_data_error, widget=self)
 
-            # Render Expiry Alerts & Recent Stock Updates cards
-            for w in self.sec_expiry_alerts.body.winfo_children():
-                w.destroy()
-            exp_list = metrics.get("expiry_alerts", [])
-            if not exp_list:
-                ctk.CTkLabel(self.sec_expiry_alerts.body, text="No expiring or expired lots detected.", font=accessibility_manager.get_font(11), text_color=Theme.SUCCESS_TEXT).pack(pady=10)
-            else:
-                for b in exp_list[:6]:
-                    r = ctk.CTkFrame(self.sec_expiry_alerts.body, fg_color=Theme.BG_MUTED, corner_radius=6)
-                    r.pack(fill="x", pady=2)
-                    ctk.CTkLabel(r, text=f"{b['medicine_name']} ({b['batch_number']}) • {b['quantity']}u", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=10, pady=5)
-                    StatusBadge(r, text=f"{b['status']} {b['expiry_date']}", variant=b["status"].lower()).pack(side="right", padx=8, pady=4)
+    def _on_data_error(self, exc: Exception):
+        self._is_loading = False
+        self.page_header.lbl_sub.configure(
+            text=f"Inventory sync error: {str(exc).replace('RuntimeError: ', '')}",
+            text_color=Theme.DANGER_TEXT,
+        )
 
-            for w in self.sec_recent_updates.body.winfo_children():
-                w.destroy()
-            movs = metrics.get("recent_movements", [])
-            if not movs:
-                ctk.CTkLabel(self.sec_recent_updates.body, text="No stock movement updates logged yet.", font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED).pack(pady=10)
-            else:
-                for m in movs[:6]:
-                    r = ctk.CTkFrame(self.sec_recent_updates.body, fg_color=Theme.BG_MUTED, corner_radius=6)
-                    r.pack(fill="x", pady=2)
-                    sign = "+" if int(m.get("quantity_change", 0)) > 0 else ""
-                    ctk.CTkLabel(r, text=f"{m['medicine_name']} ({m['batch_number']}) {sign}{m['quantity_change']}", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=10, pady=5)
-                    StatusBadge(r, text=m.get("movement_type", "UPDATE"), variant="info").pack(side="right", padx=8, pady=4)
+    def _on_data_loaded(self, payload: Dict[str, Any]):
+        self._is_loading = False
+        self.page_header.lbl_sub.configure(text=getattr(self, "_default_sub", ""), text_color=Theme.TEXT_MUTED)
+        metrics = payload.get("metrics") or {}
+        self.card_units.update_value(
+            str(metrics.get("total_inventory_items", 0)),
+            subtitle=f"{metrics.get('total_stock_units', 0):,} warehouse units"
+        )
+        self.card_reorders.update_value(str(metrics.get("low_stock_products", 0)))
+        self.card_expired.update_value(
+            str(metrics.get("expiring_products", 0)),
+            subtitle=f"{metrics.get('expired_batches', 0)} quarantined expired"
+        )
+        self.card_pos.update_value(str(metrics.get("pending_purchase_orders", 0)))
+        self.card_suppliers.update_value(str(metrics.get("active_suppliers", 0)))
 
-            supps = self.api_client.list_suppliers()
-            self.tbl_suppliers.set_data([
-                {
-                    "name": s.get("name", ""),
-                    "contact_person": s.get("contact_person") or "—",
-                    "phone": s.get("phone") or "—",
-                    "email": s.get("email") or "—",
-                    "status": "Active" if s.get("is_active") else "Inactive",
-                }
-                for s in supps
-            ])
+        sh = metrics.get("stock_health", {})
+        def _draw_status(fig, p):
+            vals = [sh.get("healthy", 0), sh.get("low_stock", 0), sh.get("expiring", 0), sh.get("expired", 0)]
+            if sum(vals) == 0:
+                return False
+            ax = fig.add_subplot(111)
+            ax.set_facecolor(p["bg"])
+            labels = ["Healthy Lots", "Low Stock Items", "Expiring (30d)", "Expired Lots"]
+            colors = [p["teal"], p["amber"], p["blue"], p["red"]]
+            ax.bar(labels, vals, color=colors, width=0.45)
+            ax.tick_params(colors=p["muted"], labelsize=9)
+            for s in ("top", "right"):
+                ax.spines[s].set_visible(False)
+            for s in ("bottom", "left"):
+                ax.spines[s].set_color(p["border"])
+            return True
 
-            st = self.cmb_po_status.get()
-            orders = self.api_client.list_purchase_orders(status=st)
-            self.tbl_pos.set_data(orders)
+        self.chart_stock_status.render(_draw_status, "No inventory lots recorded yet.")
 
-            movements = self.api_client.list_stock_movements()
-            self.tbl_movements.set_data(movements)
+        for w in self.sec_expiry_alerts.body.winfo_children():
+            w.destroy()
+        exp_list = metrics.get("expiry_alerts", [])
+        if not exp_list:
+            ctk.CTkLabel(self.sec_expiry_alerts.body, text="No expiring or expired lots detected.", font=accessibility_manager.get_font(11), text_color=Theme.SUCCESS_TEXT).pack(pady=10)
+        else:
+            for b in exp_list[:6]:
+                r = ctk.CTkFrame(self.sec_expiry_alerts.body, fg_color=Theme.BG_MUTED, corner_radius=6)
+                r.pack(fill="x", pady=2)
+                ctk.CTkLabel(r, text=f"{b['medicine_name']} ({b['batch_number']}) • {b['quantity']}u", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=10, pady=5)
+                StatusBadge(r, text=f"{b['status']} {b['expiry_date']}", variant=b["status"].lower()).pack(side="right", padx=8, pady=4)
 
-            batches = self.api_client.list_batches()
-            b_data = []
-            for b in batches:
-                is_exp = b.get("is_expired", False)
-                days = b.get("days_until_expiry", 999)
-                alert = "Expired" if is_exp else ("Expiring" if days <= 30 else "In Stock")
-                b_data.append({
-                    "medicine_name": b.get("medicine_name") or "Medicine",
-                    "batch_number": b.get("batch_number") or "",
-                    "cost_price": f"₹{b.get('cost_price', 0):.2f}",
-                    "selling_price": f"₹{b.get('selling_price', 0):.2f}",
-                    "current_stock": b.get("quantity", 0),
-                    "expiry_date": str(b.get("expiry_date", "")),
-                    "status": alert
-                })
-            self.tbl_inventory.set_data(b_data)
-        except Exception:
-            pass
+        for w in self.sec_recent_updates.body.winfo_children():
+            w.destroy()
+        movs = metrics.get("recent_movements", [])
+        if not movs:
+            ctk.CTkLabel(self.sec_recent_updates.body, text="No stock movement updates logged yet.", font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED).pack(pady=10)
+        else:
+            for m in movs[:6]:
+                r = ctk.CTkFrame(self.sec_recent_updates.body, fg_color=Theme.BG_MUTED, corner_radius=6)
+                r.pack(fill="x", pady=2)
+                sign = "+" if int(m.get("quantity_change", 0)) > 0 else ""
+                ctk.CTkLabel(r, text=f"{m['medicine_name']} ({m['batch_number']}) {sign}{m['quantity_change']}", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=10, pady=5)
+                StatusBadge(r, text=m.get("movement_type", "UPDATE"), variant="info").pack(side="right", padx=8, pady=4)
+
+        supps = payload.get("supps") or []
+        self.tbl_suppliers.set_data([
+            {
+                "name": s.get("name", ""),
+                "contact_person": s.get("contact_person") or "—",
+                "phone": s.get("phone") or "—",
+                "email": s.get("email") or "—",
+                "status": "Active" if s.get("is_active") else "Inactive",
+            }
+            for s in supps
+        ])
+
+        self.tbl_pos.set_data(payload.get("orders") or [])
+        self.tbl_movements.set_data(payload.get("movements") or [])
+
+        batches = payload.get("batches") or []
+        b_data = []
+        for b in batches:
+            is_exp = b.get("is_expired", False)
+            days = b.get("days_until_expiry", 999)
+            alert = "Expired" if is_exp else ("Expiring" if days <= 30 else "In Stock")
+            b_data.append({
+                "medicine_name": b.get("medicine_name") or "Medicine",
+                "batch_number": b.get("batch_number") or "",
+                "cost_price": f"₹{b.get('cost_price', 0):.2f}",
+                "selling_price": f"₹{b.get('selling_price', 0):.2f}",
+                "current_stock": b.get("quantity", 0),
+                "expiry_date": str(b.get("expiry_date", "")),
+                "status": alert
+            })
+        self.tbl_inventory.set_data(b_data)
 
     def _on_select_po(self, row: Dict[str, Any]):
         self.selected_po = row

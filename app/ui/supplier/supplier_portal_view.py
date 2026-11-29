@@ -147,6 +147,12 @@ class SupplierPortalView(ctk.CTkFrame):
         self.tbl_ledger.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
 
     def load_data(self):
+        if getattr(self, "_is_loading", False):
+            return
+        self._is_loading = True
+        self._default_sub = getattr(self, "_default_sub", self.page_header.lbl_sub.cget("text"))
+        self.page_header.lbl_sub.configure(text="Syncing inbound purchase orders & settlement ledger...", text_color=Theme.TEXT_MUTED)
+
         def _fetch():
             metrics = self.api_client.get_supplier_portal_dashboard()
             orders = self.api_client.list_supplier_portal_orders()
@@ -154,9 +160,18 @@ class SupplierPortalView(ctk.CTkFrame):
             ledger = self.api_client.get_supplier_payment_ledger()
             return metrics, orders, catalog, ledger
 
-        run_in_background(_fetch, on_success=self._on_loaded, on_error=lambda _e: None)
+        run_in_background(_fetch, on_success=self._on_loaded, on_error=self._on_error, widget=self)
+
+    def _on_error(self, exc: Exception):
+        self._is_loading = False
+        self.page_header.lbl_sub.configure(
+            text=f"Supplier portal sync error: {str(exc).replace('RuntimeError: ', '')}",
+            text_color=Theme.DANGER_TEXT,
+        )
 
     def _on_loaded(self, payload):
+        self._is_loading = False
+        self.page_header.lbl_sub.configure(text=getattr(self, "_default_sub", ""), text_color=Theme.TEXT_MUTED)
         metrics, orders, catalog, ledger = payload
         self.card_orders.update_value(str(metrics.get("assigned_orders", 0)))
         self.card_pending.update_value(str(metrics.get("pending_confirmation", 0)))

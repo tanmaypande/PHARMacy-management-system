@@ -3,6 +3,7 @@ import customtkinter as ctk
 from typing import Dict, Any, List, Optional, Callable
 from app.ui.theme import Theme
 from app.ui.accessibility import accessibility_manager
+from app.ui.common.async_task import run_in_background
 from app.ui.billing.billing_view import CustomerReceiptModal
 from app.ui.components import (
     StatCard,
@@ -286,79 +287,102 @@ class CustomerPortalView(ctk.CTkFrame):
         return entry
 
     def load_data(self):
-        try:
-            metrics = self.api_client.get_customer_dashboard()
-            self.card_rx.update_value(str(metrics.get("active_prescriptions", 0)))
-            self.card_orders.update_value(str(metrics.get("completed_orders", 0)))
-            self.card_spend.update_value(f"₹{metrics.get('total_spent', 0):,.2f}")
-            self.card_loyalty.update_value(str(metrics.get("loyalty_points", 0)))
+        if getattr(self, "_is_loading", False):
+            return
+        self._is_loading = True
+        self._default_sub = getattr(self, "_default_sub", self.page_header.lbl_sub.cget("text"))
+        self.page_header.lbl_sub.configure(text="Syncing prescriptions, orders & profile...", text_color=Theme.TEXT_MUTED)
+        search = self.txt_catalog_search.get().strip() or None
 
-            prof = self.api_client.get_customer_profile()
-            self.txt_prof_name.delete(0, "end")
-            self.txt_prof_name.insert(0, prof.get("name", ""))
-            self.txt_prof_phone.delete(0, "end")
-            self.txt_prof_phone.insert(0, prof.get("phone", ""))
-            self.txt_prof_email.delete(0, "end")
-            self.txt_prof_email.insert(0, prof.get("email", ""))
-            self.txt_prof_addr.delete(0, "end")
-            self.txt_prof_addr.insert(0, prof.get("address", ""))
-            self.lbl_prof_meta.configure(
-                text=f"Loyalty Balance: {prof.get('loyalty_points', 0)} pts  •  Pharmacy: {prof.get('pharmacy_name', '')}  •  Member Since: {prof.get('member_since', '')}"
-            )
-            if not self.txt_contact_name.get():
-                self.txt_contact_name.insert(0, prof.get("name", ""))
-            if not self.txt_contact_email.get():
-                self.txt_contact_email.insert(0, prof.get("email", ""))
+        def _fetch():
+            return {
+                "metrics": self.api_client.get_customer_dashboard(),
+                "prof": self.api_client.get_customer_profile(),
+                "catalog": self.api_client.get_customer_catalog(search=search),
+                "rxs": self.api_client.list_my_prescriptions(),
+                "invoices": self.api_client.list_my_orders(),
+            }
 
-            search = self.txt_catalog_search.get().strip() or None
-            catalog = self.api_client.get_customer_catalog(search=search)
-            catalog_rows = []
-            for item in catalog:
-                rx_text = "Doctor Rx" if item.get("prescription_required") else "OTC"
-                stock_text = "In Stock" if item.get("in_stock") else "Out of Stock"
-                catalog_rows.append({
-                    "name": item.get("name"),
-                    "generic_name": item.get("generic_name"),
-                    "category": item.get("category"),
-                    "price": f"₹{item.get('price', 0):.2f}",
-                    "rx_flag": rx_text,
-                    "stock_status": stock_text
-                })
-            self.tbl_catalog.set_data(catalog_rows)
+        run_in_background(_fetch, on_success=self._on_data_loaded, on_error=self._on_data_error, widget=self)
 
-            rxs = self.api_client.list_my_prescriptions()
-            self.tbl_prescriptions.set_data(rxs)
+    def _on_data_error(self, exc: Exception):
+        self._is_loading = False
+        self.page_header.lbl_sub.configure(
+            text=f"Portal sync error: {str(exc).replace('RuntimeError: ', '')}",
+            text_color=Theme.DANGER_TEXT,
+        )
 
-            invoices = self.api_client.list_my_orders()
-            self.tbl_invoices.set_data([
-                {**inv, "total_amount": f"₹{inv.get('total_amount', 0):,.2f}"}
-                for inv in invoices
-            ])
+    def _on_data_loaded(self, payload: Dict[str, Any]):
+        self._is_loading = False
+        self.page_header.lbl_sub.configure(text=getattr(self, "_default_sub", ""), text_color=Theme.TEXT_MUTED)
+        metrics = payload.get("metrics") or {}
+        self.card_rx.update_value(str(metrics.get("active_prescriptions", 0)))
+        self.card_orders.update_value(str(metrics.get("completed_orders", 0)))
+        self.card_spend.update_value(f"₹{metrics.get('total_spent', 0):,.2f}")
+        self.card_loyalty.update_value(str(metrics.get("loyalty_points", 0)))
 
-            # Recent Purchases & Rx status overview cards
-            for w in self.sec_recent_orders.body.winfo_children():
-                w.destroy()
-            if not invoices:
-                ctk.CTkLabel(self.sec_recent_orders.body, text="No past pharmacy purchases yet.", font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED).pack(pady=8)
-            else:
-                for inv in invoices[:4]:
-                    rf = ctk.CTkFrame(self.sec_recent_orders.body, fg_color=Theme.BG_MUTED, corner_radius=6)
-                    rf.pack(fill="x", pady=2)
-                    ctk.CTkLabel(rf, text=f"{inv.get('invoice_number')} • ₹{inv.get('total_amount', 0):,.2f} ({inv.get('sale_date', '')})", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=10, pady=5)
-                    ctk.CTkButton(rf, text="View", width=52, height=24, fg_color=Theme.PRIMARY, font=accessibility_manager.get_font(10, weight="bold"), command=lambda r=inv: self._view_invoice(r)).pack(side="right", padx=6, pady=3)
+        prof = payload.get("prof") or {}
+        self.txt_prof_name.delete(0, "end")
+        self.txt_prof_name.insert(0, prof.get("name", ""))
+        self.txt_prof_phone.delete(0, "end")
+        self.txt_prof_phone.insert(0, prof.get("phone", ""))
+        self.txt_prof_email.delete(0, "end")
+        self.txt_prof_email.insert(0, prof.get("email", ""))
+        self.txt_prof_addr.delete(0, "end")
+        self.txt_prof_addr.insert(0, prof.get("address", ""))
+        self.lbl_prof_meta.configure(
+            text=f"Loyalty Balance: {prof.get('loyalty_points', 0)} pts  •  Pharmacy: {prof.get('pharmacy_name', '')}  •  Member Since: {prof.get('member_since', '')}"
+        )
+        if not self.txt_contact_name.get():
+            self.txt_contact_name.insert(0, prof.get("name", ""))
+        if not self.txt_contact_email.get():
+            self.txt_contact_email.insert(0, prof.get("email", ""))
 
-            for w in self.sec_rx_status.body.winfo_children():
-                w.destroy()
-            if not rxs:
-                ctk.CTkLabel(self.sec_rx_status.body, text="No prescriptions uploaded yet.", font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED).pack(pady=8)
-            else:
-                for rx in rxs[:4]:
-                    rf = ctk.CTkFrame(self.sec_rx_status.body, fg_color=Theme.BG_MUTED, corner_radius=6)
-                    rf.pack(fill="x", pady=2)
-                    ctk.CTkLabel(rf, text=f"{rx.get('rx_number')} • {rx.get('doctor_name')}", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=10, pady=5)
-                    StatusBadge(rf, text=rx.get("status", "Pending"), variant=rx.get("status", "pending")).pack(side="right", padx=6, pady=3)
-        except Exception:
-            pass
+        catalog = payload.get("catalog") or []
+        catalog_rows = []
+        for item in catalog:
+            rx_text = "Doctor Rx" if item.get("prescription_required") else "OTC"
+            stock_text = "In Stock" if item.get("in_stock") else "Out of Stock"
+            catalog_rows.append({
+                "name": item.get("name"),
+                "generic_name": item.get("generic_name"),
+                "category": item.get("category"),
+                "price": f"₹{item.get('price', 0):.2f}",
+                "rx_flag": rx_text,
+                "stock_status": stock_text
+            })
+        self.tbl_catalog.set_data(catalog_rows)
+
+        rxs = payload.get("rxs") or []
+        self.tbl_prescriptions.set_data(rxs)
+
+        invoices = payload.get("invoices") or []
+        self.tbl_invoices.set_data([
+            {**inv, "total_amount": f"₹{inv.get('total_amount', 0):,.2f}"}
+            for inv in invoices
+        ])
+
+        for w in self.sec_recent_orders.body.winfo_children():
+            w.destroy()
+        if not invoices:
+            ctk.CTkLabel(self.sec_recent_orders.body, text="No past pharmacy purchases yet.", font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED).pack(pady=8)
+        else:
+            for inv in invoices[:4]:
+                rf = ctk.CTkFrame(self.sec_recent_orders.body, fg_color=Theme.BG_MUTED, corner_radius=6)
+                rf.pack(fill="x", pady=2)
+                ctk.CTkLabel(rf, text=f"{inv.get('invoice_number')} • ₹{inv.get('total_amount', 0):,.2f} ({inv.get('sale_date', '')})", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=10, pady=5)
+                ctk.CTkButton(rf, text="View", width=52, height=24, fg_color=Theme.PRIMARY, font=accessibility_manager.get_font(10, weight="bold"), command=lambda r=inv: self._view_invoice(r)).pack(side="right", padx=6, pady=3)
+
+        for w in self.sec_rx_status.body.winfo_children():
+            w.destroy()
+        if not rxs:
+            ctk.CTkLabel(self.sec_rx_status.body, text="No prescriptions uploaded yet.", font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED).pack(pady=8)
+        else:
+            for rx in rxs[:4]:
+                rf = ctk.CTkFrame(self.sec_rx_status.body, fg_color=Theme.BG_MUTED, corner_radius=6)
+                rf.pack(fill="x", pady=2)
+                ctk.CTkLabel(rf, text=f"{rx.get('rx_number')} • {rx.get('doctor_name')}", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=10, pady=5)
+                StatusBadge(rf, text=rx.get("status", "Pending"), variant=rx.get("status", "pending")).pack(side="right", padx=6, pady=3)
 
     def _save_profile(self):
         try:

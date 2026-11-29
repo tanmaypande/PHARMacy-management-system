@@ -2,6 +2,7 @@ import customtkinter as ctk
 from typing import Dict, Any, List, Optional
 from app.ui.theme import Theme
 from app.ui.accessibility import accessibility_manager
+from app.ui.common.async_task import run_in_background
 from app.ui.billing.billing_view import CustomerReceiptModal
 from app.ui.components import (
     StatCard,
@@ -483,45 +484,66 @@ class CashierView(ctk.CTkFrame):
         self.tabview.set("Point of Sale Register")
 
     def load_data(self):
-        try:
-            dash = self.api_client.get_cashier_dashboard()
-            self.card_today_tx.update_value(str(dash.get("today_transactions", 0)))
-            self.card_today_rev.update_value(f"₹{dash.get('today_revenue', 0):,.2f}")
-            self.card_total_bills.update_value(str(dash.get("total_bills_generated", 0)))
-            self.card_pending.update_value(str(dash.get("pending_payments", 0)))
+        if getattr(self, "_is_loading", False):
+            return
+        self._is_loading = True
+        self._default_sub = getattr(self, "_default_sub", self.page_header.lbl_sub.cget("text"))
+        self.page_header.lbl_sub.configure(text="Syncing POS stock register & transactions...", text_color=Theme.TEXT_MUTED)
 
-            rows = [
-                {**r, "total_amount": f"₹{r.get('total_amount', 0):,.2f}"}
-                for r in dash.get("recent_sales", [])
-            ]
-            self.tbl_tx.set_data(rows)
+        def _fetch():
+            return {
+                "dash": self.api_client.get_cashier_dashboard(),
+                "batches": self.api_client.list_batches(active_only=True) or [],
+                "customers": self.api_client.list_customers() or [],
+            }
 
-            # Pending payments card
-            for w in self.sec_pending_bills.body.winfo_children():
-                w.destroy()
-            pending_rows = [r for r in dash.get("recent_sales", []) if str(r.get("payment_status", "")).lower() not in ("paid", "refunded")]
-            if not pending_rows:
-                ctk.CTkLabel(self.sec_pending_bills.body, text="All recent counter invoices are paid and settled.", font=accessibility_manager.get_font(11), text_color=Theme.SUCCESS_TEXT).pack(pady=8)
-            else:
-                for p in pending_rows[:5]:
-                    rf = ctk.CTkFrame(self.sec_pending_bills.body, fg_color=Theme.BG_MUTED, corner_radius=6)
-                    rf.pack(fill="x", pady=2)
-                    ctk.CTkLabel(rf, text=f"{p.get('invoice_number')} • {p.get('customer_name')} (₹{p.get('total_amount', 0):,.2f})", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=10, pady=5)
-                    StatusBadge(rf, text="Pending", variant="pending").pack(side="right", padx=8, pady=4)
+        run_in_background(_fetch, on_success=self._on_data_loaded, on_error=self._on_data_error, widget=self)
 
-            self.available_batches = self.api_client.list_batches(active_only=True) or []
-            self._render_catalog_list()
+    def _on_data_error(self, exc: Exception):
+        self._is_loading = False
+        self.page_header.lbl_sub.configure(
+            text=f"POS sync error: {str(exc).replace('RuntimeError: ', '')}",
+            text_color=Theme.DANGER_TEXT,
+        )
 
-            custs = self.api_client.list_customers() or []
-            self.tbl_customers.set_data([
-                {
-                    "id": c.get("id"),
-                    "name": c.get("name", ""),
-                    "phone": c.get("phone") or "—",
-                    "email": c.get("email") or "—",
-                    "loyalty_points": c.get("loyalty_points", 0),
-                }
-                for c in custs
-            ])
-        except Exception:
-            pass
+    def _on_data_loaded(self, payload: Dict[str, Any]):
+        self._is_loading = False
+        self.page_header.lbl_sub.configure(text=getattr(self, "_default_sub", ""), text_color=Theme.TEXT_MUTED)
+        dash = payload.get("dash") or {}
+        self.card_today_tx.update_value(str(dash.get("today_transactions", 0)))
+        self.card_today_rev.update_value(f"₹{dash.get('today_revenue', 0):,.2f}")
+        self.card_total_bills.update_value(str(dash.get("total_bills_generated", 0)))
+        self.card_pending.update_value(str(dash.get("pending_payments", 0)))
+
+        rows = [
+            {**r, "total_amount": f"₹{r.get('total_amount', 0):,.2f}"}
+            for r in dash.get("recent_sales", [])
+        ]
+        self.tbl_tx.set_data(rows)
+
+        for w in self.sec_pending_bills.body.winfo_children():
+            w.destroy()
+        pending_rows = [r for r in dash.get("recent_sales", []) if str(r.get("payment_status", "")).lower() not in ("paid", "refunded")]
+        if not pending_rows:
+            ctk.CTkLabel(self.sec_pending_bills.body, text="All recent counter invoices are paid and settled.", font=accessibility_manager.get_font(11), text_color=Theme.SUCCESS_TEXT).pack(pady=8)
+        else:
+            for p in pending_rows[:5]:
+                rf = ctk.CTkFrame(self.sec_pending_bills.body, fg_color=Theme.BG_MUTED, corner_radius=6)
+                rf.pack(fill="x", pady=2)
+                ctk.CTkLabel(rf, text=f"{p.get('invoice_number')} • {p.get('customer_name')} (₹{p.get('total_amount', 0):,.2f})", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=10, pady=5)
+                StatusBadge(rf, text="Pending", variant="pending").pack(side="right", padx=8, pady=4)
+
+        self.available_batches = payload.get("batches") or []
+        self._render_catalog_list()
+
+        custs = payload.get("customers") or []
+        self.tbl_customers.set_data([
+            {
+                "id": c.get("id"),
+                "name": c.get("name", ""),
+                "phone": c.get("phone") or "—",
+                "email": c.get("email") or "—",
+                "loyalty_points": c.get("loyalty_points", 0),
+            }
+            for c in custs
+        ])

@@ -2,6 +2,7 @@ import customtkinter as ctk
 from typing import Dict, Any, List, Optional, Callable
 from app.ui.theme import Theme
 from app.ui.accessibility import accessibility_manager
+from app.ui.common.async_task import run_in_background
 from app.ui.components import (
     StatCard,
     DataTable,
@@ -226,56 +227,75 @@ class PharmacistView(ctk.CTkFrame):
         self.tbl_recent_sales.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
 
     def load_data(self):
-        try:
-            metrics = self.api_client.get_pharmacist_dashboard()
-            self.card_pending.update_value(str(metrics.get("pending_prescriptions", 0)))
-            self.card_verified.update_value(str(metrics.get("verified_prescriptions", 0)))
-            disp_today = metrics.get("dispensed_today", metrics.get("dispensed_prescriptions", 0))
-            self.card_dispensed.update_value(
-                str(disp_today),
-                subtitle=f"Total dispensed: {metrics.get('dispensed_prescriptions', 0)}"
-            )
-            self.card_low_stock.update_value(
-                str(metrics.get("low_stock_alerts", 0)),
-                subtitle=f"Near expiry (30d): {metrics.get('near_expiry_batches', 0)}"
-            )
+        if getattr(self, "_is_loading", False):
+            return
+        self._is_loading = True
+        self._default_sub = getattr(self, "_default_sub", self.page_header.lbl_sub.cget("text"))
+        self.page_header.lbl_sub.configure(text="Syncing clinical verification queue & dispensary stock...", text_color=Theme.TEXT_MUTED)
+        status_f = self.cmb_status_filter.get()
 
-            self.tbl_recent_sales.set_data([
-                {**s, "total_amount": f"₹{s.get('total_amount', 0):,.2f}"}
-                for s in metrics.get("recent_sales", [])
-            ])
-            self.tbl_availability.set_data(metrics.get("medicine_availability", []))
+        def _fetch():
+            return {
+                "metrics": self.api_client.get_pharmacist_dashboard(),
+                "rxs": self.api_client.list_pharmacist_prescriptions(status=status_f),
+            }
 
-            # Render activity & expiry cards
-            for w in self.sec_dispensing.body.winfo_children():
-                w.destroy()
-            disp_rows = metrics.get("recent_dispensing", [])
-            if not disp_rows:
-                ctk.CTkLabel(self.sec_dispensing.body, text="No dispensing activity recorded yet.", font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED).pack(pady=12)
-            else:
-                for d in disp_rows[:6]:
-                    r = ctk.CTkFrame(self.sec_dispensing.body, fg_color=Theme.BG_MUTED, corner_radius=6)
-                    r.pack(fill="x", pady=3)
-                    ctk.CTkLabel(r, text=f"{d['rx_number']} • {d['patient_name']} ({d['doctor_name']})", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=10, pady=6)
-                    StatusBadge(r, text=d["status"], variant=d["status"]).pack(side="right", padx=8, pady=4)
+        run_in_background(_fetch, on_success=self._on_data_loaded, on_error=self._on_data_error, widget=self)
 
-            for w in self.sec_near_expiry.body.winfo_children():
-                w.destroy()
-            exp_rows = metrics.get("near_expiry_list", [])
-            if not exp_rows:
-                ctk.CTkLabel(self.sec_near_expiry.body, text="No batches nearing expiration within 30 days.", font=accessibility_manager.get_font(11), text_color=Theme.SUCCESS_TEXT).pack(pady=12)
-            else:
-                for b in exp_rows[:6]:
-                    r = ctk.CTkFrame(self.sec_near_expiry.body, fg_color=Theme.BG_MUTED, corner_radius=6)
-                    r.pack(fill="x", pady=3)
-                    ctk.CTkLabel(r, text=f"{b['medicine_name']} ({b['batch_number']}) • {b['quantity']} units", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=10, pady=6)
-                    StatusBadge(r, text=f"Exp {b['expiry_date']}", variant="warning").pack(side="right", padx=8, pady=4)
+    def _on_data_error(self, exc: Exception):
+        self._is_loading = False
+        self.page_header.lbl_sub.configure(
+            text=f"Clinical sync error: {str(exc).replace('RuntimeError: ', '')}",
+            text_color=Theme.DANGER_TEXT,
+        )
 
-            status_f = self.cmb_status_filter.get()
-            rxs = self.api_client.list_pharmacist_prescriptions(status=status_f)
-            self.tbl_queue.set_data(rxs)
-        except Exception:
-            pass
+    def _on_data_loaded(self, payload: Dict[str, Any]):
+        self._is_loading = False
+        self.page_header.lbl_sub.configure(text=getattr(self, "_default_sub", ""), text_color=Theme.TEXT_MUTED)
+        metrics = payload.get("metrics") or {}
+        self.card_pending.update_value(str(metrics.get("pending_prescriptions", 0)))
+        self.card_verified.update_value(str(metrics.get("verified_prescriptions", 0)))
+        disp_today = metrics.get("dispensed_today", metrics.get("dispensed_prescriptions", 0))
+        self.card_dispensed.update_value(
+            str(disp_today),
+            subtitle=f"Total dispensed: {metrics.get('dispensed_prescriptions', 0)}"
+        )
+        self.card_low_stock.update_value(
+            str(metrics.get("low_stock_alerts", 0)),
+            subtitle=f"Near expiry (30d): {metrics.get('near_expiry_batches', 0)}"
+        )
+
+        self.tbl_recent_sales.set_data([
+            {**s, "total_amount": f"₹{s.get('total_amount', 0):,.2f}"}
+            for s in metrics.get("recent_sales", [])
+        ])
+        self.tbl_availability.set_data(metrics.get("medicine_availability", []))
+
+        for w in self.sec_dispensing.body.winfo_children():
+            w.destroy()
+        disp_rows = metrics.get("recent_dispensing", [])
+        if not disp_rows:
+            ctk.CTkLabel(self.sec_dispensing.body, text="No dispensing activity recorded yet.", font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED).pack(pady=12)
+        else:
+            for d in disp_rows[:6]:
+                r = ctk.CTkFrame(self.sec_dispensing.body, fg_color=Theme.BG_MUTED, corner_radius=6)
+                r.pack(fill="x", pady=3)
+                ctk.CTkLabel(r, text=f"{d['rx_number']} • {d['patient_name']} ({d['doctor_name']})", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=10, pady=6)
+                StatusBadge(r, text=d["status"], variant=d["status"]).pack(side="right", padx=8, pady=4)
+
+        for w in self.sec_near_expiry.body.winfo_children():
+            w.destroy()
+        exp_rows = metrics.get("near_expiry_list", [])
+        if not exp_rows:
+            ctk.CTkLabel(self.sec_near_expiry.body, text="No batches nearing expiration within 30 days.", font=accessibility_manager.get_font(11), text_color=Theme.SUCCESS_TEXT).pack(pady=12)
+        else:
+            for b in exp_rows[:6]:
+                r = ctk.CTkFrame(self.sec_near_expiry.body, fg_color=Theme.BG_MUTED, corner_radius=6)
+                r.pack(fill="x", pady=3)
+                ctk.CTkLabel(r, text=f"{b['medicine_name']} ({b['batch_number']}) • {b['quantity']} units", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=10, pady=6)
+                StatusBadge(r, text=f"Exp {b['expiry_date']}", variant="warning").pack(side="right", padx=8, pady=4)
+
+        self.tbl_queue.set_data(payload.get("rxs") or [])
 
     def _on_select_rx(self, row: Dict[str, Any]):
         self.selected_rx = row

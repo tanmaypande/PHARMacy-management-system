@@ -2,6 +2,7 @@ import customtkinter as ctk
 from typing import Dict, Any, List, Optional, Callable
 from app.ui.theme import Theme
 from app.ui.accessibility import accessibility_manager
+from app.ui.common.async_task import run_in_background
 from app.ui.components import (
     StatCard,
     ChartCard,
@@ -313,47 +314,64 @@ class SuperAdminView(ctk.CTkFrame):
         ).pack(anchor="e", pady=(8, 4))
 
     def load_data(self):
-        try:
-            analytics = self.api_client.get_super_admin_analytics()
-            metrics = analytics.get("summary", {})
-            self.card_total_p.update_value(str(metrics.get("total_registered_pharmacies", 0)))
-            self.card_active_p.update_value(str(metrics.get("active_pharmacies", 0)))
-            self.card_users.update_value(str(metrics.get("total_system_users", 0)))
-            self.card_tx.update_value(str(metrics.get("total_system_transactions", 0)))
-            self.card_rev.update_value(f"₹{metrics.get('system_wide_revenue', 0):,.2f}")
+        if getattr(self, "_is_loading", False):
+            return
+        self._is_loading = True
+        self._default_sub = self._default_sub if hasattr(self, "_default_sub") else self.page_header.lbl_sub.cget("text")
+        self.page_header.lbl_sub.configure(text="Syncing platform analytics & tenant records...", text_color=Theme.TEXT_MUTED)
 
-            reg_parts = [f"{s['plan']}: {s['count']}" for s in metrics.get("registration_stats", [])]
-            self.lbl_reg_stats.configure(
-                text=f"System Inventory: {metrics.get('total_system_medicines', 0)} active formulations  |  {metrics.get('total_system_stock_units', 0):,} stock units  |  Active Plans: {', '.join(reg_parts) or 'N/A'}"
-            )
+        def _fetch():
+            return {
+                "analytics": self.api_client.get_super_admin_analytics(),
+                "pharmacies": self.api_client.list_pharmacies(),
+                "subs": self.api_client.list_subscriptions(),
+                "tickets": self.api_client.list_support_tickets(),
+                "logs": self.api_client.get_super_admin_audit_logs(),
+                "settings": self.api_client.get_global_settings(),
+            }
 
-            self._render_charts(analytics)
-            self._render_recent_and_health(analytics, metrics)
+        run_in_background(_fetch, on_success=self._on_data_loaded, on_error=self._on_data_error, widget=self)
 
-            perf_rows = [{**r, "revenue": f"₹{r.get('revenue', 0):,.2f}"} for r in analytics.get("pharmacy_performance", [])]
-            self.tbl_analytics.set_data(perf_rows)
+    def _on_data_error(self, exc: Exception):
+        self._is_loading = False
+        self.page_header.lbl_sub.configure(
+            text=f"Error loading platform console: {str(exc).replace('RuntimeError: ', '')}",
+            text_color=Theme.DANGER_TEXT,
+        )
 
-            pharmacies = self.api_client.list_pharmacies()
-            self.tbl_pharmacies.set_data(pharmacies)
+    def _on_data_loaded(self, payload: Dict[str, Any]):
+        self._is_loading = False
+        self.page_header.lbl_sub.configure(text=getattr(self, "_default_sub", ""), text_color=Theme.TEXT_MUTED)
+        analytics = payload.get("analytics") or {}
+        metrics = analytics.get("summary", {})
+        self.card_total_p.update_value(str(metrics.get("total_registered_pharmacies", 0)))
+        self.card_active_p.update_value(str(metrics.get("active_pharmacies", 0)))
+        self.card_users.update_value(str(metrics.get("total_system_users", 0)))
+        self.card_tx.update_value(str(metrics.get("total_system_transactions", 0)))
+        self.card_rev.update_value(f"₹{metrics.get('system_wide_revenue', 0):,.2f}")
 
-            subs = self.api_client.list_subscriptions()
-            self.tbl_subs.set_data(subs)
+        reg_parts = [f"{s['plan']}: {s['count']}" for s in metrics.get("registration_stats", [])]
+        self.lbl_reg_stats.configure(
+            text=f"System Inventory: {metrics.get('total_system_medicines', 0)} active formulations  |  {metrics.get('total_system_stock_units', 0):,} stock units  |  Active Plans: {', '.join(reg_parts) or 'N/A'}"
+        )
 
-            tickets = self.api_client.list_support_tickets()
-            self.tbl_tickets.set_data(tickets)
+        self._render_charts(analytics)
+        self._render_recent_and_health(analytics, metrics)
 
-            logs = self.api_client.get_super_admin_audit_logs()
-            self.tbl_audit.set_data(logs)
+        perf_rows = [{**r, "revenue": f"₹{r.get('revenue', 0):,.2f}"} for r in analytics.get("pharmacy_performance", [])]
+        self.tbl_analytics.set_data(perf_rows)
+        self.tbl_pharmacies.set_data(payload.get("pharmacies") or [])
+        self.tbl_subs.set_data(payload.get("subs") or [])
+        self.tbl_tickets.set_data(payload.get("tickets") or [])
+        self.tbl_audit.set_data(payload.get("logs") or [])
 
-            gs = self.api_client.get_global_settings()
-            self.txt_plat_name.delete(0, "end")
-            self.txt_plat_name.insert(0, gs.get("platform_name", "MediCare TQM Pharmacy SaaS"))
-            self.txt_trial_days.delete(0, "end")
-            self.txt_trial_days.insert(0, gs.get("default_trial_days", "30"))
-            self.txt_support_email.delete(0, "end")
-            self.txt_support_email.insert(0, gs.get("support_email", "support@medicare-tqm.io"))
-        except Exception:
-            pass
+        gs = payload.get("settings") or {}
+        self.txt_plat_name.delete(0, "end")
+        self.txt_plat_name.insert(0, gs.get("platform_name", "MediCare TQM Pharmacy SaaS"))
+        self.txt_trial_days.delete(0, "end")
+        self.txt_trial_days.insert(0, gs.get("default_trial_days", "30"))
+        self.txt_support_email.delete(0, "end")
+        self.txt_support_email.insert(0, gs.get("support_email", "support@medicare-tqm.io"))
 
     def _render_charts(self, analytics: Dict[str, Any]):
         reg = analytics.get("registration_growth", [])
