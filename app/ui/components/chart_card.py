@@ -87,9 +87,9 @@ class ChartCard(ctk.CTkFrame):
         self._last_drawer = drawer_fn
         self._last_empty_msg = empty_message
 
+        self._cleanup_canvas()
         for child in self.body.winfo_children():
             child.destroy()
-        self._mpl_canvas = None
 
         palette = {
             "bg": Theme.resolve(Theme.BG_CARD),
@@ -123,13 +123,48 @@ class ChartCard(ctk.CTkFrame):
             ).pack(expand=True)
             return
 
+        if not self.winfo_exists() or not self.body.winfo_exists():
+            return
+
         fig.tight_layout(pad=1.2)
+        prev_focus = self.focus_get()
         canvas = FigureCanvasTkAgg(fig, master=self.body)
         canvas.draw()
         widget = canvas.get_tk_widget()
-        widget.configure(background=palette["bg"], highlightthickness=0)
+        widget.configure(background=palette["bg"], highlightthickness=0, takefocus=0)
         widget.pack(fill="both", expand=True)
+        # Prevent Matplotlib's FigureCanvasTk from holding keyboard focus across view transitions
+        try:
+            target_focus = prev_focus if (prev_focus and prev_focus.winfo_exists() and prev_focus is not widget) else self.winfo_toplevel()
+            target_focus.focus_set()
+        except Exception:
+            pass
         self._mpl_canvas = canvas
+
+    def _cleanup_canvas(self):
+        canvas = getattr(self, "_mpl_canvas", None)
+        if canvas is None:
+            return
+        try:
+            tkc = getattr(canvas, "_tkcanvas", None)
+            if tkc is not None and tkc.winfo_exists():
+                for aid_attr in ("_idle_draw_id", "_event_loop_id"):
+                    aid = getattr(canvas, aid_attr, None)
+                    if aid:
+                        try:
+                            tkc.after_cancel(aid)
+                        except Exception:
+                            pass
+            fig = getattr(canvas, "figure", None)
+            if fig is not None:
+                fig.clear()
+        except Exception:
+            pass
+        self._mpl_canvas = None
+
+    def destroy(self):
+        self._cleanup_canvas()
+        super().destroy()
 
     def refresh_theme(self):
         if self._last_drawer:
