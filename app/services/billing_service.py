@@ -141,7 +141,9 @@ class BillingService:
                 )
 
             raw_unit_price = item_data.get("unit_price")
-            if raw_unit_price is not None:
+            if str(sale_data.get("_actor_role", "")).lower() == "cashier":
+                unit_price = batch.selling_price
+            elif raw_unit_price is not None:
                 unit_price = Decimal(str(raw_unit_price))
             else:
                 unit_price = batch.selling_price
@@ -154,6 +156,7 @@ class BillingService:
             )
             running_subtotal += item_subtotal
 
+            prev_qty = int(batch.quantity)
             batch.quantity -= qty
 
             sale_items_to_create.append({
@@ -166,6 +169,7 @@ class BillingService:
                 "unit_price": unit_price,
                 "quantity": qty,
                 "subtotal": item_subtotal,
+                "previous_quantity": prev_qty,
                 "balance_after": batch.quantity,
             })
 
@@ -258,9 +262,13 @@ class BillingService:
                 movement_type="SALE",
                 quantity_change=-item_dict["quantity"],
                 balance_after=item_dict["balance_after"],
+                previous_quantity=item_dict.get("previous_quantity"),
+                batch_number=item_dict["batch_number"],
+                reference_number=invoice_number,
                 reason=f"Counter Sale {invoice_number}",
                 performed_by=cashier_name,
                 pharmacy_id=inferred_pharmacy_id,
+                auto_commit=False,
             )
 
         db.commit()

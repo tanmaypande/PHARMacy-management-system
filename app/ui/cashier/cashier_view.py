@@ -58,10 +58,11 @@ class CashierView(ctk.CTkFrame):
             self,
             title=f"Cashier POS — {pharm_name}",
             subtitle=f"Operator: {cashier_name} • Fast counter checkout, barcode entry & receipts",
-            primary_text="New Bill / Clear Cart",
-            primary_command=self._reset_pos,
+            primary_text="+ Create New Bill",
+            primary_command=self._create_new_bill,
             on_refresh=self.load_data,
         )
+        self.page_header.add_secondary_button("Transaction History", lambda: self.tabview.set("My Transaction History"), width=136)
         self.page_header.grid(row=0, column=0, sticky="ew", padx=20, pady=(14, 8))
 
         # 2. 4 Cashier KPI Cards
@@ -171,9 +172,22 @@ class CashierView(ctk.CTkFrame):
         self.tbl_customers = DataTable(tab, columns=cols, actions=actions, show_search=True, search_placeholder="Find customer by name or phone...")
         self.tbl_customers.grid(row=1, column=0, sticky="nsew", padx=10, pady=(4, 10))
 
-    def _reset_pos(self):
+    def _create_new_bill(self):
+        self.tabview.set("Point of Sale Register")
         if hasattr(self, "pos_panel"):
             self.pos_panel.clear_bill()
+            run_in_background(
+                lambda: (self.api_client.get_next_invoice_number() or {}).get("invoice_number"),
+                on_success=lambda inv: inv and self.pos_panel.lbl_invoice_no.configure(text=inv) if self.winfo_exists() else None,
+                widget=self,
+            )
+            try:
+                self.pos_panel.entry_pos_search.focus_set()
+            except Exception:
+                pass
+
+    def _reset_pos(self):
+        self._create_new_bill()
 
     def _view_sale_receipt(self, row: Dict[str, Any]):
         s_id = row.get("id")

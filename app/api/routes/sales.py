@@ -60,6 +60,7 @@ def create_sale(
 ):
     p_id = resolve_tenant_pharmacy_id(current_user)
     payload = sale_in.model_dump()
+    payload["_actor_role"] = normalize_role(current_user.role)
     if not payload.get("cashier_name") or payload["cashier_name"] == "Pharmacist":
         payload["cashier_name"] = current_user.full_name or current_user.username
     try:

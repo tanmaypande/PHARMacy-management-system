@@ -17,20 +17,33 @@ class StockMovementRepository:
         balance_after: int,
         reason: str,
         performed_by: str,
-        pharmacy_id: Optional[uuid.UUID] = None
+        pharmacy_id: Optional[uuid.UUID] = None,
+        previous_quantity: Optional[int] = None,
+        batch_number: Optional[str] = None,
+        supplier_name: Optional[str] = None,
+        reference_number: Optional[str] = None,
+        auto_commit: bool = True,
     ) -> StockMovement:
+        prev_q = previous_quantity if previous_quantity is not None else max(0, balance_after - quantity_change)
         movement = StockMovement(
             pharmacy_id=pharmacy_id,
             batch_id=batch_id,
             movement_type=movement_type,
             quantity_change=quantity_change,
+            previous_quantity=prev_q,
             balance_after=balance_after,
+            batch_number=batch_number,
+            supplier_name=supplier_name,
+            reference_number=reference_number,
             reason=reason,
-            performed_by=performed_by
+            performed_by=performed_by,
         )
         self.db.add(movement)
-        self.db.commit()
-        self.db.refresh(movement)
+        if auto_commit:
+            self.db.commit()
+            self.db.refresh(movement)
+        else:
+            self.db.flush()
         return movement
 
     def list_movements(

@@ -163,16 +163,18 @@ class POSCheckoutPanel(ctk.CTkFrame):
         right_card = SectionCard(
             self,
             title="2. Current Bill Cart & Settlement",
-            subtitle="Adjust quantities, discount, GST, tender & save invoice",
+            subtitle="Adjust quantities, discount, GST, tender & complete payment",
         )
         right_card.grid(row=1, column=1, sticky="nsew", padx=(4, 6), pady=(0, 6))
+        right_card.body.grid_rowconfigure(0, weight=1)
+        right_card.body.grid_columnconfigure(0, weight=1)
 
-        self.cart_scroll = ctk.CTkScrollableFrame(right_card.body, fg_color=Theme.BG_MUTED, corner_radius=8)
-        self.cart_scroll.pack(fill="both", expand=True, pady=(0, 8))
+        self.cart_scroll = ctk.CTkScrollableFrame(right_card.body, fg_color=Theme.BG_MUTED, corner_radius=8, height=130)
+        self.cart_scroll.grid(row=0, column=0, sticky="nsew", pady=(0, 8))
 
         # Discount, Tax & Payment Row
         calc_frame = ctk.CTkFrame(right_card.body, fg_color=Theme.BG_MUTED, corner_radius=8)
-        calc_frame.pack(fill="x", pady=(0, 8))
+        calc_frame.grid(row=1, column=0, sticky="ew", pady=(0, 6))
         calc_frame.grid_columnconfigure((0, 1, 2, 3), weight=1)
 
         # Discount %
@@ -221,7 +223,7 @@ class POSCheckoutPanel(ctk.CTkFrame):
 
         # Totals Summary Ribbon
         tot_box = ctk.CTkFrame(right_card.body, fg_color="transparent")
-        tot_box.pack(fill="x", pady=(0, 6))
+        tot_box.grid(row=2, column=0, sticky="ew", pady=(0, 4))
         self.lbl_subtotal_info = ctk.CTkLabel(
             tot_box,
             text="Subtotal: ₹0.00  |  Disc: -₹0.00  |  GST: +₹0.00",
@@ -241,7 +243,7 @@ class POSCheckoutPanel(ctk.CTkFrame):
         self.lbl_net_total.pack(side="right")
 
         bal_box = ctk.CTkFrame(right_card.body, fg_color="transparent")
-        bal_box.pack(fill="x", pady=(0, 6))
+        bal_box.grid(row=3, column=0, sticky="ew", pady=(0, 4))
         self.lbl_balance_info = ctk.CTkLabel(
             bal_box,
             text="Remaining Balance: ₹0.00   •   Change Returned: ₹0.00",
@@ -258,31 +260,49 @@ class POSCheckoutPanel(ctk.CTkFrame):
             text_color=Theme.DANGER_TEXT,
             anchor="w",
         )
-        self.lbl_pos_status.pack(fill="x", pady=(0, 6))
+        self.lbl_pos_status.grid(row=4, column=0, sticky="ew", pady=(0, 4))
 
-        # Action Buttons Row (Save Bill prominent + Preview / PDF / Print / Clear / Cancel)
+        # Primary Payment / Save Action Row
         act_row = ctk.CTkFrame(right_card.body, fg_color="transparent")
-        act_row.pack(fill="x")
+        act_row.grid(row=5, column=0, sticky="ew", pady=(0, 5))
 
         self.btn_save_bill = ctk.CTkButton(
             act_row,
             text="💾 Save Bill",
-            height=40,
+            height=38,
             corner_radius=Theme.RADIUS_BUTTON,
             fg_color=Theme.PRIMARY,
             hover_color=Theme.PRIMARY_HOVER,
             text_color="#FFFFFF",
-            font=accessibility_manager.get_font(13, weight="bold"),
+            font=accessibility_manager.get_font(12, weight="bold"),
             cursor="hand2",
             command=self.save_bill,
         )
-        self.btn_save_bill.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.btn_save_bill.pack(side="left", fill="x", expand=True, padx=(0, 5))
+
+        self.btn_complete_payment = ctk.CTkButton(
+            act_row,
+            text="✓ Complete Payment",
+            height=38,
+            corner_radius=Theme.RADIUS_BUTTON,
+            fg_color=Theme.SUCCESS_TEXT,
+            hover_color="#059669",
+            text_color="#FFFFFF",
+            font=accessibility_manager.get_font(12, weight="bold"),
+            cursor="hand2",
+            command=self.complete_payment,
+        )
+        self.btn_complete_payment.pack(side="left", fill="x", expand=True, padx=(5, 0))
+
+        # Secondary Utilities Row: Preview, Print Invoice, Download PDF, Clear Bill, Cancel Bill
+        util_row = ctk.CTkFrame(right_card.body, fg_color="transparent")
+        util_row.grid(row=6, column=0, sticky="ew")
 
         self.btn_preview = ctk.CTkButton(
-            act_row,
+            util_row,
             text="Preview",
-            width=80,
-            height=40,
+            width=72,
+            height=32,
             corner_radius=Theme.RADIUS_BUTTON,
             fg_color=Theme.SECONDARY,
             hover_color=Theme.SECONDARY_HOVER,
@@ -290,27 +310,13 @@ class POSCheckoutPanel(ctk.CTkFrame):
             font=accessibility_manager.get_font(11, weight="bold"),
             command=self._preview_invoice,
         )
-        self.btn_preview.pack(side="left", padx=3)
-
-        self.btn_pdf = ctk.CTkButton(
-            act_row,
-            text="PDF",
-            width=64,
-            height=40,
-            corner_radius=Theme.RADIUS_BUTTON,
-            fg_color=Theme.SECONDARY,
-            hover_color=Theme.SECONDARY_HOVER,
-            text_color=Theme.SECONDARY_TEXT,
-            font=accessibility_manager.get_font(11, weight="bold"),
-            command=self._download_pdf,
-        )
-        self.btn_pdf.pack(side="left", padx=3)
+        self.btn_preview.pack(side="left", padx=(0, 4))
 
         self.btn_print = ctk.CTkButton(
-            act_row,
-            text="Print",
-            width=68,
-            height=40,
+            util_row,
+            text="Print Invoice",
+            width=96,
+            height=32,
             corner_radius=Theme.RADIUS_BUTTON,
             fg_color=Theme.SECONDARY,
             hover_color=Theme.SECONDARY_HOVER,
@@ -320,25 +326,25 @@ class POSCheckoutPanel(ctk.CTkFrame):
         )
         self.btn_print.pack(side="left", padx=3)
 
-        self.btn_clear = ctk.CTkButton(
-            act_row,
-            text="Clear",
-            width=64,
-            height=40,
+        self.btn_pdf = ctk.CTkButton(
+            util_row,
+            text="Download PDF",
+            width=102,
+            height=32,
             corner_radius=Theme.RADIUS_BUTTON,
             fg_color=Theme.SECONDARY,
             hover_color=Theme.SECONDARY_HOVER,
-            text_color=Theme.TEXT_MUTED,
+            text_color=Theme.SECONDARY_TEXT,
             font=accessibility_manager.get_font(11, weight="bold"),
-            command=self.clear_bill,
+            command=self._download_pdf,
         )
-        self.btn_clear.pack(side="left", padx=3)
+        self.btn_pdf.pack(side="left", padx=3)
 
         self.btn_cancel = ctk.CTkButton(
-            act_row,
-            text="Cancel",
-            width=68,
-            height=40,
+            util_row,
+            text="Cancel Bill",
+            width=82,
+            height=32,
             corner_radius=Theme.RADIUS_BUTTON,
             fg_color=Theme.DANGER_BG,
             hover_color="#FCA5A5",
@@ -346,7 +352,21 @@ class POSCheckoutPanel(ctk.CTkFrame):
             font=accessibility_manager.get_font(11, weight="bold"),
             command=self._confirm_cancel_bill,
         )
-        self.btn_cancel.pack(side="left", padx=(3, 0))
+        self.btn_cancel.pack(side="right", padx=(4, 0))
+
+        self.btn_clear = ctk.CTkButton(
+            util_row,
+            text="Clear Bill",
+            width=76,
+            height=32,
+            corner_radius=Theme.RADIUS_BUTTON,
+            fg_color=Theme.SECONDARY,
+            hover_color=Theme.SECONDARY_HOVER,
+            text_color=Theme.TEXT_MUTED,
+            font=accessibility_manager.get_font(11, weight="bold"),
+            command=self.clear_bill,
+        )
+        self.btn_clear.pack(side="right", padx=3)
 
         self._render_cart()
 
@@ -751,6 +771,18 @@ class POSCheckoutPanel(ctk.CTkFrame):
         except Exception as exc:
             self.lbl_pos_status.configure(text=f"Print error: {exc}", text_color=Theme.DANGER_TEXT)
 
+    def complete_payment(self):
+        if not self.cart_items:
+            self.lbl_pos_status.configure(text="Add at least one medicine before completing payment.", text_color=Theme.DANGER_TEXT)
+            return
+        totals = self._compute_totals()
+        if totals["paid"] < totals["grand"]:
+            self.entry_paid.delete(0, "end")
+            self.entry_paid.insert(0, f"{totals['grand']:.2f}")
+            self._paid_manually_edited = False
+            self._recalc_totals(update_paid_default=False)
+        self.save_bill()
+
     def save_bill(self):
         if self._is_submitting:
             return
@@ -794,6 +826,7 @@ class POSCheckoutPanel(ctk.CTkFrame):
 
         self._is_submitting = True
         self.btn_save_bill.configure(state="disabled", text="Saving Bill...")
+        self.btn_complete_payment.configure(state="disabled")
         self.lbl_pos_status.configure(text="Committing bill & deducting stock...", text_color=Theme.TEXT_MUTED)
 
         run_in_background(
@@ -806,10 +839,11 @@ class POSCheckoutPanel(ctk.CTkFrame):
     def _on_save_success(self, created_sale: Dict[str, Any]):
         self._is_submitting = False
         self.btn_save_bill.configure(state="normal", text="💾 Save Bill")
+        self.btn_complete_payment.configure(state="normal")
         self.last_saved_sale = created_sale
         self.clear_bill()
         self.lbl_pos_status.configure(
-            text=f"✓ Bill {created_sale.get('invoice_number')} saved successfully (Total ₹{float(created_sale.get('total_amount', 0)):.2f}).",
+            text=f"✓ Bill {created_sale.get('invoice_number')} saved & inventory updated (Total ₹{float(created_sale.get('total_amount', 0)):.2f}).",
             text_color=Theme.SUCCESS_TEXT,
         )
         if self.on_sale_saved:
@@ -818,5 +852,6 @@ class POSCheckoutPanel(ctk.CTkFrame):
     def _on_save_error(self, exc: Exception):
         self._is_submitting = False
         self.btn_save_bill.configure(state="normal", text="💾 Save Bill")
+        self.btn_complete_payment.configure(state="normal")
         clean_err = str(exc).replace("RuntimeError: ", "")
         self.lbl_pos_status.configure(text=f"⚠ {clean_err}", text_color=Theme.DANGER_TEXT)
