@@ -78,6 +78,11 @@ class User(Base):
         nullable=True,
         doc="Phone number"
     )
+    address: Mapped[Optional[str]] = mapped_column(
+        Text,
+        nullable=True,
+        doc="Optional residential or workplace address"
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,

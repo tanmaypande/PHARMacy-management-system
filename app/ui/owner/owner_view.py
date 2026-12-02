@@ -68,6 +68,7 @@ class OwnerView(ctk.CTkFrame):
             primary_command=lambda: self._nav("sales"),
             on_refresh=self.load_data,
         )
+        self.page_header.add_secondary_button("+ Employee", lambda: self._nav("users", open_add=True), width=102)
         self.page_header.add_secondary_button("+ Expense", self._open_expense_modal, width=96)
         self.page_header.add_secondary_button("+ Product", lambda: self._nav("medicines", open_add=True), width=94)
         self.page_header.add_secondary_button("+ Supplier", lambda: self._nav("suppliers", open_add=True), width=94)
@@ -166,7 +167,7 @@ class OwnerView(ctk.CTkFrame):
         self.sec_low = SectionCard(feeds_wrap, title="Low Stock Alerts", subtitle="Items at or below reorder level", action_text="Inventory", action_command=lambda: self._nav("inventory"))
         self.sec_exp = SectionCard(feeds_wrap, title="Near Expiry Medicines", subtitle="Batches expiring within 30 days", action_text="Batches", action_command=lambda: self._nav("inventory"))
         self.sec_po = SectionCard(feeds_wrap, title="Recent Purchases", subtitle="Inbound wholesale purchase orders", action_text="Purchases", action_command=lambda: self._nav("purchases"))
-        self.sec_staff = SectionCard(feeds_wrap, title="Employee Activity", subtitle="Latest staff actions", action_text="Audit Log", action_command=lambda: self.tabview.set("Employee Activity"))
+        self.sec_staff = SectionCard(feeds_wrap, title="Employee Activity", subtitle="Latest staff actions", action_text="Manage Staff", action_command=lambda: self._nav("users"))
         self.sec_out = SectionCard(feeds_wrap, title="Outstanding Payments", subtitle="Pending bills & open PO commitments", action_text="P&L", action_command=lambda: self.tabview.set("Profit & Loss Statement"))
 
         self._feeds_grid = ResponsiveGrid(

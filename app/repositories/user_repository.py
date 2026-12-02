@@ -1,6 +1,6 @@
 from typing import Optional, List
 from sqlalchemy.orm import Session
-from sqlalchemy import select
+from sqlalchemy import select, func
 from app.models.user import User
 import uuid
 
@@ -13,7 +13,11 @@ class UserRepository:
         return self.db.get(User, user_id)
 
     def get_by_username(self, username: str) -> Optional[User]:
-        stmt = select(User).where(User.username == username)
+        stmt = select(User).where(func.lower(User.username) == username.strip().lower())
+        return self.db.scalars(stmt).first()
+
+    def get_by_email(self, email: str) -> Optional[User]:
+        stmt = select(User).where(func.lower(User.email) == email.strip().lower())
         return self.db.scalars(stmt).first()
 
     def list_users(self, skip: int = 0, limit: int = 100) -> List[User]:

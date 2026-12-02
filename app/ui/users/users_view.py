@@ -4,6 +4,7 @@ Allows Super Admin (system-wide) or Pharmacy Owner (pharmacy-scoped) to provisio
 assign permitted roles, edit user details, initiate secure password resets (must_change_password),
 toggle active status, and monitor scoped user activity audit logs.
 """
+import re
 from typing import Optional, Dict, Any, List, Callable
 import customtkinter as ctk
 from app.client.api_client import APIClient
@@ -11,6 +12,7 @@ from app.ui.theme import Theme
 from app.ui.accessibility.accessibility_manager import accessibility_manager
 from app.ui.common.async_task import run_in_background
 from app.ui.components.data_table import DataTable
+from app.ui.components.dialogs import DetailModal
 
 
 class ForceChangePasswordModal(ctk.CTkToplevel):
@@ -168,15 +170,29 @@ class ResetPasswordModal(ctk.CTkToplevel):
 
 
 class UserModal(ctk.CTkToplevel):
+    """Scrollable Employee & User Registration / Edit Modal with pinned Save, Reset & Cancel footer."""
+
+    ROLE_DISPLAY_TO_KEY = {
+        "Pharmacist": "pharmacist",
+        "Cashier": "cashier",
+        "Inventory Manager": "inventory_manager",
+        "Customer": "customer",
+        "Owner": "owner",
+        "Supplier": "supplier",
+        "Super Admin": "super_admin",
+    }
+    KEY_TO_DISPLAY = {v: k for k, v in ROLE_DISPLAY_TO_KEY.items()}
+
     def __init__(self, master, api_client: APIClient, user_row: Optional[Dict[str, Any]] = None, on_success=None):
         super().__init__(master)
         self.api_client = api_client
         self.user_row = user_row
         self.on_success = on_success
+        self._username_manually_edited = False
 
-        self.title("Edit User / Employee" if user_row else "Provision New Staff / Stakeholder Account")
-        self.geometry("470x520")
-        self.resizable(False, False)
+        self.title("Edit Employee / User" if user_row else "Register New Employee")
+        self.geometry("540x640")
+        self.minsize(480, 520)
         Theme.style_modal(self)
         self.grab_set()
 
@@ -184,141 +200,264 @@ class UserModal(ctk.CTkToplevel):
         self._build_form()
 
     def _build_form(self):
-        container = ctk.CTkFrame(self, fg_color="transparent")
-        container.pack(fill="both", expand=True, padx=24, pady=20)
+        self.grid_rowconfigure(1, weight=1)
+        self.grid_columnconfigure(0, weight=1)
 
+        # Header
+        hdr = ctk.CTkFrame(self, fg_color="transparent")
+        hdr.grid(row=0, column=0, sticky="ew", padx=22, pady=(16, 6))
         ctk.CTkLabel(
-            container,
-            text="Update Staff / User Account" if self.user_row else "Create User Account",
-            font=accessibility_manager.get_font(16, weight="bold"),
-            text_color=Theme.TEXT_MAIN
+            hdr,
+            text="Update Employee Details" if self.user_row else "Employee Registration",
+            font=accessibility_manager.get_font(17, weight="bold"),
+            text_color=Theme.TEXT_MAIN,
+        ).pack(anchor="w")
+        ctk.CTkLabel(
+            hdr,
+            text="Scoped strictly to your pharmacy • Password is encrypted via bcrypt/PBKDF2",
+            font=accessibility_manager.get_font(11),
+            text_color=Theme.TEXT_MUTED,
         ).pack(anchor="w")
 
-        ctk.CTkLabel(
-            container,
-            text="Permissions strictly enforce data isolation to your pharmacy",
-            font=accessibility_manager.get_font(11),
-            text_color=Theme.TEXT_MUTED
-        ).pack(anchor="w", pady=(0, 12))
+        # Scrollable Form Fields
+        scroll = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        scroll.grid(row=1, column=0, sticky="nsew", padx=18, pady=4)
+        scroll.grid_columnconfigure((0, 1), weight=1)
 
-        ctk.CTkLabel(container, text="Login Username *", font=accessibility_manager.get_font(12, weight="bold")).pack(anchor="w")
-        self.entry_username = ctk.CTkEntry(container, placeholder_text="e.g. jdoe_pharmacist", height=34, **Theme.input_style())
-        self.entry_username.pack(fill="x", pady=(2, 8))
+        def _lbl(text, r, c, colspan=1):
+            ctk.CTkLabel(
+                scroll,
+                text=text,
+                font=accessibility_manager.get_font(11, weight="bold"),
+                text_color=Theme.TEXT_MAIN,
+            ).grid(row=r, column=c, columnspan=colspan, sticky="w", padx=6, pady=(6, 2))
+
+        def _ent(placeholder, r, c, colspan=1, val=None, show=None):
+            e = ctk.CTkEntry(
+                scroll,
+                placeholder_text=placeholder,
+                height=34,
+                show=show,
+                **Theme.input_style(),
+                font=accessibility_manager.get_font(12),
+            )
+            e.grid(row=r, column=c, columnspan=colspan, sticky="ew", padx=6, pady=(0, 4))
+            if val:
+                e.insert(0, str(val))
+            return e
+
+        _lbl("Full Name *", 0, 0)
+        _lbl("Login Username *", 0, 1)
+        self.entry_name = _ent("e.g. Dr. Ananya Patel", 1, 0, val=(self.user_row or {}).get("full_name"))
+        self.entry_username = _ent("e.g. ananya_pharm", 1, 1, val=(self.user_row or {}).get("username"))
         if self.user_row:
-            self.entry_username.insert(0, self.user_row.get("username", ""))
             self.entry_username.configure(state="disabled")
+        else:
+            self.entry_name.bind("<KeyRelease>", self._auto_suggest_username)
+            self.entry_username.bind("<KeyRelease>", lambda _e: setattr(self, "_username_manually_edited", bool(self.entry_username.get().strip())))
 
-        ctk.CTkLabel(container, text="Full Staff Name *", font=accessibility_manager.get_font(12, weight="bold")).pack(anchor="w")
-        self.entry_name = ctk.CTkEntry(container, placeholder_text="e.g. John Doe, PharmD", height=34, **Theme.input_style())
-        self.entry_name.pack(fill="x", pady=(2, 8))
-        if self.user_row:
-            self.entry_name.insert(0, self.user_row.get("full_name", ""))
+        _lbl("Email Address *", 2, 0)
+        _lbl("Mobile Number *", 2, 1)
+        self.entry_email = _ent("staff@pharmacy.com", 3, 0, val=(self.user_row or {}).get("email"))
+        self.entry_phone = _ent("+91 98765 43210", 3, 1, val=(self.user_row or {}).get("phone"))
 
-        ctk.CTkLabel(container, text="Email", font=accessibility_manager.get_font(12, weight="bold")).pack(anchor="w")
-        self.entry_email = ctk.CTkEntry(container, placeholder_text="staff@pharmacy.com", height=34, **Theme.input_style())
-        self.entry_email.pack(fill="x", pady=(2, 8))
-        if self.user_row and self.user_row.get("email"):
-            self.entry_email.insert(0, self.user_row["email"])
-
-        ctk.CTkLabel(container, text="Phone", font=accessibility_manager.get_font(12, weight="bold")).pack(anchor="w")
-        self.entry_phone = ctk.CTkEntry(container, placeholder_text="+91 ...", height=34, **Theme.input_style())
-        self.entry_phone.pack(fill="x", pady=(2, 8))
-        if self.user_row and self.user_row.get("phone"):
-            self.entry_phone.insert(0, self.user_row["phone"])
-
-        if not self.user_row:
-            ctk.CTkLabel(container, text="Initial Password *", font=accessibility_manager.get_font(12, weight="bold")).pack(anchor="w")
-            self.entry_pass = ctk.CTkEntry(container, placeholder_text="••••••••", show="•", height=34, **Theme.input_style())
-            self.entry_pass.pack(fill="x", pady=(2, 8))
-
-        ctk.CTkLabel(container, text="System Role & Authority *", font=accessibility_manager.get_font(12, weight="bold")).pack(anchor="w")
+        _lbl("Employee Role *", 4, 0)
+        _lbl("Account Status *", 4, 1)
         cur = self.api_client.current_user or {}
         current_role = str(cur.get("role", "owner")).lower()
-        roles_choices = (
-            ["super_admin", "owner", "pharmacist", "inventory_manager", "cashier", "supplier", "customer"]
+        roles_display = (
+            ["Pharmacist", "Cashier", "Inventory Manager", "Customer", "Owner", "Supplier", "Super Admin"]
             if current_role == "super_admin"
-            else ["pharmacist", "cashier", "inventory_manager", "customer"]
+            else ["Pharmacist", "Cashier", "Inventory Manager", "Customer"]
         )
-        cur_target_role = str((self.user_row or {}).get("role", "pharmacist")).lower()
-        self.role_var = ctk.StringVar(value=cur_target_role if cur_target_role in roles_choices else roles_choices[0])
+        cur_target_role = self.KEY_TO_DISPLAY.get(str((self.user_row or {}).get("role", "pharmacist")).lower(), "Pharmacist")
+        self.role_var = ctk.StringVar(value=cur_target_role if cur_target_role in roles_display else roles_display[0])
         self.role_opt = ctk.CTkOptionMenu(
-            container,
+            scroll,
             variable=self.role_var,
-            values=roles_choices,
+            values=roles_display,
             height=34,
             **Theme.option_menu_style(),
+            font=accessibility_manager.get_font(12),
         )
-        self.role_opt.pack(fill="x", pady=(2, 10))
+        self.role_opt.grid(row=5, column=0, sticky="ew", padx=6, pady=(0, 4))
         if self.user_row and self.user_row.get("username") == cur.get("username"):
             self.role_opt.configure(state="disabled")
 
-        self.lbl_err = ctk.CTkLabel(container, text="", text_color=Theme.DANGER_TEXT, font=accessibility_manager.get_font(11))
-        self.lbl_err.pack(anchor="w", pady=(0, 6))
+        self.status_var = ctk.StringVar(
+            value="Active" if (self.user_row is None or self.user_row.get("is_active", True)) else "Inactive"
+        )
+        self.status_opt = ctk.CTkOptionMenu(
+            scroll,
+            variable=self.status_var,
+            values=["Active", "Inactive"],
+            height=34,
+            **Theme.option_menu_style(),
+            font=accessibility_manager.get_font(12),
+        )
+        self.status_opt.grid(row=5, column=1, sticky="ew", padx=6, pady=(0, 4))
 
-        btn_box = ctk.CTkFrame(container, fg_color="transparent")
-        btn_box.pack(fill="x")
+        next_row = 6
+        if not self.user_row:
+            _lbl("Password * (min 6 chars)", next_row, 0)
+            _lbl("Confirm Password *", next_row, 1)
+            self.entry_pass = _ent("••••••••", next_row + 1, 0, show="•")
+            self.entry_confirm_pass = _ent("••••••••", next_row + 1, 1, show="•")
+            next_row += 2
+
+        _lbl("Address (Optional)", next_row, 0, colspan=2)
+        self.entry_address = _ent("Residential or dispensary branch address", next_row + 1, 0, colspan=2, val=(self.user_row or {}).get("address"))
+
+        # Fixed Bottom Footer (Status + Save Employee / Reset Form / Cancel)
+        footer = ctk.CTkFrame(self, fg_color=Theme.BG_CARD, corner_radius=0, border_width=1, border_color=Theme.BORDER)
+        footer.grid(row=2, column=0, sticky="ew")
+
+        self.lbl_err = ctk.CTkLabel(footer, text="", text_color=Theme.DANGER_TEXT, font=accessibility_manager.get_font(11, weight="bold"), anchor="w", wraplength=490)
+        self.lbl_err.pack(fill="x", padx=20, pady=(8, 4))
+
+        btn_box = ctk.CTkFrame(footer, fg_color="transparent")
+        btn_box.pack(fill="x", padx=20, pady=(0, 14))
 
         self.btn_save = ctk.CTkButton(
             btn_box,
-            text="Save Changes" if self.user_row else "Create User",
-            height=36,
+            text="Save Changes" if self.user_row else "Save Employee",
+            height=38,
             fg_color=Theme.PRIMARY,
-            command=self._save
+            hover_color=Theme.PRIMARY_HOVER,
+            text_color="#FFFFFF",
+            font=accessibility_manager.get_font(13, weight="bold"),
+            cursor="hand2",
+            command=self._save,
         )
         self.btn_save.pack(side="left", fill="x", expand=True, padx=(0, 6))
+
+        if not self.user_row:
+            ctk.CTkButton(
+                btn_box,
+                text="Reset Form",
+                width=100,
+                height=38,
+                fg_color=Theme.SECONDARY,
+                hover_color=Theme.SECONDARY_HOVER,
+                text_color=Theme.SECONDARY_TEXT,
+                font=accessibility_manager.get_font(12, weight="bold"),
+                command=self._reset_form,
+            ).pack(side="left", padx=4)
 
         ctk.CTkButton(
             btn_box,
             text="Cancel",
-            height=36,
+            width=86,
+            height=38,
             fg_color=Theme.SECONDARY,
+            hover_color=Theme.SECONDARY_HOVER,
             text_color=Theme.SECONDARY_TEXT,
-            command=self.destroy
+            font=accessibility_manager.get_font(12),
+            command=self.destroy,
         ).pack(side="right", padx=(6, 0))
+
+    def _auto_suggest_username(self, _event=None):
+        if self._username_manually_edited or self.user_row:
+            return
+        raw = self.entry_name.get().strip().lower()
+        slug = re.sub(r"[^a-z0-9]+", "_", raw).strip("_")[:24]
+        self.entry_username.delete(0, "end")
+        if slug:
+            self.entry_username.insert(0, slug)
+
+    def _reset_form(self):
+        self._username_manually_edited = False
+        for ent in (self.entry_name, self.entry_username, self.entry_email, self.entry_phone, self.entry_address):
+            ent.delete(0, "end")
+        if hasattr(self, "entry_pass"):
+            self.entry_pass.delete(0, "end")
+            self.entry_confirm_pass.delete(0, "end")
+        self.role_var.set("Pharmacist")
+        self.status_var.set("Active")
+        self.lbl_err.configure(text="")
 
     def _save(self):
         n = self.entry_name.get().strip()
-        e = self.entry_email.get().strip() or None
-        ph = self.entry_phone.get().strip() or None
-        r = self.role_var.get()
+        e = self.entry_email.get().strip()
+        ph = self.entry_phone.get().strip()
+        addr = self.entry_address.get().strip() or None
+        r = self.ROLE_DISPLAY_TO_KEY.get(self.role_var.get(), "pharmacist")
+        is_act = self.status_var.get() == "Active"
+
+        if not n:
+            self.lbl_err.configure(text="Full Name is required.", text_color=Theme.DANGER_TEXT)
+            return
+        if e and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", e):
+            self.lbl_err.configure(text="Please enter a valid Email Address.", text_color=Theme.DANGER_TEXT)
+            return
+        if ph and len(re.sub(r"\D", "", ph)) < 7:
+            self.lbl_err.configure(text="Mobile Number must contain at least 7 digits.", text_color=Theme.DANGER_TEXT)
+            return
 
         if self.user_row:
-            if not n:
-                self.lbl_err.configure(text="Full Name is required.")
-                return
-            payload = {"full_name": n, "email": e, "phone": ph}
+            payload: Dict[str, Any] = {
+                "full_name": n,
+                "email": e or None,
+                "phone": ph or None,
+                "address": addr,
+                "is_active": is_act,
+            }
             if str(self.user_row.get("role", "")).lower() != r and self.user_row.get("username") != (self.api_client.current_user or {}).get("username"):
                 payload["role"] = r
             self.btn_save.configure(state="disabled", text="Saving...")
+            self.lbl_err.configure(text="Saving changes to database...", text_color=Theme.TEXT_MUTED)
             run_in_background(
                 lambda: self.api_client.update_user(str(self.user_row["id"]), payload),
-                on_success=lambda _: self._on_done(),
-                on_error=lambda err: self._on_err(err),
+                on_success=self._on_done,
+                on_error=self._on_err,
             )
             return
 
         u = self.entry_username.get().strip()
         p = self.entry_pass.get().strip()
-        if not u or not n or not p:
-            self.lbl_err.configure(text="Username, Full Name, and Password are required.")
+        cp = self.entry_confirm_pass.get().strip()
+        if not u or len(u) < 3:
+            self.lbl_err.configure(text="Username must be at least 3 characters.", text_color=Theme.DANGER_TEXT)
+            return
+        if not e:
+            self.lbl_err.configure(text="Email Address is required.", text_color=Theme.DANGER_TEXT)
+            return
+        if not ph:
+            self.lbl_err.configure(text="Mobile Number is required.", text_color=Theme.DANGER_TEXT)
+            return
+        if len(p) < 6:
+            self.lbl_err.configure(text="Password must be at least 6 characters long.", text_color=Theme.DANGER_TEXT)
+            return
+        if p != cp:
+            self.lbl_err.configure(text="Password and Confirm Password do not match.", text_color=Theme.DANGER_TEXT)
             return
 
-        payload = {"username": u, "full_name": n, "email": e, "phone": ph, "password": p, "role": r}
-        self.btn_save.configure(state="disabled", text="Creating...")
+        payload = {
+            "username": u,
+            "full_name": n,
+            "email": e,
+            "phone": ph,
+            "password": p,
+            "role": r,
+            "address": addr,
+            "is_active": is_act,
+        }
+        self.btn_save.configure(state="disabled", text="Saving Employee...")
+        self.lbl_err.configure(text="Saving employee to PostgreSQL...", text_color=Theme.TEXT_MUTED)
         run_in_background(
             lambda: self.api_client.create_user(payload),
-            on_success=lambda _: self._on_done(),
-            on_error=lambda err: self._on_err(err),
+            on_success=self._on_done,
+            on_error=self._on_err,
         )
 
-    def _on_done(self):
+    def _on_done(self, saved_user: Dict[str, Any]):
         if self.on_success:
-            self.on_success()
+            self.on_success(saved_user)
         self.destroy()
 
     def _on_err(self, err):
-        self.btn_save.configure(state="normal", text="Save Changes" if self.user_row else "Create User")
-        self.lbl_err.configure(text=str(err).replace("RuntimeError: ", ""))
+        self.btn_save.configure(state="normal", text="Save Changes" if self.user_row else "Save Employee")
+        self.lbl_err.configure(text=f"⚠ {str(err).replace('RuntimeError: ', '')}", text_color=Theme.DANGER_TEXT)
 
 
 class UsersView(ctk.CTkFrame):
@@ -385,11 +524,13 @@ class UsersView(ctk.CTkFrame):
         self.columns = [
             {"key": "username", "title": "Username", "weight": 2, "align": "w"},
             {"key": "full_name", "title": "Full Name", "weight": 2, "align": "w"},
+            {"key": "email", "title": "Email", "weight": 2, "align": "w"},
+            {"key": "phone", "title": "Mobile", "weight": 2, "align": "w"},
             {"key": "role", "title": "Role", "weight": 2, "align": "center"},
-            {"key": "pharmacy_name", "title": "Pharmacy Scope", "weight": 2, "align": "w"},
             {"key": "status", "title": "Status", "weight": 1, "align": "center", "badge": True},
         ]
         actions = [
+            {"icon": "View", "width": 50, "command": lambda r: self._view_user(r["_raw"])},
             {"icon": "Edit", "width": 50, "command": lambda r: self._open_edit_modal(r["_raw"])},
             {"icon": "Reset PW", "width": 74, "fg_color": Theme.SECONDARY, "text_color": Theme.SECONDARY_TEXT, "command": lambda r: self._reset_password(r["_raw"])},
             {"icon": "Toggle", "width": 62, "fg_color": Theme.WARNING_BG, "text_color": Theme.WARNING_TEXT, "command": self._toggle_user},
@@ -456,6 +597,8 @@ class UsersView(ctk.CTkFrame):
                 "id": u.get("id"),
                 "username": u.get("username", ""),
                 "full_name": u.get("full_name", ""),
+                "email": u.get("email") or "—",
+                "phone": u.get("phone") or "—",
                 "role": role_upper,
                 "pharmacy_name": u.get("pharmacy_name", "Global System"),
                 "status": "Active" if u.get("is_active") else "Disabled",
@@ -463,11 +606,36 @@ class UsersView(ctk.CTkFrame):
             })
         self.table.set_data(rows)
 
+    def _on_employee_saved(self, saved: Dict[str, Any]):
+        self.load_users()
+        self.lbl_count.configure(
+            text=f"✓ Saved employee '{saved.get('full_name') or saved.get('username')}' ({str(saved.get('role', '')).upper()}) to PostgreSQL.",
+            text_color=Theme.SUCCESS_TEXT,
+        )
+
+    def _view_user(self, u: Dict[str, Any]):
+        DetailModal(
+            self.winfo_toplevel(),
+            title=u.get("full_name") or u.get("username", "Employee"),
+            subtitle=f"Role: {str(u.get('role', '')).replace('_', ' ').title()}",
+            data_dict={
+                "Full Name": u.get("full_name") or "—",
+                "Username": u.get("username") or "—",
+                "Role": str(u.get("role", "")).upper(),
+                "Email": u.get("email") or "—",
+                "Mobile": u.get("phone") or "—",
+                "Address": u.get("address") or "—",
+                "Pharmacy Scope": u.get("pharmacy_name") or "Global System",
+                "Status": "Active" if u.get("is_active") else "Disabled",
+                "Last Login": str(u.get("last_login") or "Never"),
+            },
+        )
+
     def _open_add_modal(self):
-        UserModal(self.winfo_toplevel(), self.api_client, on_success=self.load_users)
+        UserModal(self.winfo_toplevel(), self.api_client, on_success=self._on_employee_saved)
 
     def _open_edit_modal(self, user_row: Dict[str, Any]):
-        UserModal(self.winfo_toplevel(), self.api_client, user_row=user_row, on_success=self.load_users)
+        UserModal(self.winfo_toplevel(), self.api_client, user_row=user_row, on_success=self._on_employee_saved)
 
     def _reset_password(self, user_row: Dict[str, Any]):
         ResetPasswordModal(self.winfo_toplevel(), self.api_client, user_row=user_row, on_done=self.load_users)

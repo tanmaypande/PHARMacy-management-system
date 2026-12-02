@@ -31,6 +31,8 @@ class CreateUserRequest(BaseModel):
     pharmacy_id: Optional[str] = None
     email: Optional[str] = None
     phone: Optional[str] = None
+    address: Optional[str] = None
+    is_active: bool = True
 
 
 class UpdateUserRequest(BaseModel):
@@ -39,6 +41,8 @@ class UpdateUserRequest(BaseModel):
     password: Optional[str] = None
     email: Optional[str] = None
     phone: Optional[str] = None
+    address: Optional[str] = None
+    is_active: Optional[bool] = None
 
 
 class AdminResetPasswordRequest(BaseModel):
@@ -136,11 +140,15 @@ def create_user(
             pharmacy_id=str(target_pharmacy_id) if target_pharmacy_id else None,
             email=req.email,
             phone=req.phone,
+            address=req.address,
+            is_active=req.is_active,
             actor_username=current_user.username
         )
         return user
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        msg = str(e)
+        code = status.HTTP_409_CONFLICT if "already exists" in msg.lower() else status.HTTP_400_BAD_REQUEST
+        raise HTTPException(status_code=code, detail=msg)
 
 
 @router.get("/users")

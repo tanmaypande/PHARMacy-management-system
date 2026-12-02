@@ -1,6 +1,7 @@
 """
 Authentication, Session Management & RBAC User Provisioning Service.
 """
+import re
 import secrets
 import uuid
 from typing import Optional, List, Dict, Any, Tuple
@@ -59,6 +60,7 @@ class AuthService:
             "customer_id": str(user.customer_id) if user.customer_id else None,
             "email": user.email,
             "phone": user.phone,
+            "address": getattr(user, "address", None),
             "is_active": user.is_active,
             "must_change_password": bool(getattr(user, "must_change_password", False)),
             "password_reset_at": user.password_reset_at.isoformat() if getattr(user, "password_reset_at", None) else None,
@@ -180,6 +182,17 @@ class AuthService:
         )
         return {"id": str(user.id), "username": user.username, "message": "Password updated successfully."}
 
+    @staticmethod
+    def _validate_contact(email: Optional[str], phone: Optional[str]) -> None:
+        if email:
+            em = email.strip()
+            if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", em):
+                raise ValueError("Invalid email address format.")
+        if phone:
+            digits = re.sub(r"\D", "", phone)
+            if len(digits) < 7 or len(digits) > 15:
+                raise ValueError("Mobile number must contain 7 to 15 digits.")
+
     def create_user(
         self,
         username: str,
@@ -191,27 +204,46 @@ class AuthService:
         customer_id: Optional[str] = None,
         email: Optional[str] = None,
         phone: Optional[str] = None,
+        address: Optional[str] = None,
+        is_active: bool = True,
         actor_username: str = "system"
     ) -> Dict[str, Any]:
-        existing = self.user_repo.get_by_username(username.strip())
+        uname = (username or "").strip()
+        fname = (full_name or "").strip()
+        pw = (password or "").strip()
+        if not uname or len(uname) < 3:
+            raise ValueError("Username must be at least 3 characters.")
+        if not fname:
+            raise ValueError("Full name is required.")
+        if len(pw) < 6:
+            raise ValueError("Password must be at least 6 characters long.")
+
+        self._validate_contact(email, phone)
+
+        existing = self.user_repo.get_by_username(uname)
         if existing:
-            raise ValueError(f"Username '{username}' already exists.")
+            raise ValueError(f"Username '{uname}' already exists.")
+
+        clean_email = email.strip() if email and email.strip() else None
+        if clean_email and self.user_repo.get_by_email(clean_email):
+            raise ValueError(f"Email '{clean_email}' already exists.")
 
         p_id = uuid.UUID(str(pharmacy_id)) if pharmacy_id else None
         s_id = uuid.UUID(str(supplier_id)) if supplier_id else None
         c_id = uuid.UUID(str(customer_id)) if customer_id else None
 
         user = User(
-            username=username.strip(),
-            hashed_password=hash_password(password),
-            full_name=full_name.strip(),
+            username=uname,
+            hashed_password=hash_password(pw),
+            full_name=fname,
             role=role.strip().lower(),
             pharmacy_id=p_id,
             supplier_id=s_id,
             customer_id=c_id,
-            email=email.strip() if email else None,
-            phone=phone.strip() if phone else None,
-            is_active=True
+            email=clean_email,
+            phone=phone.strip() if phone and phone.strip() else None,
+            address=address.strip() if address and address.strip() else None,
+            is_active=bool(is_active),
         )
         created = self.user_repo.create(user)
         self.audit_repo.log_action(
@@ -311,12 +343,26 @@ class AuthService:
         if scoped_pharmacy_id and user.role.lower() in ("super_admin", "owner", "admin") and user.username != actor_username:
             raise ValueError("Access denied: pharmacy owner cannot modify admin/owner roles.")
 
+        self._validate_contact(data.get("email"), data.get("phone"))
         if "full_name" in data and data["full_name"]:
             user.full_name = data["full_name"].strip()
         if "email" in data:
-            user.email = data["email"]
+            new_em = data["email"].strip() if data["email"] and str(data["email"]).strip() else None
+            if new_em:
+                dup = self.user_repo.get_by_email(new_em)
+                if dup and dup.id != user.id:
+                    raise ValueError(f"Email '{new_em}' already exists.")
+            user.email = new_em
         if "phone" in data:
-            user.phone = data["phone"]
+            user.phone = data["phone"].strip() if data["phone"] and str(data["phone"]).strip() else None
+        if "address" in data:
+            user.address = data["address"].strip() if data["address"] and str(data["address"]).strip() else None
+        if "is_active" in data and data["is_active"] is not None:
+            if user.username == actor_username and not bool(data["is_active"]):
+                raise ValueError("Security block: cannot deactivate your own active account.")
+            user.is_active = bool(data["is_active"])
+            if not user.is_active:
+                self.db.query(UserSession).filter(UserSession.user_id == user.id).update({"is_revoked": True})
         if "role" in data and data["role"]:
             new_role = data["role"].strip().lower()
             if user.username == actor_username and new_role != user.role.lower():
