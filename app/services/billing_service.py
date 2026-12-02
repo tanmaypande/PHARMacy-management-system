@@ -61,6 +61,15 @@ class BillingService:
         if not raw_items:
             raise ValueError("Cannot create a bill with no medicine line items.")
 
+        idempotency_key = (sale_data.get("idempotency_key") or "").strip() or None
+        if idempotency_key:
+            dup_stmt = select(Sale).options(joinedload(Sale.items)).where(Sale.idempotency_key == idempotency_key)
+            if pharmacy_id is not None:
+                dup_stmt = dup_stmt.where(Sale.pharmacy_id == pharmacy_id)
+            existing_sale = db.execute(dup_stmt).unique().scalar_one_or_none()
+            if existing_sale:
+                return existing_sale
+
         customer_name = (sale_data.get("customer_name") or "Walk-in Customer").strip()
         customer_phone = (sale_data.get("customer_phone") or "").strip() or None
         payment_method = sale_data.get("payment_method", "Cash")
@@ -171,6 +180,18 @@ class BillingService:
             Decimal("0.01"), rounding=ROUND_HALF_UP
         )
 
+        raw_paid = sale_data.get("amount_paid")
+        if raw_paid is None:
+            amount_paid = grand_total
+        else:
+            amount_paid = Decimal(str(raw_paid)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if amount_paid < Decimal("0.00"):
+                raise ValueError("Amount paid cannot be negative.")
+
+        change_returned = max(Decimal("0.00"), (amount_paid - grand_total).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+        balance_due = max(Decimal("0.00"), (grand_total - amount_paid).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+        payment_status = "Paid" if balance_due == Decimal("0.00") else ("Partial" if amount_paid > Decimal("0.00") else "Pending")
+
         invoice_number = cls.generate_invoice_number(db, pharmacy_id=inferred_pharmacy_id)
 
         customer_id = None
@@ -203,8 +224,12 @@ class BillingService:
             tax_percent=tax_pct,
             tax_amount=tax_amount,
             total_amount=grand_total,
+            amount_paid=amount_paid,
+            balance_due=balance_due,
+            change_returned=change_returned,
             payment_method=payment_method,
-            payment_status="Paid",
+            payment_status=payment_status,
+            idempotency_key=idempotency_key,
             cashier_name=cashier_name,
             notes=notes,
         )

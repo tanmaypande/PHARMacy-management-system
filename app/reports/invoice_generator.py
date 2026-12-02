@@ -60,6 +60,9 @@ class InvoiceGenerator:
         discount_val = float(sale_dict.get("discount_amount", 0))
         tax_val = float(sale_dict.get("tax_amount", 0))
         total_val = float(sale_dict.get("total_amount", 0))
+        paid_val = float(sale_dict.get("amount_paid", total_val) or 0)
+        bal_val = float(sale_dict.get("balance_due", 0) or 0)
+        chg_val = float(sale_dict.get("change_returned", 0) or 0)
 
         lines.extend([
             "-" * 46,
@@ -77,6 +80,9 @@ class InvoiceGenerator:
         lines.extend([
             "=" * 46,
             f"{'GRAND TOTAL:':<28} ₹{total_val:>15.2f}",
+            f"{'Amount Paid:':<28} ₹{paid_val:>15.2f}",
+            f"{'Change Returned:':<28} ₹{chg_val:>15.2f}",
+            f"{'Balance Due:':<28} ₹{bal_val:>15.2f}",
             f"{'Payment Tendered:':<28} {payment_method:>16}",
             "=" * 46,
             "        THANK YOU FOR TRUSTING MEDICARE       ",

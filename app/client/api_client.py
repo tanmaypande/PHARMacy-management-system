@@ -187,6 +187,11 @@ class APIClient:
         res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
+    def get_next_invoice_number(self) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/sales/next-invoice-number"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
     def get_available_batches_for_sale(self, medicine_id: Optional[str] = None) -> List[Dict[str, Any]]:
         url = f"{self.base_url}/api/v1/sales/batches/available"
         if medicine_id:

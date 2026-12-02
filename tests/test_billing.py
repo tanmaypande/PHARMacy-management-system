@@ -211,3 +211,66 @@ def test_today_summary_kpis(client):
     assert "today_bills_count" in data
     assert "today_units_dispensed" in data
     assert data["today_bills_count"] >= 1
+
+
+def test_next_invoice_number_endpoint(client):
+    res = client.get("/api/v1/sales/next-invoice-number")
+    assert res.status_code == 200, res.text
+    inv = res.json().get("invoice_number", "")
+    assert inv.startswith("INV-")
+
+
+def test_pos_idempotency_and_tender_settlement(client, setup_test_medicines_and_batches):
+    data = setup_test_medicines_and_batches
+    valid_batch_id = data["valid_batch_id"]
+    idem_key = f"pos-key-{uuid.uuid4().hex[:12]}"
+
+    # Partial payment test: 2 * 15.50 = 31.00, paid 20.00 -> balance 11.00, status Partial
+    payload = {
+        "customer_name": "POS Settlement Patient",
+        "payment_method": "UPI",
+        "discount_percent": 0.0,
+        "tax_percent": 0.0,
+        "amount_paid": 20.00,
+        "idempotency_key": idem_key,
+        "items": [{"batch_id": valid_batch_id, "quantity": 2, "unit_price": 15.50}],
+    }
+    res1 = client.post("/api/v1/sales", json=payload)
+    assert res1.status_code == 201, res1.text
+    sale1 = res1.json()
+    assert float(sale1["total_amount"]) == 31.00
+    assert float(sale1["amount_paid"]) == 20.00
+    assert float(sale1["balance_due"]) == 11.00
+    assert float(sale1["change_returned"]) == 0.00
+    assert sale1["payment_status"] == "Partial"
+
+    # Retry with the exact same idempotency_key -> must return the SAME sale without deducting stock again
+    res2 = client.post("/api/v1/sales", json=payload)
+    assert res2.status_code == 201, res2.text
+    sale2 = res2.json()
+    assert sale2["id"] == sale1["id"]
+    assert sale2["invoice_number"] == sale1["invoice_number"]
+
+    # Change returned test: 2 * 15.50 = 31.00, paid 50.00 -> change 19.00, balance 0.00, status Paid
+    res_change = client.post(
+        "/api/v1/sales",
+        json={
+            "customer_name": "Cash Change Patient",
+            "payment_method": "Cash",
+            "amount_paid": 50.00,
+            "items": [{"batch_id": valid_batch_id, "quantity": 2, "unit_price": 15.50}],
+        },
+    )
+    assert res_change.status_code == 201, res_change.text
+    ch = res_change.json()
+    assert float(ch["change_returned"]) == 19.00
+    assert float(ch["balance_due"]) == 0.00
+    assert ch["payment_status"] == "Paid"
+
+    # Stock started at 100 in this fixture; 2 + 2 = 4 deducted total -> 96 remaining (idempotent retry didn't deduct)
+    db = SessionLocal()
+    try:
+        batch = db.query(MedicineBatch).filter_by(id=uuid.UUID(valid_batch_id)).first()
+        assert batch.quantity == 96
+    finally:
+        db.close()

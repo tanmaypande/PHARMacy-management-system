@@ -111,7 +111,31 @@ class Sale(Base):
         String(20),
         nullable=False,
         default="Paid",
-        doc="Payment state: Paid, Pending, Refunded"
+        doc="Payment state: Paid, Partial, Pending, Refunded"
+    )
+    amount_paid: Mapped[Decimal] = mapped_column(
+        Numeric(10, 2),
+        nullable=False,
+        default=Decimal("0.00"),
+        doc="Amount tendered/paid by customer"
+    )
+    balance_due: Mapped[Decimal] = mapped_column(
+        Numeric(10, 2),
+        nullable=False,
+        default=Decimal("0.00"),
+        doc="Remaining unpaid balance if partial/credit"
+    )
+    change_returned: Mapped[Decimal] = mapped_column(
+        Numeric(10, 2),
+        nullable=False,
+        default=Decimal("0.00"),
+        doc="Change returned when cash/tender exceeds grand total"
+    )
+    idempotency_key: Mapped[Optional[str]] = mapped_column(
+        String(64),
+        nullable=True,
+        index=True,
+        doc="Client draft key preventing duplicate bill submission and double stock deduction"
     )
     cashier_name: Mapped[str] = mapped_column(
         String(100),

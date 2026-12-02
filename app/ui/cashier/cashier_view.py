@@ -4,6 +4,7 @@ from app.ui.theme import Theme
 from app.ui.accessibility import accessibility_manager
 from app.ui.common.async_task import run_in_background
 from app.ui.billing.billing_view import CustomerReceiptModal
+from app.ui.billing.pos_panel import POSCheckoutPanel
 from app.ui.components import (
     StatCard,
     DataTable,
@@ -26,8 +27,6 @@ class CashierView(ctk.CTkFrame):
         super().__init__(parent, fg_color=Theme.BG_APP)
         self.api_client = api_client
         self.initial_tab = initial_tab
-        self.available_batches: List[Dict[str, Any]] = []
-        self.cart_items: List[Dict[str, Any]] = []
         self._kpi_grid: Optional[ResponsiveGrid] = None
 
         self._build_ui()
@@ -110,117 +109,28 @@ class CashierView(ctk.CTkFrame):
     def _build_pos_tab(self):
         tab = self.tab_pos
         tab.grid_rowconfigure(0, weight=1)
-        tab.grid_columnconfigure(0, weight=6)
-        tab.grid_columnconfigure(1, weight=5)
+        tab.grid_columnconfigure(0, weight=1)
 
-        # Left Pane: Barcode / Product Search & Quick-Add Catalog
-        left_card = SectionCard(tab, title="Product & Barcode Search", subtitle="Type medicine name, generic, SKU or batch lot (Enter adds top match)")
-        left_card.grid(row=0, column=0, sticky="nsew", padx=(8, 5), pady=8)
-
-        search_row = ctk.CTkFrame(left_card.body, fg_color="transparent")
-        search_row.pack(fill="x", pady=(0, 8))
-
-        self.entry_pos_search = ctk.CTkEntry(
-            search_row,
-            placeholder_text="Scan barcode / search medicine name, SKU, or batch...",
-            height=36,
-            corner_radius=Theme.RADIUS_INPUT,
-            fg_color=Theme.BG_INPUT,
-            border_color=Theme.BORDER,
-            font=accessibility_manager.get_font(12)
+        self.pos_panel = POSCheckoutPanel(
+            tab,
+            self.api_client,
+            on_sale_saved=self._on_pos_sale_saved,
+            on_preview_sale=lambda d: CustomerReceiptModal(self.winfo_toplevel(), d),
+            can_discount=self._can_apply_discount(),
         )
-        self.entry_pos_search.pack(side="left", fill="x", expand=True, padx=(0, 6))
-        self.entry_pos_search.bind("<KeyRelease>", lambda _e: self._render_catalog_list())
-        self.entry_pos_search.bind("<Return>", lambda _e: self._add_top_search_match())
+        self.pos_panel.grid(row=0, column=0, sticky="nsew", padx=4, pady=4)
 
-        ctk.CTkButton(
-            search_row,
-            text="Clear",
-            width=60,
-            height=36,
-            corner_radius=Theme.RADIUS_BUTTON,
-            fg_color=Theme.SECONDARY,
-            hover_color=Theme.SECONDARY_HOVER,
-            text_color=Theme.SECONDARY_TEXT,
-            font=accessibility_manager.get_font(11, weight="bold"),
-            command=self._clear_pos_search
-        ).pack(side="right")
+    @property
+    def available_batches(self) -> List[Dict[str, Any]]:
+        return self.pos_panel.available_batches if hasattr(self, "pos_panel") else []
 
-        self.catalog_scroll = ctk.CTkScrollableFrame(left_card.body, fg_color="transparent")
-        self.catalog_scroll.pack(fill="both", expand=True)
+    @property
+    def cart_items(self) -> List[Dict[str, Any]]:
+        return self.pos_panel.cart_items if hasattr(self, "pos_panel") else []
 
-        # Right Pane: Customer + Cart + Discount/Tax + Checkout
-        right_card = SectionCard(tab, title="Active Bill & Checkout", subtitle="Adjust quantities, payment method & print receipt")
-        right_card.grid(row=0, column=1, sticky="nsew", padx=(5, 8), pady=8)
-
-        # Customer + Payment Row
-        cust_row = ctk.CTkFrame(right_card.body, fg_color="transparent")
-        cust_row.pack(fill="x", pady=(0, 8))
-        cust_row.grid_columnconfigure((0, 1, 2), weight=1)
-
-        self.entry_cust_name = ctk.CTkEntry(cust_row, placeholder_text="Customer Name", height=32, **Theme.input_style(), font=accessibility_manager.get_font(11))
-        self.entry_cust_name.grid(row=0, column=0, sticky="ew", padx=(0, 4))
-        self.entry_cust_name.insert(0, "Walk-in Patient")
-
-        self.entry_cust_phone = ctk.CTkEntry(cust_row, placeholder_text="Phone (optional)", height=32, **Theme.input_style(), font=accessibility_manager.get_font(11))
-        self.entry_cust_phone.grid(row=0, column=1, sticky="ew", padx=4)
-
-        self.payment_var = ctk.StringVar(value="Cash")
-        self.opt_payment = ctk.CTkOptionMenu(
-            cust_row,
-            variable=self.payment_var,
-            values=["Cash", "UPI / Digital", "Credit Card", "Debit Card", "Insurance"],
-            height=32,
-            **Theme.option_menu_style(),
-            font=accessibility_manager.get_font(11)
-        )
-        self.opt_payment.grid(row=0, column=2, sticky="ew", padx=(4, 0))
-
-        # Cart Scroll
-        self.cart_scroll = ctk.CTkScrollableFrame(right_card.body, fg_color=Theme.BG_MUTED, corner_radius=8)
-        self.cart_scroll.pack(fill="both", expand=True, pady=(0, 8))
-
-        # Totals & Discount/Tax Box
-        adj_row = ctk.CTkFrame(right_card.body, fg_color="transparent")
-        adj_row.pack(fill="x", pady=(0, 6))
-
-        ctk.CTkLabel(adj_row, text="Disc %:", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left")
-        self.entry_disc = ctk.CTkEntry(adj_row, width=54, height=30, fg_color=Theme.BG_INPUT, border_color=Theme.BORDER, font=accessibility_manager.get_font(11))
-        self.entry_disc.pack(side="left", padx=(4, 12))
-        self.entry_disc.insert(0, "0")
-        self.entry_disc.bind("<KeyRelease>", lambda _e: self._recalc_totals())
-        if not self._can_apply_discount():
-            self.entry_disc.configure(state="disabled")
-
-        ctk.CTkLabel(adj_row, text="GST / Tax %:", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left")
-        self.entry_tax = ctk.CTkEntry(adj_row, width=54, height=30, fg_color=Theme.BG_INPUT, border_color=Theme.BORDER, font=accessibility_manager.get_font(11))
-        self.entry_tax.pack(side="left", padx=(4, 8))
-        self.entry_tax.insert(0, "0")
-        self.entry_tax.bind("<KeyRelease>", lambda _e: self._recalc_totals())
-
-        self.lbl_net_total = ctk.CTkLabel(adj_row, text="Payable: ₹0.00", font=accessibility_manager.get_font(15, weight="bold"), text_color=Theme.PRIMARY)
-        self.lbl_net_total.pack(side="right")
-
-        self.lbl_subtotal_info = ctk.CTkLabel(right_card.body, text="Subtotal: ₹0.00  |  Discount: -₹0.00  |  Tax: +₹0.00", font=accessibility_manager.get_font(10), text_color=Theme.TEXT_MUTED, anchor="e")
-        self.lbl_subtotal_info.pack(fill="x", pady=(0, 6))
-
-        self.lbl_pos_status = ctk.CTkLabel(right_card.body, text="", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.DANGER_TEXT, anchor="w")
-        self.lbl_pos_status.pack(fill="x", pady=(0, 4))
-
-        self.btn_checkout = ctk.CTkButton(
-            right_card.body,
-            text="Complete Sale & Generate Invoice",
-            height=40,
-            corner_radius=Theme.RADIUS_BUTTON,
-            fg_color=Theme.PRIMARY,
-            hover_color=Theme.PRIMARY_HOVER,
-            text_color="#FFFFFF",
-            font=accessibility_manager.get_font(13, weight="bold"),
-            cursor="hand2",
-            command=self._complete_sale
-        )
-        self.btn_checkout.pack(fill="x")
-        self._render_cart()
+    def _on_pos_sale_saved(self, sale: Dict[str, Any]):
+        self.load_data()
+        CustomerReceiptModal(self.winfo_toplevel(), sale)
 
     def _build_history_tab(self):
         tab = self.tab_history
@@ -261,206 +171,9 @@ class CashierView(ctk.CTkFrame):
         self.tbl_customers = DataTable(tab, columns=cols, actions=actions, show_search=True, search_placeholder="Find customer by name or phone...")
         self.tbl_customers.grid(row=1, column=0, sticky="nsew", padx=10, pady=(4, 10))
 
-    def _clear_pos_search(self):
-        self.entry_pos_search.delete(0, "end")
-        self._render_catalog_list()
-
     def _reset_pos(self):
-        self.cart_items.clear()
-        self.entry_cust_name.delete(0, "end")
-        self.entry_cust_name.insert(0, "Walk-in Patient")
-        self.entry_cust_phone.delete(0, "end")
-        self.entry_disc.configure(state="normal")
-        self.entry_disc.delete(0, "end")
-        self.entry_disc.insert(0, "0")
-        if not self._can_apply_discount():
-            self.entry_disc.configure(state="disabled")
-        self.entry_tax.delete(0, "end")
-        self.entry_tax.insert(0, "0")
-        self.lbl_pos_status.configure(text="")
-        self._render_cart()
-        self._recalc_totals()
-
-    def _filtered_batches(self) -> List[Dict[str, Any]]:
-        q = self.entry_pos_search.get().strip().lower() if hasattr(self, "entry_pos_search") else ""
-        res = []
-        for b in self.available_batches:
-            if b.get("is_expired") or int(b.get("quantity", 0)) <= 0:
-                continue
-            if not q:
-                res.append(b)
-            else:
-                hay = " ".join([
-                    str(b.get("medicine_name", "")),
-                    str(b.get("medicine_code", "")),
-                    str(b.get("batch_number", "")),
-                ]).lower()
-                if q in hay:
-                    res.append(b)
-        return res[:35]
-
-    def _render_catalog_list(self):
-        for w in self.catalog_scroll.winfo_children():
-            w.destroy()
-        items = self._filtered_batches()
-        if not items:
-            ctk.CTkLabel(self.catalog_scroll, text="No active non-expired stock matching your search.", font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED).pack(pady=24)
-            return
-        for b in items:
-            row = ctk.CTkFrame(self.catalog_scroll, fg_color=Theme.BG_MUTED, corner_radius=8)
-            row.pack(fill="x", pady=3, padx=2)
-
-            info = ctk.CTkFrame(row, fg_color="transparent")
-            info.pack(side="left", fill="x", expand=True, padx=10, pady=6)
-            ctk.CTkLabel(
-                info,
-                text=f"{b.get('medicine_name', 'Medicine')} ({b.get('medicine_code') or 'SKU'})",
-                font=accessibility_manager.get_font(11, weight="bold"),
-                text_color=Theme.TEXT_MAIN,
-                anchor="w"
-            ).pack(fill="x")
-            ctk.CTkLabel(
-                info,
-                text=f"Lot: {b.get('batch_number')}  •  Exp: {b.get('expiry_date')}  •  Avail: {b.get('quantity')}u",
-                font=accessibility_manager.get_font(10),
-                text_color=Theme.TEXT_MUTED,
-                anchor="w"
-            ).pack(fill="x")
-
-            right = ctk.CTkFrame(row, fg_color="transparent")
-            right.pack(side="right", padx=8, pady=6)
-            ctk.CTkLabel(
-                right,
-                text=f"₹{float(b.get('selling_price', 0)):.2f}",
-                font=accessibility_manager.get_font(12, weight="bold"),
-                text_color=Theme.PRIMARY
-            ).pack(side="left", padx=(0, 8))
-            ctk.CTkButton(
-                right,
-                text="+ Add",
-                width=58,
-                height=28,
-                corner_radius=6,
-                fg_color=Theme.PRIMARY,
-                hover_color=Theme.PRIMARY_HOVER,
-                font=accessibility_manager.get_font(11, weight="bold"),
-                command=lambda batch=b: self._add_batch_to_cart(batch)
-            ).pack(side="right")
-
-    def _add_top_search_match(self):
-        matches = self._filtered_batches()
-        if matches:
-            self._add_batch_to_cart(matches[0])
-
-    def _add_batch_to_cart(self, b: Dict[str, Any]):
-        self.lbl_pos_status.configure(text="")
-        bid = str(b["id"])
-        avail = int(b.get("quantity", 0))
-        price = float(b.get("selling_price", 0))
-        existing = next((it for it in self.cart_items if it["batch_id"] == bid), None)
-        if existing:
-            if existing["quantity"] + 1 > avail:
-                self.lbl_pos_status.configure(text=f"Only {avail} units available in batch {b.get('batch_number')}.", text_color=Theme.DANGER_TEXT)
-                return
-            existing["quantity"] += 1
-            existing["subtotal"] = round(existing["quantity"] * existing["unit_price"], 2)
-        else:
-            self.cart_items.append({
-                "batch_id": bid,
-                "medicine_name": b.get("medicine_name", "Medicine"),
-                "batch_number": b.get("batch_number", ""),
-                "expiry_date": str(b.get("expiry_date", "")),
-                "quantity": 1,
-                "max_qty": avail,
-                "unit_price": price,
-                "subtotal": round(price, 2),
-            })
-        self._render_cart()
-        self._recalc_totals()
-
-    def _step_cart_qty(self, idx: int, delta: int):
-        if not (0 <= idx < len(self.cart_items)):
-            return
-        it = self.cart_items[idx]
-        new_q = it["quantity"] + delta
-        if new_q <= 0:
-            self.cart_items.pop(idx)
-        elif new_q > it["max_qty"]:
-            self.lbl_pos_status.configure(text=f"Max stock for {it['batch_number']} is {it['max_qty']}.", text_color=Theme.DANGER_TEXT)
-            return
-        else:
-            it["quantity"] = new_q
-            it["subtotal"] = round(new_q * it["unit_price"], 2)
-        self._render_cart()
-        self._recalc_totals()
-
-    def _render_cart(self):
-        for w in self.cart_scroll.winfo_children():
-            w.destroy()
-        if not self.cart_items:
-            ctk.CTkLabel(self.cart_scroll, text="Cart is empty. Click '+ Add' on any medicine lot.", font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED).pack(pady=28)
-            return
-        for idx, it in enumerate(self.cart_items):
-            r = ctk.CTkFrame(self.cart_scroll, fg_color=Theme.BG_CARD, corner_radius=6, border_width=1, border_color=Theme.BORDER)
-            r.pack(fill="x", padx=6, pady=3)
-            ctk.CTkLabel(r, text=f"{it['medicine_name']}\n{it['batch_number']} • ₹{it['unit_price']:.2f}", font=accessibility_manager.get_font(10, weight="bold"), text_color=Theme.TEXT_MAIN, justify="left", anchor="w").pack(side="left", padx=8, pady=5)
-
-            ctrl = ctk.CTkFrame(r, fg_color="transparent")
-            ctrl.pack(side="right", padx=6, pady=4)
-            ctk.CTkButton(ctrl, text="−", width=24, height=24, fg_color=Theme.SECONDARY, text_color=Theme.SECONDARY_TEXT, command=lambda i=idx: self._step_cart_qty(i, -1)).pack(side="left", padx=2)
-            ctk.CTkLabel(ctrl, text=str(it["quantity"]), width=26, font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left")
-            ctk.CTkButton(ctrl, text="+", width=24, height=24, fg_color=Theme.SECONDARY, text_color=Theme.SECONDARY_TEXT, command=lambda i=idx: self._step_cart_qty(i, 1)).pack(side="left", padx=2)
-            ctk.CTkLabel(ctrl, text=f"₹{it['subtotal']:.2f}", width=66, anchor="e", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.PRIMARY).pack(side="left", padx=(6, 4))
-
-    def _recalc_totals(self):
-        sub = sum(it["subtotal"] for it in self.cart_items)
-        try:
-            d_pct = max(0.0, min(100.0, float(self.entry_disc.get().strip() or 0)))
-        except ValueError:
-            d_pct = 0.0
-        try:
-            t_pct = max(0.0, min(50.0, float(self.entry_tax.get().strip() or 0)))
-        except ValueError:
-            t_pct = 0.0
-        d_amt = round(sub * (d_pct / 100.0), 2)
-        taxable = max(0.0, sub - d_amt)
-        t_amt = round(taxable * (t_pct / 100.0), 2)
-        net = round(taxable + t_amt, 2)
-        self.lbl_subtotal_info.configure(text=f"Subtotal: ₹{sub:,.2f}  |  Discount: -₹{d_amt:,.2f}  |  Tax: +₹{t_amt:,.2f}")
-        self.lbl_net_total.configure(text=f"Payable: ₹{net:,.2f}")
-
-    def _complete_sale(self):
-        if not self.cart_items:
-            self.lbl_pos_status.configure(text="Add at least one medicine lot before completing the sale.", text_color=Theme.DANGER_TEXT)
-            return
-        try:
-            disc_pct = float(self.entry_disc.get().strip() or 0) if self._can_apply_discount() else 0.0
-            tax_pct = float(self.entry_tax.get().strip() or 0)
-        except ValueError:
-            self.lbl_pos_status.configure(text="Invalid discount or tax value.", text_color=Theme.DANGER_TEXT)
-            return
-
-        user = self.api_client.current_user or {}
-        payload = {
-            "customer_name": self.entry_cust_name.get().strip() or "Walk-in Patient",
-            "customer_phone": self.entry_cust_phone.get().strip() or None,
-            "payment_method": self.payment_var.get(),
-            "discount_percent": disc_pct,
-            "tax_percent": tax_pct,
-            "cashier_name": user.get("full_name") or user.get("username") or "Cashier",
-            "items": [
-                {"batch_id": it["batch_id"], "quantity": it["quantity"], "unit_price": it["unit_price"]}
-                for it in self.cart_items
-            ],
-        }
-        try:
-            sale = self.api_client.create_sale(payload)
-            self._reset_pos()
-            self.lbl_pos_status.configure(text=f"✓ Invoice {sale.get('invoice_number')} completed.", text_color=Theme.SUCCESS_TEXT)
-            self.load_data()
-            CustomerReceiptModal(self.winfo_toplevel(), sale)
-        except Exception as e:
-            self.lbl_pos_status.configure(text=str(e)[:60], text_color=Theme.DANGER_TEXT)
+        if hasattr(self, "pos_panel"):
+            self.pos_panel.clear_bill()
 
     def _view_sale_receipt(self, row: Dict[str, Any]):
         s_id = row.get("id")
@@ -473,11 +186,7 @@ class CashierView(ctk.CTkFrame):
             pass
 
     def _select_customer_for_pos(self, row: Dict[str, Any]):
-        self.entry_cust_name.delete(0, "end")
-        self.entry_cust_name.insert(0, row.get("name", "Walk-in Patient"))
-        self.entry_cust_phone.delete(0, "end")
-        if row.get("phone"):
-            self.entry_cust_phone.insert(0, row["phone"])
+        self.pos_panel.set_customer(row)
         self.tabview.set("Point of Sale Register")
 
     def load_data(self):
@@ -488,10 +197,16 @@ class CashierView(ctk.CTkFrame):
         self.page_header.lbl_sub.configure(text="Syncing POS stock register & transactions...", text_color=Theme.TEXT_MUTED)
 
         def _fetch():
+            next_inv = None
+            try:
+                next_inv = (self.api_client.get_next_invoice_number() or {}).get("invoice_number")
+            except Exception:
+                pass
             return {
                 "dash": self.api_client.get_cashier_dashboard(),
                 "batches": self.api_client.list_batches(active_only=True) or [],
                 "customers": self.api_client.list_customers() or [],
+                "next_inv": next_inv,
             }
 
         run_in_background(_fetch, on_success=self._on_data_loaded, on_error=self._on_data_error, widget=self)
@@ -508,12 +223,12 @@ class CashierView(ctk.CTkFrame):
         self.page_header.lbl_sub.configure(text=getattr(self, "_default_sub", ""), text_color=Theme.TEXT_MUTED)
         dash = payload.get("dash") or {}
         self.card_today_tx.update_value(str(dash.get("today_transactions", 0)))
-        self.card_today_rev.update_value(f"₹{dash.get('today_revenue', 0):,.2f}")
+        self.card_today_rev.update_value(f"₹{float(dash.get('today_revenue', 0) or 0):,.2f}")
         self.card_total_bills.update_value(str(dash.get("total_bills_generated", 0)))
         self.card_pending.update_value(str(dash.get("pending_payments", 0)))
 
         rows = [
-            {**r, "total_amount": f"₹{r.get('total_amount', 0):,.2f}"}
+            {**r, "total_amount": f"₹{float(r.get('total_amount', 0) or 0):,.2f}"}
             for r in dash.get("recent_sales", [])
         ]
         self.tbl_tx.set_data(rows)
@@ -527,13 +242,16 @@ class CashierView(ctk.CTkFrame):
             for p in pending_rows[:5]:
                 rf = ctk.CTkFrame(self.sec_pending_bills.body, fg_color=Theme.BG_MUTED, corner_radius=6)
                 rf.pack(fill="x", pady=2)
-                ctk.CTkLabel(rf, text=f"{p.get('invoice_number')} • {p.get('customer_name')} (₹{p.get('total_amount', 0):,.2f})", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=10, pady=5)
+                ctk.CTkLabel(rf, text=f"{p.get('invoice_number')} • {p.get('customer_name')} (₹{float(p.get('total_amount', 0) or 0):,.2f})", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=10, pady=5)
                 StatusBadge(rf, text="Pending", variant="pending").pack(side="right", padx=8, pady=4)
 
-        self.available_batches = payload.get("batches") or []
-        self._render_catalog_list()
-
         custs = payload.get("customers") or []
+        self.pos_panel.set_catalog_and_customers(
+            payload.get("batches") or [],
+            customers=custs,
+            next_invoice=payload.get("next_inv"),
+        )
+
         self.tbl_customers.set_data([
             {
                 "id": c.get("id"),

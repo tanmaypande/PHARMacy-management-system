@@ -18,6 +18,8 @@ class SaleCreate(BaseModel):
     payment_method: str = Field("Cash", description="Payment method: Cash, Credit Card, Debit Card, UPI, etc.")
     discount_percent: Decimal = Field(Decimal("0.00"), ge=0, le=100, description="Discount percentage")
     tax_percent: Decimal = Field(Decimal("0.00"), ge=0, le=100, description="Tax/GST percentage")
+    amount_paid: Optional[Decimal] = Field(None, ge=0, description="Amount paid by customer (defaults to grand total)")
+    idempotency_key: Optional[str] = Field(None, max_length=64, description="Unique client draft key to prevent duplicate submission")
     cashier_name: str = Field("Pharmacist", max_length=100, description="Name of dispensing staff member")
     notes: Optional[str] = Field(None, description="Prescription or transaction notes")
     items: List[SaleItemCreate] = Field(..., min_length=1, description="Prescription dispensation line items")
@@ -51,6 +53,9 @@ class SaleResponse(BaseModel):
     tax_percent: Decimal
     tax_amount: Decimal
     total_amount: Decimal
+    amount_paid: Decimal = Decimal("0.00")
+    balance_due: Decimal = Decimal("0.00")
+    change_returned: Decimal = Decimal("0.00")
     payment_method: str
     payment_status: str
     cashier_name: str

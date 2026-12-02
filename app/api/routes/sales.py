@@ -94,6 +94,18 @@ def list_sales(
 
 
 @router.get(
+    "/next-invoice-number",
+    summary="Preview next sequential invoice number for active pharmacy"
+)
+def get_next_invoice_number(
+    current_user: User = Depends(require_permission("sales:create")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    return {"invoice_number": BillingService.generate_invoice_number(db, pharmacy_id=p_id)}
+
+
+@router.get(
     "/summary/today",
     response_model=SalesSummaryResponse,
     summary="Get today's sales summary KPIs",

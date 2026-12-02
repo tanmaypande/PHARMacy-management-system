@@ -87,7 +87,9 @@ class CustomerReceiptModal(ctk.CTkToplevel):
         ).pack(anchor="w")
 
         # Status Badge on Top Right
-        StatusBadge(top_row, text="PAID IN FULL", variant="success").pack(side="right")
+        p_stat = str(self.sale_dict.get("payment_status") or "PAID IN FULL").upper()
+        badge_var = "success" if "PAID" in p_stat else ("danger" if "REFUND" in p_stat else "warning")
+        StatusBadge(top_row, text=p_stat, variant=badge_var).pack(side="right")
 
         # Divider
         ctk.CTkFrame(card, fg_color=Theme.BORDER, height=1).pack(fill="x", padx=20, pady=8)
@@ -177,6 +179,9 @@ class CustomerReceiptModal(ctk.CTkToplevel):
         tax_val = float(self.sale_dict.get("tax_amount", 0))
         tax_pct = self.sale_dict.get("tax_percent", 0)
         tot_val = float(self.sale_dict.get("total_amount", 0))
+        paid_val = float(self.sale_dict.get("amount_paid", tot_val) or 0)
+        bal_val = float(self.sale_dict.get("balance_due", 0) or 0)
+        chg_val = float(self.sale_dict.get("change_returned", 0) or 0)
 
         fin_right = ctk.CTkFrame(fin_box, fg_color="transparent")
         fin_right.pack(side="right")
@@ -192,6 +197,11 @@ class CustomerReceiptModal(ctk.CTkToplevel):
             _add_fin_line(f"Discount ({disc_pct}%):", f"-₹{disc_val:.2f}", color=Theme.DANGER_TEXT)
         if tax_val > 0:
             _add_fin_line(f"Tax / GST ({tax_pct}%):", f"+₹{tax_val:.2f}")
+        _add_fin_line("Amount Paid:", f"₹{paid_val:.2f}")
+        if chg_val > 0:
+            _add_fin_line("Change Returned:", f"₹{chg_val:.2f}", color=Theme.SUCCESS_TEXT)
+        if bal_val > 0:
+            _add_fin_line("Balance Due:", f"₹{bal_val:.2f}", color=Theme.DANGER_TEXT)
 
         # Grand Total Pill
         grand_row = ctk.CTkFrame(fin_right, fg_color=Theme.BG_MUTED, corner_radius=8)
@@ -287,6 +297,7 @@ class NewBillModal(ctk.CTkToplevel):
         self.title("New Prescription Dispensation & Bill (Checkout)")
         self.geometry("860x740")
         self.minsize(780, 640)
+        Theme.style_modal(self)
         self.grab_set()
 
         self.bind("<Escape>", lambda e: self.destroy())
@@ -345,8 +356,9 @@ class NewBillModal(ctk.CTkToplevel):
         self.payment_opt = ctk.CTkOptionMenu(
             col_tender,
             variable=self.payment_var,
-            values=["Cash", "Credit Card", "Debit Card", "UPI / Digital", "Insurance"],
+            values=["Cash", "UPI", "Card", "Debit Card", "Insurance", "Other"],
             height=34,
+            **Theme.option_menu_style(),
             font=accessibility_manager.get_font(12)
         )
         self.payment_opt.pack(fill="x", pady=(2, 0))
@@ -547,7 +559,7 @@ class NewBillModal(ctk.CTkToplevel):
 
         self.btn_checkout = ctk.CTkButton(
             btn_box,
-            text="💳 Complete Sale & Print Bill (Ctrl+Enter)",
+            text="💾 Save Bill & Print Receipt (Ctrl+Enter)",
             height=40,
             corner_radius=Theme.RADIUS_BUTTON,
             fg_color=Theme.PRIMARY,
@@ -803,7 +815,7 @@ class NewBillModal(ctk.CTkToplevel):
             "payment_method": payment_method,
             "discount_percent": disc_pct,
             "tax_percent": tax_pct,
-            "cashier_name": "Pharmacist",
+            "cashier_name": (self.api_client.current_user or {}).get("full_name") or "Pharmacist",
             "items": [
                 {
                     "batch_id": it["batch_id"],
@@ -814,22 +826,23 @@ class NewBillModal(ctk.CTkToplevel):
             ]
         }
 
-        self.btn_checkout.configure(state="disabled", text="⏳ Processing Transaction...")
+        self.btn_checkout.configure(state="disabled", text="Saving Bill...")
 
         run_in_background(
             lambda: self.api_client.create_sale(payload),
             on_success=self._on_sale_success,
-            on_error=self._on_sale_error
+            on_error=self._on_sale_error,
+            widget=self
         )
 
     def _on_sale_success(self, created_sale: Dict[str, Any]):
-        self.btn_checkout.configure(state="normal", text="💳 Complete Sale & Print Bill (Ctrl+Enter)")
+        self.btn_checkout.configure(state="normal", text="💾 Save Bill & Print Receipt (Ctrl+Enter)")
         if self.on_success:
             self.on_success(created_sale)
         self.destroy()
 
     def _on_sale_error(self, err_msg: str):
-        self.btn_checkout.configure(state="normal", text="💳 Complete Sale & Print Bill (Ctrl+Enter)")
+        self.btn_checkout.configure(state="normal", text="💾 Save Bill & Print Receipt (Ctrl+Enter)")
         self._show_error(str(err_msg))
 
     def _show_error(self, msg: str):
@@ -838,52 +851,78 @@ class NewBillModal(ctk.CTkToplevel):
 
 class BillingView(ctk.CTkFrame):
     """
-    Main Point-of-Sale (POS) & Billing View.
-    Replaces the placeholder in MainWindow navigation rail.
+    Commercial Pharmacy Point-of-Sale (POS) & Billing Center.
+    Tab 1: Interactive POS Counter Checkout (Save Bill, Preview, Print, PDF, Clear, Cancel)
+    Tab 2: Billing History, KPIs, Invoice Retrieval, PDF Downloads & Returns
     """
     def __init__(self, master, api_client: APIClient):
         super().__init__(master, fg_color="transparent")
         self.api_client = api_client
         self.raw_sales: List[Dict[str, Any]] = []
+        self._is_loading: bool = False
 
         self._build_ui()
         self._load_data()
 
     def _build_ui(self):
         from app.ui.components.ui_primitives import PageHeader, ResponsiveGrid
+        from app.ui.billing.pos_panel import POSCheckoutPanel
+
         self.page_header = PageHeader(
             self,
-            title="Point of Sale & Clinical Dispensing",
-            subtitle="Counter billing, invoice history, returns & itemized medical receipts",
-            primary_text="+ New Bill (Ctrl+N)",
-            primary_command=self._open_new_bill_modal,
+            title="Point of Sale & Clinical Billing",
+            subtitle="POS checkout register, GST invoicing, saved bills & medical receipts",
+            primary_text="💾 Save Current Bill",
+            primary_command=lambda: self.pos_panel.save_bill(),
             on_refresh=self._load_data,
         )
-        self.page_header.pack(fill="x", padx=20, pady=(16, 10))
+        self.page_header.pack(fill="x", padx=20, pady=(14, 6))
         self.lbl_count = self.page_header.lbl_sub
 
-        # 2. KPI Summary Cards (Revenue, Bills, Units)
-        cards_row = ctk.CTkFrame(self, fg_color="transparent")
-        cards_row.pack(fill="x", padx=15, pady=(0, 10))
+        self.tabview = ctk.CTkTabview(
+            self,
+            fg_color=Theme.BG_CARD,
+            corner_radius=12,
+            border_width=1,
+            border_color=Theme.BORDER,
+        )
+        self.tabview.pack(fill="both", expand=True, padx=20, pady=(0, 14))
+        self.tab_pos = self.tabview.add("POS Counter Checkout")
+        self.tab_history = self.tabview.add("Billing History & Invoices")
+
+        # Tab 1: Full Commercial POS Checkout
+        self.tab_pos.grid_rowconfigure(0, weight=1)
+        self.tab_pos.grid_columnconfigure(0, weight=1)
+        self.pos_panel = POSCheckoutPanel(
+            self.tab_pos,
+            self.api_client,
+            on_sale_saved=self._on_pos_sale_saved,
+            on_preview_sale=self._show_receipt_dialog,
+            can_discount=True,
+        )
+        self.pos_panel.grid(row=0, column=0, sticky="nsew", padx=4, pady=4)
+
+        # Tab 2: KPIs + Filter Bar + Invoices DataTable
+        cards_row = ctk.CTkFrame(self.tab_history, fg_color="transparent")
+        cards_row.pack(fill="x", padx=8, pady=(6, 8))
 
         self.card_revenue = StatCard(cards_row, title="Today's Revenue", value="₹0.00", subtitle="Gross clinical receipts", icon_name="dollar", variant="primary")
         self.card_bills = StatCard(cards_row, title="Bills Issued Today", value="—", subtitle="Patient checkouts", icon_name="receipt", variant="success")
         self.card_units = StatCard(cards_row, title="Units Dispensed Today", value="—", subtitle="Physical stock depleted", icon_name="pill", variant="info")
         self._kpi_grid = ResponsiveGrid(cards_row, [self.card_revenue, self.card_bills, self.card_units], max_cols=3)
 
-        # 3. Responsive Filter Bar
-        filter_bar = ctk.CTkFrame(self, fg_color="transparent")
-        filter_bar.pack(fill="x", padx=20, pady=(0, 12))
+        filter_bar = ctk.CTkFrame(self.tab_history, fg_color="transparent")
+        filter_bar.pack(fill="x", padx=12, pady=(0, 8))
 
         search_box = ctk.CTkFrame(filter_bar, fg_color="transparent")
         search_box.pack(side="left", fill="x", expand=True, padx=(0, 10))
 
         self.search_entry = ctk.CTkEntry(
             search_box,
-            placeholder_text="🔍 Search bills by invoice number, patient name, contact phone, or cashier...",
+            placeholder_text="Search bills by invoice number, patient name, contact phone, or cashier...",
             height=36,
             corner_radius=Theme.RADIUS_INPUT,
-            border_color=Theme.BORDER,
+            **Theme.input_style(),
             font=accessibility_manager.get_font(12)
         )
         self.search_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
@@ -903,27 +942,25 @@ class BillingView(ctk.CTkFrame):
         )
         self.btn_clear_bills_search.pack(side="right")
 
-        # Payment Tender Filter Menu
         self.tender_filter_var = ctk.StringVar(value="All Payment Methods")
         self.tender_filter_opt = ctk.CTkOptionMenu(
             filter_bar,
             variable=self.tender_filter_var,
-            values=["All Payment Methods", "Cash", "Credit Card", "Debit Card", "UPI / Digital", "Insurance"],
+            values=["All Payment Methods", "Cash", "UPI", "Card", "Debit Card", "Insurance", "Other"],
             height=36,
             width=175,
             corner_radius=Theme.RADIUS_PILL,
             **Theme.option_menu_style(),
             font=accessibility_manager.get_font(12),
-            command=lambda v: self._apply_filters()
+            command=lambda _v: self._apply_filters()
         )
         self.tender_filter_opt.pack(side="right")
 
-        # 4. DataTable
         columns = [
             {"key": "invoice_number", "title": "Invoice #", "weight": 2, "sortable": True, "formatter": self._format_inv},
             {"key": "customer_name", "title": "Patient / Customer", "weight": 3, "sortable": True},
             {"key": "customer_phone", "title": "Contact", "weight": 2, "sortable": True},
-            {"key": "items_count", "title": "Items", "weight": 1, "sortable": True, "formatter": lambda p, v, r: ctk.CTkLabel(p, text=f"{v} lines", font=accessibility_manager.get_font(12), anchor="w")},
+            {"key": "items_count", "title": "Items", "weight": 1, "sortable": True, "formatter": lambda p, v, r: ctk.CTkLabel(p, text=f"{v} lines", font=accessibility_manager.get_font(12), text_color=Theme.TEXT_MAIN, anchor="w")},
             {"key": "total_amount", "title": "Grand Total", "weight": 2, "sortable": True, "formatter": self._format_amount},
             {"key": "payment_method", "title": "Tender", "weight": 2, "sortable": True},
             {"key": "payment_status", "title": "Status", "weight": 1, "sortable": True, "formatter": self._format_status},
@@ -931,18 +968,23 @@ class BillingView(ctk.CTkFrame):
         ]
 
         actions = [
-            {"icon": "👁 Bill", "width": 60, "command": self._show_receipt_dialog},
+            {"icon": "👁 Bill", "width": 58, "command": self._show_receipt_dialog},
+            {"icon": "📄 PDF", "width": 56, "command": self._download_row_pdf},
             {"icon": "↩ Return", "width": 68, "command": self._prompt_return},
         ]
 
         self.table = DataTable(
-            self,
+            self.tab_history,
             columns=columns,
             data=[],
             actions=actions,
             page_size=10
         )
-        self.table.pack(fill="both", expand=True, padx=20, pady=(0, 16))
+        self.table.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+
+    def _on_pos_sale_saved(self, created_sale: Dict[str, Any]):
+        self._load_data()
+        CustomerReceiptModal(self.winfo_toplevel(), created_sale)
 
     def _format_inv(self, parent, val, row):
         return ctk.CTkLabel(
@@ -963,37 +1005,69 @@ class BillingView(ctk.CTkFrame):
         )
 
     def _format_status(self, parent, val, row):
-        badge_variant = "success" if str(val).lower() == "paid" else "warning"
-        return StatusBadge(parent, text=str(val or "PAID").upper(), variant=badge_variant)
+        st = str(val or "PAID").upper()
+        badge_variant = "success" if st == "PAID" else ("danger" if "REFUND" in st else "warning")
+        return StatusBadge(parent, text=st, variant=badge_variant)
+
+    def _download_row_pdf(self, sale_dict: Dict[str, Any]):
+        try:
+            from app.utils.pdf_utils import generate_invoice_pdf
+            inv_no = sale_dict.get("invoice_number", "INVOICE")
+            os.makedirs("exports/invoices", exist_ok=True)
+            out_path = os.path.join("exports", "invoices", f"{inv_no}.pdf")
+            saved = generate_invoice_pdf(sale_dict, out_path)
+            self.lbl_count.configure(text=f"✓ Downloaded PDF invoice: {saved}", text_color=Theme.SUCCESS_TEXT)
+        except Exception as exc:
+            self.lbl_count.configure(text=f"PDF export error: {exc}", text_color=Theme.DANGER_TEXT)
 
     def _load_data(self):
-        self.lbl_count.configure(text="Refreshing transactions from PostgreSQL...")
+        if self._is_loading:
+            return
+        self._is_loading = True
+        self.lbl_count.configure(text="Refreshing POS stock & billing records from PostgreSQL...", text_color=Theme.TEXT_MUTED)
+
+        def _fetch():
+            sales = self.api_client.list_sales(limit=100)
+            summary = self.api_client.get_today_sales_summary()
+            batches = self.api_client.list_batches(active_only=False)
+            customers = []
+            try:
+                customers = self.api_client.list_customers()
+            except Exception:
+                customers = []
+            next_inv = None
+            try:
+                next_inv = (self.api_client.get_next_invoice_number() or {}).get("invoice_number")
+            except Exception:
+                next_inv = None
+            return sales, summary, batches, customers, next_inv
+
         run_in_background(
-            lambda: (
-                self.api_client.list_sales(limit=100),
-                self.api_client.get_today_sales_summary()
-            ),
+            _fetch,
             on_success=self._on_data_loaded,
-            on_error=self._on_load_error
+            on_error=self._on_load_error,
+            widget=self
         )
 
     def _on_data_loaded(self, result_tuple):
-        sales_list, summary = result_tuple
-        self.raw_sales = sales_list
+        self._is_loading = False
+        sales_list, summary, batches, customers, next_inv = result_tuple
+        self.raw_sales = sales_list or []
+        self.pos_panel.set_catalog_and_customers(batches or [], customers=customers, next_invoice=next_inv)
 
-        # Update KPI Cards
+        summary = summary or {}
         rev = summary.get("today_revenue") if summary.get("today_revenue") is not None else summary.get("gross_revenue", 0.0)
         bills = summary.get("today_bills_count") if summary.get("today_bills_count") is not None else summary.get("total_sales_count", 0)
         units = summary.get("today_units_dispensed") if summary.get("today_units_dispensed") is not None else summary.get("total_units_sold", 0)
 
-        self.card_revenue.set_value(f"₹{float(rev):.2f}")
-        self.card_bills.set_value(f"{bills}")
-        self.card_units.set_value(f"{units}")
-
+        self.card_revenue.update_value(f"₹{float(rev or 0):,.2f}")
+        self.card_bills.update_value(f"{bills}")
+        self.card_units.update_value(f"{units}")
         self._apply_filters()
 
     def _on_load_error(self, err_msg):
-        self.lbl_count.configure(text=f"Error loading sales: {err_msg}")
+        self._is_loading = False
+        self.lbl_count.configure(text=f"Error loading sales: {str(err_msg).replace('RuntimeError: ', '')}", text_color=Theme.DANGER_TEXT)
 
     def _apply_filters(self, event=None):
         query = self.search_entry.get().strip().lower()
