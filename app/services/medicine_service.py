@@ -1,11 +1,19 @@
+import csv
+import io
 import uuid
 from typing import List, Optional, Tuple
 from sqlalchemy.orm import Session
 from fastapi import HTTPException, status
-from app.models.medicine import Medicine
+from app.models.medicine import Medicine, Category
 from app.repositories.medicine_repository import MedicineRepository
 from app.repositories.category_repository import CategoryRepository
-from app.api.schemas.medicine import MedicineCreate, MedicineUpdate, MedicineResponse
+from app.api.schemas.medicine import (
+    MedicineCreate,
+    MedicineUpdate,
+    MedicineResponse,
+    BulkMedicineImportRequest,
+    BulkMedicineImportResponse,
+)
 
 
 class MedicineService:
@@ -151,3 +159,85 @@ class MedicineService:
             return {"message": "Product has inventory stock history; catalog status archived/deactivated.", "deleted": False}
         self.repo.delete(med)
         return {"message": "Product completely removed from pharmaceutical formulary.", "deleted": True}
+
+    def bulk_import_medicines(
+        self,
+        payload: BulkMedicineImportRequest,
+        pharmacy_id: Optional[uuid.UUID] = None,
+    ) -> BulkMedicineImportResponse:
+        created = updated = skipped = 0
+        errors: List[str] = []
+        for idx, row in enumerate(payload.rows, start=1):
+            try:
+                cat_name = row.category_name.strip() or "Tablets"
+                cat = self.category_repo.get_by_name(cat_name, pharmacy_id=pharmacy_id)
+                if not cat:
+                    cat = self.category_repo.create(Category(name=cat_name, pharmacy_id=pharmacy_id))
+
+                code = row.medicine_code.strip().upper()
+                existing = self.repo.get_by_code(code, pharmacy_id=pharmacy_id)
+                if existing:
+                    self.repo.update(
+                        existing,
+                        {
+                            "name": row.name.strip(),
+                            "generic_name": row.generic_name.strip() if row.generic_name else existing.generic_name,
+                            "category_id": cat.id,
+                            "manufacturer": row.manufacturer.strip() if row.manufacturer else existing.manufacturer,
+                            "unit_of_measurement": row.unit_of_measurement.strip() or existing.unit_of_measurement,
+                            "reorder_level": row.reorder_level,
+                            "prescription_required": row.prescription_required,
+                        },
+                    )
+                    updated += 1
+                else:
+                    self.repo.create(
+                        Medicine(
+                            pharmacy_id=pharmacy_id,
+                            medicine_code=code,
+                            name=row.name.strip(),
+                            generic_name=row.generic_name.strip() if row.generic_name else None,
+                            category_id=cat.id,
+                            manufacturer=row.manufacturer.strip() if row.manufacturer else None,
+                            unit_of_measurement=row.unit_of_measurement.strip() or "Tablets",
+                            reorder_level=row.reorder_level,
+                            prescription_required=row.prescription_required,
+                            is_active=True,
+                        )
+                    )
+                    created += 1
+            except Exception as exc:
+                skipped += 1
+                errors.append(f"Row {idx} ({row.medicine_code}): {exc}")
+        return BulkMedicineImportResponse(created=created, updated=updated, skipped=skipped, errors=errors)
+
+    def export_medicines_csv(self, pharmacy_id: Optional[uuid.UUID] = None) -> str:
+        medicines, _ = self.list_medicines(limit=5000, pharmacy_id=pharmacy_id)
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow([
+            "medicine_code",
+            "name",
+            "generic_name",
+            "category_name",
+            "manufacturer",
+            "unit_of_measurement",
+            "reorder_level",
+            "total_stock",
+            "prescription_required",
+            "is_active",
+        ])
+        for m in medicines:
+            writer.writerow([
+                m.medicine_code,
+                m.name,
+                m.generic_name or "",
+                m.category_name or "",
+                m.manufacturer or "",
+                m.unit_of_measurement,
+                m.reorder_level,
+                m.total_stock,
+                "true" if m.prescription_required else "false",
+                "true" if m.is_active else "false",
+            ])
+        return buf.getvalue()

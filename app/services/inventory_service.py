@@ -24,12 +24,33 @@ class InventoryService:
         today = date.today()
         is_exp = batch.expiry_date < today
         days_left = (batch.expiry_date - today).days
+        med = batch.medicine
+        cat_name = med.category.name if med and med.category else None
+        mfg = med.manufacturer if med else None
+        reorder = int(med.reorder_level or 10) if med else 10
+        overstock_limit = max(reorder * 10, 300)
+
+        if is_exp:
+            stock_status = "Expired"
+        elif batch.quantity <= 0:
+            stock_status = "Out-of-Stock"
+        elif days_left <= 30:
+            stock_status = "Near-Expiry"
+        elif batch.quantity <= reorder:
+            stock_status = "Low Stock"
+        elif batch.quantity >= overstock_limit:
+            stock_status = "Overstock"
+        else:
+            stock_status = "Healthy"
 
         return BatchResponse(
             id=batch.id,
             medicine_id=batch.medicine_id,
-            medicine_name=batch.medicine.name if batch.medicine else None,
-            medicine_code=batch.medicine.medicine_code if batch.medicine else None,
+            medicine_name=med.name if med else None,
+            medicine_code=med.medicine_code if med else None,
+            category_name=cat_name,
+            manufacturer=mfg,
+            reorder_level=reorder,
             supplier_id=batch.supplier_id,
             supplier_name=batch.supplier.name if batch.supplier else None,
             batch_number=batch.batch_number,
@@ -40,8 +61,9 @@ class InventoryService:
             is_active=batch.is_active,
             is_expired=is_exp,
             days_until_expiry=days_left,
+            stock_status=stock_status,
             created_at=batch.created_at,
-            updated_at=batch.updated_at
+            updated_at=batch.updated_at,
         )
 
     def create_batch(self, payload: BatchCreate, pharmacy_id: Optional[uuid.UUID] = None) -> BatchResponse:
@@ -86,17 +108,72 @@ class InventoryService:
         reloaded = self.repo.get_by_id(saved.id)
         return self._to_response(reloaded or saved)
 
+    @staticmethod
+    def _sort_responses(items: List[BatchResponse], sort_by: Optional[str]) -> List[BatchResponse]:
+        key_map = {
+            "alpha_asc": lambda r: (r.medicine_name or "").lower(),
+            "alpha_desc": lambda r: (r.medicine_name or "").lower(),
+            "category": lambda r: ((r.category_name or "zzz").lower(), (r.medicine_name or "").lower()),
+            "brand": lambda r: ((r.manufacturer or "zzz").lower(), (r.medicine_name or "").lower()),
+            "batch": lambda r: (r.batch_number or "").lower(),
+            "expiry_fefo": lambda r: (r.expiry_date, (r.medicine_name or "").lower()),
+            "qty_asc": lambda r: (r.quantity, (r.medicine_name or "").lower()),
+            "qty_desc": lambda r: (r.quantity, (r.medicine_name or "").lower()),
+            "supplier": lambda r: ((r.supplier_name or "zzz").lower(), (r.medicine_name or "").lower()),
+        }
+        if not sort_by or sort_by not in key_map:
+            return items
+        return sorted(items, key=key_map[sort_by], reverse=sort_by in ("alpha_desc", "qty_desc"))
+
+    @staticmethod
+    def _matches_alert(r: BatchResponse, alert_type: Optional[str]) -> bool:
+        if not alert_type or alert_type == "all":
+            return True
+        if alert_type == "low_stock":
+            return (not r.is_expired) and (0 < r.quantity <= r.reorder_level)
+        if alert_type == "out_of_stock":
+            return r.quantity <= 0
+        if alert_type == "near_expiry":
+            return (not r.is_expired) and (0 < r.days_until_expiry <= 30) and r.quantity > 0
+        if alert_type == "expired":
+            return r.is_expired or r.days_until_expiry <= 0
+        if alert_type == "overstock":
+            return (not r.is_expired) and r.quantity >= max(r.reorder_level * 10, 300)
+        return True
+
     def list_batches(
         self,
         medicine_id: Optional[uuid.UUID] = None,
         active_only: bool = True,
-        pharmacy_id: Optional[uuid.UUID] = None
+        pharmacy_id: Optional[uuid.UUID] = None,
+        sort_by: Optional[str] = None,
+        alert_type: Optional[str] = None,
+        category_name: Optional[str] = None,
     ) -> List[BatchResponse]:
         if medicine_id:
             batches = self.repo.list_by_medicine(medicine_id, active_only=active_only, pharmacy_id=pharmacy_id)
         else:
             batches = self.repo.list_all(active_only=active_only, pharmacy_id=pharmacy_id)
-        return [self._to_response(b) for b in batches]
+        items = [self._to_response(b) for b in batches]
+        if category_name and category_name.lower() != "all categories":
+            items = [r for r in items if (r.category_name or "").lower() == category_name.lower()]
+        if alert_type:
+            items = [r for r in items if self._matches_alert(r, alert_type)]
+        return self._sort_responses(items, sort_by)
+
+    def get_smart_alerts(self, pharmacy_id: Optional[uuid.UUID] = None) -> Dict[str, Any]:
+        items = self.list_batches(active_only=True, pharmacy_id=pharmacy_id)
+        buckets = {
+            "low_stock": [r for r in items if self._matches_alert(r, "low_stock")],
+            "out_of_stock": [r for r in items if self._matches_alert(r, "out_of_stock")],
+            "near_expiry": [r for r in items if self._matches_alert(r, "near_expiry")],
+            "expired": [r for r in items if self._matches_alert(r, "expired")],
+            "overstock": [r for r in items if self._matches_alert(r, "overstock")],
+        }
+        return {
+            **buckets,
+            "counts": {k: len(v) for k, v in buckets.items()},
+        }
 
     def list_expiring_soon(self, days: int = 30, pharmacy_id: Optional[uuid.UUID] = None) -> List[BatchResponse]:
         batches = self.repo.list_expiring_soon(days=days, pharmacy_id=pharmacy_id)

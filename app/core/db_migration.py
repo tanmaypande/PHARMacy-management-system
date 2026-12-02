@@ -448,7 +448,27 @@ def seed_multi_stakeholder_data():
                     recorded_by="owner"
                 ))
 
-        # 8. Sample Support Ticket
+        # 8. Standard Pharmaceutical Shelf Categories (seed idempotently per active pharmacy)
+        standard_categories = [
+            ("Tablets", "Oral compressed tablets, chewables, and dispersibles"),
+            ("Capsules", "Hard and soft gelatin capsule formulations"),
+            ("Syrups", "Oral liquid syrups, suspensions, and pediatric elixirs"),
+            ("Injections", "Sterile parenterals, vials, ampoules, and infusions"),
+            ("Creams & Ointments", "Topical creams, ointments, gels, and dermatologicals"),
+            ("Drops", "Ophthalmic, otic, and nasal sterile drops"),
+            ("Medical Devices", "Glucometers, thermometers, nebulizers, syringes & surgicals"),
+        ]
+        all_pharms = db.query(Pharmacy).filter(Pharmacy.status == "active").all()
+        for p in all_pharms:
+            for cname, cdesc in standard_categories:
+                exists = db.query(Category).filter(
+                    Category.pharmacy_id == p.id,
+                    Category.name.ilike(cname),
+                ).first()
+                if not exists:
+                    db.add(Category(name=cname, description=cdesc, pharmacy_id=p.id))
+
+        # 9. Sample Support Ticket
         if db.query(SupportTicket).count() == 0:
             db.add(SupportTicket(
                 ticket_number="TCK-2026-001",

@@ -29,7 +29,7 @@ class BatchRepository:
     def list_all(
         self,
         skip: int = 0,
-        limit: int = 100,
+        limit: int = 2000,
         active_only: bool = True,
         pharmacy_id: Optional[uuid.UUID] = None
     ) -> List[MedicineBatch]:

@@ -26,12 +26,32 @@ def create_batch(
 def list_batches(
     medicine_id: Optional[uuid.UUID] = Query(None, description="Filter by Medicine"),
     active_only: bool = Query(True, description="Only active batches"),
+    sort_by: Optional[str] = Query(None, description="Smart arrangement key: alpha_asc, alpha_desc, category, brand, batch, expiry_fefo, qty_asc, qty_desc, supplier"),
+    alert_type: Optional[str] = Query(None, description="Filter by smart alert: low_stock, out_of_stock, near_expiry, expired, overstock"),
+    category_name: Optional[str] = Query(None, description="Filter by Category name"),
     current_user: User = Depends(require_permission("inventory:read")),
     db: Session = Depends(get_db)
 ):
     p_id = resolve_tenant_pharmacy_id(current_user)
     service = InventoryService(db)
-    return service.list_batches(medicine_id=medicine_id, active_only=active_only, pharmacy_id=p_id)
+    return service.list_batches(
+        medicine_id=medicine_id,
+        active_only=active_only,
+        pharmacy_id=p_id,
+        sort_by=sort_by,
+        alert_type=alert_type,
+        category_name=category_name,
+    )
+
+
+@router.get("/alerts")
+def get_inventory_alerts(
+    current_user: User = Depends(require_permission("inventory:read")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    service = InventoryService(db)
+    return service.get_smart_alerts(pharmacy_id=p_id)
 
 
 @router.get("/expiring-soon", response_model=List[BatchResponse])

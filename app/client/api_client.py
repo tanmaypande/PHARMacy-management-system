@@ -140,12 +140,42 @@ class APIClient:
         res = self._session().delete(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
+    def bulk_import_medicines(self, rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/medicines/bulk-import"
+        res = self._session().post(url, json={"rows": rows}, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def export_medicines_csv(self) -> str:
+        url = f"{self.base_url}/api/v1/medicines/export-csv"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        if res.status_code >= 400:
+            self._handle_response(res)
+        return res.text
+
     # Batches (Inventory)
-    def list_batches(self, medicine_id: Optional[str] = None, active_only: bool = True) -> List[Dict[str, Any]]:
+    def list_batches(
+        self,
+        medicine_id: Optional[str] = None,
+        active_only: bool = True,
+        sort_by: Optional[str] = None,
+        alert_type: Optional[str] = None,
+        category_name: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
         params = [f"active_only={'true' if active_only else 'false'}"]
         if medicine_id:
             params.append(f"medicine_id={medicine_id}")
+        if sort_by:
+            params.append(f"sort_by={requests.utils.quote(sort_by)}")
+        if alert_type:
+            params.append(f"alert_type={requests.utils.quote(alert_type)}")
+        if category_name:
+            params.append(f"category_name={requests.utils.quote(category_name)}")
         url = f"{self.base_url}/api/v1/batches?{'&'.join(params)}"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def get_inventory_alerts(self) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/batches/alerts"
         res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 

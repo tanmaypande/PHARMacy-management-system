@@ -1,12 +1,19 @@
 import uuid
 from typing import List, Optional
 from fastapi import APIRouter, Depends, Query, status
+from fastapi.responses import PlainTextResponse
 from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.permissions import require_permission, resolve_tenant_pharmacy_id
 from app.models.user import User
 from app.services.medicine_service import MedicineService
-from app.api.schemas.medicine import MedicineCreate, MedicineUpdate, MedicineResponse
+from app.api.schemas.medicine import (
+    MedicineCreate,
+    MedicineUpdate,
+    MedicineResponse,
+    BulkMedicineImportRequest,
+    BulkMedicineImportResponse,
+)
 
 router = APIRouter(prefix="/api/v1/medicines", tags=["Medicines"])
 
@@ -44,6 +51,28 @@ def list_medicines(
         pharmacy_id=p_id
     )
     return medicines
+
+
+@router.get("/export-csv", response_class=PlainTextResponse)
+def export_medicines_csv(
+    current_user: User = Depends(require_permission("medicines:read")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    service = MedicineService(db)
+    csv_text = service.export_medicines_csv(pharmacy_id=p_id)
+    return PlainTextResponse(content=csv_text, media_type="text/csv")
+
+
+@router.post("/bulk-import", response_model=BulkMedicineImportResponse, status_code=status.HTTP_200_OK)
+def bulk_import_medicines(
+    payload: BulkMedicineImportRequest,
+    current_user: User = Depends(require_permission("medicines:write")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    service = MedicineService(db)
+    return service.bulk_import_medicines(payload, pharmacy_id=p_id)
 
 
 @router.get("/{medicine_id}", response_model=MedicineResponse)

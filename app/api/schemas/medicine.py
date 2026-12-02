@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from typing import Optional
+from typing import Optional, List
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -41,3 +41,25 @@ class MedicineResponse(MedicineBase):
     active_batches_count: int = 0
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class BulkMedicineRow(BaseModel):
+    medicine_code: str = Field(..., min_length=2, max_length=50)
+    name: str = Field(..., min_length=2, max_length=150)
+    generic_name: Optional[str] = None
+    category_name: str = Field("Tablets", min_length=1, max_length=100)
+    manufacturer: Optional[str] = None
+    unit_of_measurement: str = Field("Tablets", max_length=30)
+    reorder_level: int = Field(10, ge=0)
+    prescription_required: bool = False
+
+
+class BulkMedicineImportRequest(BaseModel):
+    rows: List[BulkMedicineRow]
+
+
+class BulkMedicineImportResponse(BaseModel):
+    created: int
+    updated: int
+    skipped: int
+    errors: List[str] = Field(default_factory=list)

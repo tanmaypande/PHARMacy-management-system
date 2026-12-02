@@ -2,7 +2,11 @@
 Medicines Formulary Catalog View.
 Integrated with responsive DataTable, multi-criteria filtering, pagination, DetailModal, and MedicineModal.
 """
+import csv
+import os
 import threading
+from datetime import date
+from tkinter import filedialog
 from typing import Optional, Dict, Any, List
 import customtkinter as ctk
 from app.client.api_client import APIClient
@@ -380,9 +384,9 @@ class MedicineView(ctk.CTkFrame):
         self.stock_filter_opt = ctk.CTkOptionMenu(
             filter_bar,
             variable=self.stock_filter_var,
-            values=["All Stock Levels", "In Stock Only", "Low Stock (≤10)", "Out of Stock (0)"],
+            values=["All Stock Levels", "In Stock Only", "Low Stock (≤Reorder)", "Out of Stock (0)", "Overstock"],
             height=36,
-            width=150,
+            width=155,
             corner_radius=Theme.RADIUS_INPUT,
             **Theme.option_menu_style(),
             font=accessibility_manager.get_font(12),
@@ -390,19 +394,60 @@ class MedicineView(ctk.CTkFrame):
         )
         self.stock_filter_opt.pack(side="left", padx=(0, 8))
 
+        self.sort_var = ctk.StringVar(value="Name (A-Z)")
+        self.sort_opt = ctk.CTkOptionMenu(
+            filter_bar,
+            variable=self.sort_var,
+            values=["Name (A-Z)", "Name (Z-A)", "Category-wise", "Brand-wise", "Stock (Low-High)", "Stock (High-Low)"],
+            height=36,
+            width=145,
+            corner_radius=Theme.RADIUS_INPUT,
+            **Theme.option_menu_style(),
+            font=accessibility_manager.get_font(12),
+            command=lambda _v: self._apply_filters(),
+        )
+        self.sort_opt.pack(side="left", padx=(0, 8))
+
         self.status_filter_var = ctk.StringVar(value="All Statuses")
         self.status_filter_opt = ctk.CTkOptionMenu(
             filter_bar,
             variable=self.status_filter_var,
             values=["All Statuses", "Active Only", "Inactive Only"],
             height=36,
-            width=130,
+            width=120,
             corner_radius=Theme.RADIUS_INPUT,
             **Theme.option_menu_style(),
             font=accessibility_manager.get_font(12),
             command=lambda _v: self._apply_filters()
         )
-        self.status_filter_opt.pack(side="left")
+        self.status_filter_opt.pack(side="left", padx=(0, 6))
+
+        ctk.CTkButton(
+            filter_bar,
+            text="Export CSV",
+            width=84,
+            height=36,
+            corner_radius=Theme.RADIUS_BUTTON,
+            fg_color=Theme.SECONDARY,
+            hover_color=Theme.SECONDARY_HOVER,
+            text_color=Theme.SECONDARY_TEXT,
+            font=accessibility_manager.get_font(11, weight="bold"),
+            command=self._export_csv,
+        ).pack(side="left", padx=(0, 4))
+
+        if not self.read_only:
+            ctk.CTkButton(
+                filter_bar,
+                text="Import CSV",
+                width=84,
+                height=36,
+                corner_radius=Theme.RADIUS_BUTTON,
+                fg_color=Theme.SECONDARY,
+                hover_color=Theme.SECONDARY_HOVER,
+                text_color=Theme.SECONDARY_TEXT,
+                font=accessibility_manager.get_font(11, weight="bold"),
+                command=self._import_csv,
+            ).pack(side="left")
 
         # DataTable
         columns = [
@@ -506,35 +551,35 @@ class MedicineView(ctk.CTkFrame):
         cat_filter = self.cat_filter_var.get()
         stock_filter = self.stock_filter_var.get()
         status_filter = self.status_filter_var.get()
+        sort_choice = self.sort_var.get() if hasattr(self, "sort_var") else "Name (A-Z)"
 
         def match(m):
-            # 1. Text search
-            text_match = True
             if q:
-                name_match = q in m.get("name", "").lower()
-                sku_match = q in m.get("medicine_code", "").lower()
-                gen_match = bool(m.get("generic_name") and q in m["generic_name"].lower())
-                cat_match = bool(m.get("category_name") and q in m["category_name"].lower())
-                text_match = (name_match or sku_match or gen_match or cat_match)
+                hay = " ".join([
+                    str(m.get("name", "")),
+                    str(m.get("medicine_code", "")),
+                    str(m.get("generic_name", "")),
+                    str(m.get("category_name", "")),
+                    str(m.get("manufacturer", "")),
+                ]).lower()
+                if q not in hay:
+                    return False
 
-            if not text_match:
-                return False
-
-            # 2. Category filter
             if cat_filter != "All Categories" and m.get("category_name") != cat_filter:
                 return False
 
-            # 3. Stock filter
-            stock = m.get("total_stock", 0)
-            reorder = m.get("reorder_level", 10)
+            stock = int(m.get("total_stock", 0) or 0)
+            reorder = int(m.get("reorder_level", 10) or 10)
+            over_lim = max(reorder * 10, 300)
             if stock_filter == "In Stock Only" and stock <= 0:
                 return False
-            if stock_filter == "Low Stock (≤10)" and (stock > reorder or stock == 0):
+            if stock_filter.startswith("Low Stock") and (stock > reorder or stock == 0):
                 return False
             if stock_filter == "Out of Stock (0)" and stock > 0:
                 return False
+            if stock_filter == "Overstock" and stock < over_lim:
+                return False
 
-            # 4. Status filter
             if status_filter == "Active Only" and not m.get("is_active"):
                 return False
             if status_filter == "Inactive Only" and m.get("is_active"):
@@ -542,7 +587,80 @@ class MedicineView(ctk.CTkFrame):
 
             return True
 
-        self.table.filter(match)
+        filtered = [m for m in self.raw_medicines if match(m)]
+        sort_keys = {
+            "Name (A-Z)": lambda m: (m.get("name") or "").lower(),
+            "Name (Z-A)": lambda m: (m.get("name") or "").lower(),
+            "Category-wise": lambda m: ((m.get("category_name") or "zzz").lower(), (m.get("name") or "").lower()),
+            "Brand-wise": lambda m: ((m.get("manufacturer") or "zzz").lower(), (m.get("name") or "").lower()),
+            "Stock (Low-High)": lambda m: int(m.get("total_stock", 0) or 0),
+            "Stock (High-Low)": lambda m: int(m.get("total_stock", 0) or 0),
+        }
+        filtered.sort(key=sort_keys.get(sort_choice, sort_keys["Name (A-Z)"]), reverse=sort_choice in ("Name (Z-A)", "Stock (High-Low)"))
+        self.table.set_data(filtered)
+
+    def _export_csv(self):
+        os.makedirs("exports", exist_ok=True)
+        default_path = os.path.join("exports", f"medicines_formulary_{date.today().isoformat()}.csv")
+        out_path = filedialog.asksaveasfilename(
+            defaultextension=".csv",
+            initialdir="exports",
+            initialfile=f"medicines_formulary_{date.today().isoformat()}.csv",
+            filetypes=[("CSV files", "*.csv")],
+        ) or default_path
+
+        def _do():
+            csv_text = self.api_client.export_medicines_csv()
+            with open(out_path, "w", encoding="utf-8", newline="") as fh:
+                fh.write(csv_text)
+            return out_path
+
+        run_in_background(
+            _do,
+            on_success=lambda p: self.lbl_count.configure(text=f"✓ Exported formulary CSV: {p}", text_color=Theme.SUCCESS_TEXT),
+            on_error=lambda e: self.lbl_count.configure(text=f"CSV export error: {e}", text_color=Theme.DANGER_TEXT),
+        )
+
+    def _import_csv(self):
+        path = filedialog.askopenfilename(title="Select Medicines CSV", filetypes=[("CSV files", "*.csv")])
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8-sig") as fh:
+                reader = csv.DictReader(fh)
+                rows = []
+                for r in reader:
+                    code = (r.get("medicine_code") or r.get("sku") or "").strip()
+                    name = (r.get("name") or "").strip()
+                    if not code or not name:
+                        continue
+                    rows.append({
+                        "medicine_code": code,
+                        "name": name,
+                        "generic_name": (r.get("generic_name") or "").strip() or None,
+                        "category_name": (r.get("category_name") or r.get("category") or "Tablets").strip() or "Tablets",
+                        "manufacturer": (r.get("manufacturer") or r.get("brand") or "").strip() or None,
+                        "unit_of_measurement": (r.get("unit_of_measurement") or r.get("unit") or "Tablets").strip() or "Tablets",
+                        "reorder_level": int(r.get("reorder_level") or 10),
+                        "prescription_required": str(r.get("prescription_required", "")).lower() in ("true", "1", "yes"),
+                    })
+            if not rows:
+                self.lbl_count.configure(text="CSV contained no valid medicine_code + name rows.", text_color=Theme.DANGER_TEXT)
+                return
+            self.lbl_count.configure(text=f"⏳ Importing {len(rows)} medicines...", text_color=Theme.TEXT_MUTED)
+            run_in_background(
+                lambda: self.api_client.bulk_import_medicines(rows),
+                on_success=lambda res: (
+                    self.lbl_count.configure(
+                        text=f"✓ Import complete: {res.get('created', 0)} created, {res.get('updated', 0)} updated, {res.get('skipped', 0)} skipped.",
+                        text_color=Theme.SUCCESS_TEXT,
+                    ),
+                    self.load_medicines(),
+                ),
+                on_error=lambda e: self.lbl_count.configure(text=f"Import error: {e}", text_color=Theme.DANGER_TEXT),
+            )
+        except Exception as exc:
+            self.lbl_count.configure(text=f"CSV parse error: {exc}", text_color=Theme.DANGER_TEXT)
 
     def _clear_search(self):
         self.search_entry.delete(0, "end")

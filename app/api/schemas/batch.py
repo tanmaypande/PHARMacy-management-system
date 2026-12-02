@@ -35,8 +35,12 @@ class BatchResponse(BatchBase):
     updated_at: datetime
     medicine_name: Optional[str] = None
     medicine_code: Optional[str] = None
+    category_name: Optional[str] = None
+    manufacturer: Optional[str] = None
+    reorder_level: int = 10
     supplier_name: Optional[str] = None
     is_expired: bool = False
     days_until_expiry: int = 0
+    stock_status: str = "Healthy"
 
     model_config = ConfigDict(from_attributes=True)

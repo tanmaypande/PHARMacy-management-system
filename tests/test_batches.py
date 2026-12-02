@@ -104,3 +104,81 @@ def test_dashboard_metrics():
     assert "low_stock_medicines" in data
     assert "expiring_soon_batches" in data
     assert isinstance(data["total_medicines"], int)
+
+
+def test_smart_inventory_sorting_alerts_and_bulk_csv():
+    # Bulk CSV import with automatic category provisioning
+    sku_a = f"AAA-{uuid.uuid4().hex[:5].upper()}"
+    sku_z = f"ZZZ-{uuid.uuid4().hex[:5].upper()}"
+    imp = client.post(
+        "/api/v1/medicines/bulk-import",
+        json={
+            "rows": [
+                {
+                    "medicine_code": sku_a,
+                    "name": "Alpha Paracetamol 500",
+                    "category_name": "Tablets",
+                    "manufacturer": "Cipla",
+                    "reorder_level": 10,
+                },
+                {
+                    "medicine_code": sku_z,
+                    "name": "Zeta Overstock Syrup",
+                    "category_name": "Syrups",
+                    "manufacturer": "Sun Pharma",
+                    "reorder_level": 10,
+                },
+            ]
+        },
+    )
+    assert imp.status_code == 200, imp.text
+    assert imp.json()["created"] >= 2
+
+    meds = client.get("/api/v1/medicines").json()
+    med_a = next(m for m in meds if m["medicine_code"] == sku_a)
+    med_z = next(m for m in meds if m["medicine_code"] == sku_z)
+
+    # Add low-stock near-expiry batch to med_a, overstock batch to med_z
+    b1 = client.post(
+        "/api/v1/batches",
+        json={
+            "medicine_id": med_a["id"],
+            "batch_number": f"LOT-LOW-{uuid.uuid4().hex[:4].upper()}",
+            "expiry_date": (date.today() + timedelta(days=12)).isoformat(),
+            "quantity": 5,
+            "cost_price": "2.00",
+            "selling_price": "4.00",
+        },
+    )
+    assert b1.status_code == 201, b1.text
+
+    b2 = client.post(
+        "/api/v1/batches",
+        json={
+            "medicine_id": med_z["id"],
+            "batch_number": f"LOT-OVR-{uuid.uuid4().hex[:4].upper()}",
+            "expiry_date": (date.today() + timedelta(days=240)).isoformat(),
+            "quantity": 500,
+            "cost_price": "10.00",
+            "selling_price": "18.00",
+        },
+    )
+    assert b2.status_code == 201, b2.text
+
+    # Verify smart sorting (qty_desc puts 500 before 5; alpha_asc sorts alphabetically)
+    qty_desc = client.get("/api/v1/batches?sort_by=qty_desc").json()
+    qtys = [int(b["quantity"]) for b in qty_desc]
+    assert qtys == sorted(qtys, reverse=True)
+
+    # Verify smart alerts buckets & filter
+    alerts = client.get("/api/v1/batches/alerts").json()
+    assert alerts["counts"]["low_stock"] >= 1
+    assert alerts["counts"]["near_expiry"] >= 1
+    assert alerts["counts"]["overstock"] >= 1
+
+    # Verify CSV export returns valid header + SKUs
+    csv_res = client.get("/api/v1/medicines/export-csv")
+    assert csv_res.status_code == 200
+    assert "medicine_code,name,generic_name" in csv_res.text
+    assert sku_a in csv_res.text
+    assert sku_z in csv_res.text
