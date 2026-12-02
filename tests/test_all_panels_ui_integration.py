@@ -316,3 +316,75 @@ def test_async_task_destroyed_widget_safety(app_instance):
     time.sleep(0.12)
     app_instance.update()
     assert called == []
+
+
+def test_pos_inventory_patient_users_ui_widgets(app_instance):
+    """Verify commercial POS Save Bill UI, Smart Inventory alerts, Patient Profile & RBAC UsersView."""
+    from datetime import date, timedelta
+    from app.ui.billing.billing_view import BillingView
+    from app.ui.inventory.inventory_view import InventoryView
+    from app.ui.customers.customer_view import CustomerView
+    from app.ui.users.users_view import UsersView
+
+    app_instance._on_login_success({
+        "id": 2,
+        "username": "owner",
+        "role": "owner",
+        "full_name": "Pharmacy Owner",
+        "pharmacy_name": "MediCare Central Pharmacy",
+    })
+    app_instance.update_idletasks()
+
+    # 1. BillingView & POSCheckoutPanel calculation check
+    assert app_instance.navigate("sales") is True
+    bv = app_instance.current_view_widget
+    assert isinstance(bv, BillingView)
+    pos = bv.pos_panel
+    assert pos.btn_save_bill.winfo_exists()
+    pos.set_catalog_and_customers([
+        {
+            "id": "b1",
+            "medicine_id": "m1",
+            "medicine_name": "Amoxicillin 500mg",
+            "medicine_code": "AMX500",
+            "batch_number": "LOT-A1",
+            "expiry_date": (date.today() + timedelta(days=90)).isoformat(),
+            "quantity": 10,
+            "selling_price": 20.0,
+            "is_expired": False,
+            "days_until_expiry": 90,
+        }
+    ], customers=[{"id": "c1", "name": "Test Patient", "phone": "99999"}], next_invoice="INV-2026-0099")
+    pos._add_batch_to_cart(pos.available_batches[0])
+    pos._add_batch_to_cart(pos.available_batches[0])  # qty 2 -> 40.00
+    pos.entry_disc.delete(0, "end"); pos.entry_disc.insert(0, "10")
+    pos.entry_tax.delete(0, "end"); pos.entry_tax.insert(0, "5")
+    pos._recalc_totals()
+    totals = pos._compute_totals()
+    assert totals["subtotal"] == 40.0
+    assert totals["disc_amt"] == 4.0
+    assert totals["tax_amt"] == 1.8
+    assert totals["grand"] == 37.8
+
+    # 2. InventoryView smart alerts & sort options
+    assert app_instance.navigate("inventory") is True
+    iv = app_instance.current_view_widget
+    assert isinstance(iv, InventoryView)
+    for key in ("all", "low_stock", "out_of_stock", "near_expiry", "expired", "overstock"):
+        assert key in iv.filter_buttons
+    assert "Alphabetical (A-Z)" in iv.SORT_OPTIONS
+    assert "Expiry Date (FEFO)" in iv.SORT_OPTIONS
+
+    # 3. CustomerView clinical directory
+    assert app_instance.navigate("customers") is True
+    cv = app_instance.current_view_widget
+    assert isinstance(cv, CustomerView)
+    assert any(c["key"] == "patient_code" for c in cv.columns)
+
+    # 4. UsersView & Activity tab
+    assert app_instance.navigate("users") is True
+    uv = app_instance.current_view_widget
+    assert isinstance(uv, UsersView)
+    assert uv.tabview.get() in ("Staff & User Directory", "User Activity & Audit Log")
+
+    app_instance._handle_logout()
