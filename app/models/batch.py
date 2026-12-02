@@ -82,6 +82,26 @@ class MedicineBatch(Base):
         default=0,
         doc="Current physical units available in stock"
     )
+    manufacturing_date: Mapped[Optional[date]] = mapped_column(
+        Date,
+        nullable=True,
+        doc="Optional manufacturing date"
+    )
+    purchase_reference: Mapped[Optional[str]] = mapped_column(
+        String(80),
+        nullable=True,
+        doc="Supplier invoice or purchase reference number"
+    )
+    stock_entry_date: Mapped[Optional[date]] = mapped_column(
+        Date,
+        nullable=True,
+        doc="Date stock lot was received/added"
+    )
+    notes: Mapped[Optional[str]] = mapped_column(
+        String(255),
+        nullable=True,
+        doc="Optional batch stock notes"
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,

@@ -1,5 +1,6 @@
 import uuid
 from datetime import date, timedelta
+from decimal import Decimal
 from typing import List, Optional, Dict, Any
 from sqlalchemy.orm import Session
 from sqlalchemy import select, func
@@ -10,7 +11,7 @@ from app.models.supplier import Supplier
 from app.models.purchase_order import PurchaseOrder
 from app.repositories.batch_repository import BatchRepository
 from app.repositories.medicine_repository import MedicineRepository
-from app.api.schemas.batch import BatchCreate, BatchUpdate, BatchResponse
+from app.api.schemas.batch import BatchCreate, BatchUpdate, BatchResponse, AddStockRequest, ReduceStockRequest
 from app.api.schemas.dashboard import DashboardMetrics
 
 
@@ -58,6 +59,10 @@ class InventoryService:
             cost_price=batch.cost_price,
             selling_price=batch.selling_price,
             quantity=batch.quantity,
+            manufacturing_date=getattr(batch, "manufacturing_date", None),
+            purchase_reference=getattr(batch, "purchase_reference", None),
+            stock_entry_date=getattr(batch, "stock_entry_date", None),
+            notes=getattr(batch, "notes", None),
             is_active=batch.is_active,
             is_expired=is_exp,
             days_until_expiry=days_left,
@@ -66,7 +71,12 @@ class InventoryService:
             updated_at=batch.updated_at,
         )
 
-    def create_batch(self, payload: BatchCreate, pharmacy_id: Optional[uuid.UUID] = None) -> BatchResponse:
+    def create_batch(
+        self,
+        payload: BatchCreate,
+        pharmacy_id: Optional[uuid.UUID] = None,
+        performed_by: str = "system",
+    ) -> BatchResponse:
         medicine = self.med_repo.get_by_id(payload.medicine_id)
         if not medicine:
             raise HTTPException(
@@ -102,9 +112,29 @@ class InventoryService:
             cost_price=payload.cost_price,
             selling_price=payload.selling_price,
             quantity=payload.quantity,
+            manufacturing_date=payload.manufacturing_date,
+            purchase_reference=payload.purchase_reference.strip() if payload.purchase_reference else None,
+            stock_entry_date=payload.stock_entry_date or date.today(),
+            notes=payload.notes.strip() if payload.notes else None,
             is_active=payload.is_active
         )
         saved = self.repo.create(new_batch)
+        if saved.quantity > 0:
+            from app.repositories.stock_movement_repository import StockMovementRepository
+            supp = self.db.get(Supplier, saved.supplier_id) if saved.supplier_id else None
+            StockMovementRepository(self.db).record_movement(
+                batch_id=saved.id,
+                movement_type="STOCK_IN",
+                quantity_change=int(saved.quantity),
+                balance_after=int(saved.quantity),
+                previous_quantity=0,
+                batch_number=saved.batch_number,
+                supplier_name=supp.name if supp else None,
+                reference_number=saved.purchase_reference,
+                reason=saved.notes or "Initial batch stock entry",
+                performed_by=performed_by,
+                pharmacy_id=resolved_pharmacy_id,
+            )
         reloaded = self.repo.get_by_id(saved.id)
         return self._to_response(reloaded or saved)
 
@@ -160,6 +190,89 @@ class InventoryService:
         if alert_type:
             items = [r for r in items if self._matches_alert(r, alert_type)]
         return self._sort_responses(items, sort_by)
+
+    def list_inventory_register(
+        self,
+        pharmacy_id: Optional[uuid.UUID] = None,
+        sort_by: Optional[str] = None,
+        alert_type: Optional[str] = None,
+        category_name: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Unified Inventory Register: all active batches PLUS any active medicine with 0 batches."""
+        batches = self.repo.list_all(active_only=True, pharmacy_id=pharmacy_id)
+        rows = [
+            {
+                **self._to_response(b).model_dump(mode="json"),
+                "has_batch": True,
+                "unit_of_measurement": b.medicine.unit_of_measurement if b.medicine else "Units",
+            }
+            for b in batches
+        ]
+        batched_med_ids = {str(b.medicine_id) for b in batches}
+
+        meds, _ = self.med_repo.list_all(limit=2000, is_active=True, pharmacy_id=pharmacy_id)
+        for m in meds:
+            if str(m.id) not in batched_med_ids:
+                rows.append({
+                    "id": None,
+                    "has_batch": False,
+                    "medicine_id": str(m.id),
+                    "medicine_name": m.name,
+                    "medicine_code": m.medicine_code,
+                    "category_name": m.category.name if m.category else None,
+                    "manufacturer": m.manufacturer,
+                    "unit_of_measurement": m.unit_of_measurement,
+                    "reorder_level": int(m.reorder_level or 10),
+                    "supplier_id": None,
+                    "supplier_name": "Awaiting Stock Entry",
+                    "batch_number": "UNSTOCKED (0u)",
+                    "expiry_date": "9999-12-31",
+                    "cost_price": "0.00",
+                    "selling_price": "0.00",
+                    "quantity": 0,
+                    "is_active": True,
+                    "is_expired": False,
+                    "days_until_expiry": 999,
+                    "stock_status": "Out-of-Stock",
+                })
+
+        if category_name and category_name.lower() != "all categories":
+            rows = [r for r in rows if (r.get("category_name") or "").lower() == category_name.lower()]
+        if alert_type and alert_type != "all":
+            if alert_type == "out_of_stock":
+                rows = [r for r in rows if int(r.get("quantity", 0) or 0) <= 0]
+            elif alert_type == "low_stock":
+                rows = [
+                    r for r in rows
+                    if (not r.get("is_expired")) and (0 < int(r.get("quantity", 0) or 0) <= int(r.get("reorder_level", 10) or 10))
+                ]
+            elif alert_type == "near_expiry":
+                rows = [
+                    r for r in rows
+                    if r.get("has_batch") and (not r.get("is_expired")) and (0 < int(r.get("days_until_expiry", 999) or 999) <= 30) and int(r.get("quantity", 0) or 0) > 0
+                ]
+            elif alert_type == "expired":
+                rows = [r for r in rows if r.get("has_batch") and (r.get("is_expired") or int(r.get("days_until_expiry", 999) or 999) <= 0)]
+            elif alert_type == "overstock":
+                rows = [
+                    r for r in rows
+                    if (not r.get("is_expired")) and int(r.get("quantity", 0) or 0) >= max(int(r.get("reorder_level", 10) or 10) * 10, 300)
+                ]
+
+        sort_map = {
+            "alpha_asc": lambda r: (r.get("medicine_name") or "").lower(),
+            "alpha_desc": lambda r: (r.get("medicine_name") or "").lower(),
+            "category": lambda r: ((r.get("category_name") or "zzz").lower(), (r.get("medicine_name") or "").lower()),
+            "brand": lambda r: ((r.get("manufacturer") or "zzz").lower(), (r.get("medicine_name") or "").lower()),
+            "batch": lambda r: (r.get("batch_number") or "").lower(),
+            "expiry_fefo": lambda r: (str(r.get("expiry_date") or "9999-12-31"), (r.get("medicine_name") or "").lower()),
+            "qty_asc": lambda r: (int(r.get("quantity", 0) or 0), (r.get("medicine_name") or "").lower()),
+            "qty_desc": lambda r: (int(r.get("quantity", 0) or 0), (r.get("medicine_name") or "").lower()),
+            "supplier": lambda r: ((r.get("supplier_name") or "zzz").lower(), (r.get("medicine_name") or "").lower()),
+        }
+        if sort_by and sort_by in sort_map:
+            rows.sort(key=sort_map[sort_by], reverse=sort_by in ("alpha_desc", "qty_desc"))
+        return rows
 
     def get_smart_alerts(self, pharmacy_id: Optional[uuid.UUID] = None) -> Dict[str, Any]:
         items = self.list_batches(active_only=True, pharmacy_id=pharmacy_id)
@@ -285,6 +398,235 @@ class InventoryService:
             "recent_movements": recent_movements,
         }
 
+    def add_stock(
+        self,
+        payload: AddStockRequest,
+        performed_by: str = "inventory",
+        pharmacy_id: Optional[uuid.UUID] = None,
+    ) -> BatchResponse:
+        if payload.quantity_to_add <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Quantity to add must be strictly greater than zero.",
+            )
+
+        medicine = self.med_repo.get_by_id(payload.medicine_id)
+        if not medicine:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Medicine '{payload.medicine_id}' was not found.",
+            )
+        if pharmacy_id is not None and medicine.pharmacy_id != pharmacy_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: cannot add stock to another pharmacy's medicine.",
+            )
+
+        resolved_p_id = pharmacy_id or medicine.pharmacy_id
+        resolved_supp_id = payload.supplier_id
+        supp_name = (payload.supplier_name or "").strip() or None
+        if resolved_supp_id:
+            supp_obj = self.db.get(Supplier, resolved_supp_id)
+            if supp_obj:
+                if pharmacy_id is not None and supp_obj.pharmacy_id != pharmacy_id:
+                    raise HTTPException(status_code=403, detail="Access denied: supplier belongs to another pharmacy.")
+                supp_name = supp_obj.name
+        elif supp_name:
+            supp_match = self.db.query(Supplier).filter(
+                Supplier.pharmacy_id == resolved_p_id,
+                Supplier.name.ilike(supp_name),
+            ).first()
+            if supp_match:
+                resolved_supp_id = supp_match.id
+
+        batch: Optional[MedicineBatch] = None
+        if payload.batch_id:
+            batch = self.db.execute(
+                select(MedicineBatch).where(MedicineBatch.id == payload.batch_id).with_for_update()
+            ).scalar_one_or_none()
+            if not batch:
+                raise HTTPException(status_code=404, detail="Selected batch lot was not found.")
+            if pharmacy_id is not None and batch.pharmacy_id != pharmacy_id:
+                raise HTTPException(status_code=403, detail="Access denied: batch belongs to another pharmacy.")
+            if batch.medicine_id != medicine.id:
+                raise HTTPException(status_code=400, detail="Batch does not belong to selected medicine.")
+        elif payload.batch_number:
+            clean_bn = payload.batch_number.strip().upper()
+            batch = self.db.execute(
+                select(MedicineBatch)
+                .where(
+                    MedicineBatch.medicine_id == medicine.id,
+                    func.lower(MedicineBatch.batch_number) == clean_bn.lower(),
+                )
+                .with_for_update()
+            ).scalar_one_or_none()
+
+        from app.repositories.stock_movement_repository import StockMovementRepository
+        from app.repositories.audit_repository import AuditRepository
+        stock_repo = StockMovementRepository(self.db)
+        audit_repo = AuditRepository(self.db)
+
+        if batch is not None:
+            if payload.expiry_date and payload.expiry_date <= date.today():
+                raise HTTPException(status_code=400, detail="Expiry date must be in the future.")
+            prev_qty = int(batch.quantity or 0)
+            batch.quantity = prev_qty + int(payload.quantity_to_add)
+            if payload.cost_price is not None and payload.cost_price > Decimal("0"):
+                batch.cost_price = payload.cost_price
+            if payload.selling_price is not None and payload.selling_price > Decimal("0"):
+                batch.selling_price = payload.selling_price
+            if payload.expiry_date:
+                batch.expiry_date = payload.expiry_date
+            if payload.manufacturing_date:
+                batch.manufacturing_date = payload.manufacturing_date
+            if resolved_supp_id:
+                batch.supplier_id = resolved_supp_id
+            if payload.purchase_reference:
+                batch.purchase_reference = payload.purchase_reference.strip()
+            if payload.stock_entry_date:
+                batch.stock_entry_date = payload.stock_entry_date
+            if payload.notes:
+                batch.notes = payload.notes.strip()
+            batch.is_active = True
+            self.db.flush()
+
+            stock_repo.record_movement(
+                batch_id=batch.id,
+                movement_type="STOCK_IN",
+                quantity_change=int(payload.quantity_to_add),
+                balance_after=int(batch.quantity),
+                previous_quantity=prev_qty,
+                batch_number=batch.batch_number,
+                supplier_name=supp_name or (batch.supplier.name if batch.supplier else None),
+                reference_number=payload.purchase_reference,
+                reason=payload.notes or f"Increased stock for batch {batch.batch_number}",
+                performed_by=performed_by,
+                pharmacy_id=resolved_p_id,
+                auto_commit=False,
+            )
+            audit_repo.log_action(
+                performed_by,
+                "ADD_STOCK",
+                "MedicineBatch",
+                str(batch.id),
+                f"Increased {medicine.name} ({batch.batch_number}): {prev_qty} -> {batch.quantity} (+{payload.quantity_to_add})",
+                pharmacy_id=resolved_p_id,
+            )
+            self.db.commit()
+            reloaded = self.repo.get_by_id(batch.id)
+            return self._to_response(reloaded or batch)
+
+        # New Batch Creation via Add Stock
+        if not payload.batch_number or not payload.expiry_date:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Batch number and expiry date are required when adding a new batch.",
+            )
+        if payload.expiry_date <= date.today():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Expiry date must be strictly in the future.",
+            )
+        sell_p = payload.selling_price if payload.selling_price is not None else payload.cost_price
+        new_batch = MedicineBatch(
+            pharmacy_id=resolved_p_id,
+            medicine_id=medicine.id,
+            supplier_id=resolved_supp_id,
+            batch_number=payload.batch_number.strip().upper(),
+            expiry_date=payload.expiry_date,
+            cost_price=payload.cost_price,
+            selling_price=sell_p,
+            quantity=int(payload.quantity_to_add),
+            manufacturing_date=payload.manufacturing_date,
+            purchase_reference=payload.purchase_reference.strip() if payload.purchase_reference else None,
+            stock_entry_date=payload.stock_entry_date or date.today(),
+            notes=payload.notes.strip() if payload.notes else None,
+            is_active=True,
+        )
+        self.db.add(new_batch)
+        self.db.flush()
+
+        stock_repo.record_movement(
+            batch_id=new_batch.id,
+            movement_type="STOCK_IN",
+            quantity_change=int(payload.quantity_to_add),
+            balance_after=int(new_batch.quantity),
+            previous_quantity=0,
+            batch_number=new_batch.batch_number,
+            supplier_name=supp_name,
+            reference_number=payload.purchase_reference,
+            reason=payload.notes or f"New batch stock received ({new_batch.batch_number})",
+            performed_by=performed_by,
+            pharmacy_id=resolved_p_id,
+            auto_commit=False,
+        )
+        audit_repo.log_action(
+            performed_by,
+            "ADD_STOCK",
+            "MedicineBatch",
+            str(new_batch.id),
+            f"Added new batch {new_batch.batch_number} for {medicine.name}: +{payload.quantity_to_add} units",
+            pharmacy_id=resolved_p_id,
+        )
+        self.db.commit()
+        reloaded = self.repo.get_by_id(new_batch.id)
+        return self._to_response(reloaded or new_batch)
+
+    def reduce_stock(
+        self,
+        payload: ReduceStockRequest,
+        performed_by: str = "inventory",
+        pharmacy_id: Optional[uuid.UUID] = None,
+    ) -> dict:
+        batch = self.db.execute(
+            select(MedicineBatch).where(MedicineBatch.id == payload.batch_id).with_for_update()
+        ).scalar_one_or_none()
+        if not batch:
+            raise HTTPException(status_code=404, detail="Batch not found.")
+        if pharmacy_id is not None and batch.pharmacy_id != pharmacy_id:
+            raise HTTPException(status_code=403, detail="Access denied: batch belongs to another pharmacy.")
+
+        prev_qty = int(batch.quantity or 0)
+        if payload.quantity_to_reduce > prev_qty:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Cannot reduce {payload.quantity_to_reduce} units; only {prev_qty} units in batch {batch.batch_number}.",
+            )
+
+        batch.quantity = prev_qty - int(payload.quantity_to_reduce)
+        from app.repositories.stock_movement_repository import StockMovementRepository
+        from app.repositories.audit_repository import AuditRepository
+        resolved_p_id = pharmacy_id or batch.pharmacy_id
+        movement = StockMovementRepository(self.db).record_movement(
+            batch_id=batch.id,
+            movement_type="STOCK_OUT",
+            quantity_change=-int(payload.quantity_to_reduce),
+            balance_after=int(batch.quantity),
+            previous_quantity=prev_qty,
+            batch_number=batch.batch_number,
+            supplier_name=batch.supplier.name if batch.supplier else None,
+            reason=payload.reason.strip(),
+            performed_by=performed_by,
+            pharmacy_id=resolved_p_id,
+            auto_commit=False,
+        )
+        AuditRepository(self.db).log_action(
+            performed_by,
+            "REDUCE_STOCK",
+            "MedicineBatch",
+            str(batch.id),
+            f"Reduced batch {batch.batch_number}: {prev_qty} -> {batch.quantity} (-{payload.quantity_to_reduce}). Reason: {payload.reason}",
+            pharmacy_id=resolved_p_id,
+        )
+        self.db.commit()
+        return {
+            "batch_id": str(batch.id),
+            "batch_number": batch.batch_number,
+            "previous_stock": prev_qty,
+            "new_stock": int(batch.quantity),
+            "movement_id": str(movement.id),
+        }
+
     def adjust_stock(
         self,
         batch_id: uuid.UUID,
@@ -327,6 +669,9 @@ class InventoryService:
             movement_type="ADJUSTMENT",
             quantity_change=diff,
             balance_after=new_quantity,
+            previous_quantity=old_qty,
+            batch_number=batch.batch_number,
+            supplier_name=batch.supplier.name if batch.supplier else None,
             reason=reason.strip(),
             performed_by=performed_by,
             pharmacy_id=resolved_p_id
@@ -367,10 +712,14 @@ class InventoryService:
                 "id": str(m.id),
                 "timestamp": m.created_at.strftime("%Y-%m-%d %H:%M"),
                 "medicine_name": med_name,
-                "batch_number": batch_num,
+                "batch_number": getattr(m, "batch_number", None) or batch_num,
                 "movement_type": m.movement_type,
+                "previous_quantity": int(getattr(m, "previous_quantity", 0) or max(0, m.balance_after - m.quantity_change)),
                 "quantity_change": m.quantity_change,
                 "balance_after": m.balance_after,
+                "supplier_name": getattr(m, "supplier_name", None) or (batch.supplier.name if batch and batch.supplier else "—"),
+                "reference_number": getattr(m, "reference_number", None) or "—",
+                "supplier_or_ref": " / ".join(x for x in [getattr(m, "supplier_name", None), getattr(m, "reference_number", None)] if x) or "—",
                 "reason": m.reason,
                 "performed_by": m.performed_by
             })

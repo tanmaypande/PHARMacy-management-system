@@ -29,8 +29,8 @@ class MedicineModal(ctk.CTkToplevel):
         self.categories_map = {}
 
         self.title("Edit Medicine" if medicine else "Register New Medicine")
-        self.geometry("560x700")
-        self.resizable(False, False)
+        self.geometry("560x640")
+        self.minsize(500, 520)
         Theme.style_modal(self)
         self.grab_set()
 
@@ -39,23 +39,27 @@ class MedicineModal(ctk.CTkToplevel):
         self._load_categories()
 
     def _build_form(self):
-        container = ctk.CTkFrame(self, fg_color="transparent")
-        container.pack(fill="both", expand=True, padx=28, pady=20)
+        self.grid_rowconfigure(1, weight=1)
+        self.grid_columnconfigure(0, weight=1)
 
+        hdr = ctk.CTkFrame(self, fg_color="transparent")
+        hdr.grid(row=0, column=0, sticky="ew", padx=24, pady=(16, 4))
         title_text = "Edit Pharmaceutical Product" if self.medicine else "Register New Medicine Catalog Item"
         ctk.CTkLabel(
-            container,
+            hdr,
             text=title_text,
             font=accessibility_manager.get_font(18, weight="bold"),
             text_color=Theme.TEXT_MAIN
         ).pack(anchor="w", pady=(0, 2))
-
         ctk.CTkLabel(
-            container,
-            text="Master item details (inventory batches & expiry dates are received separately)",
+            hdr,
+            text="Automatically synchronized with Inventory for immediate stock tracking",
             font=accessibility_manager.get_font(12),
             text_color=Theme.TEXT_MUTED
-        ).pack(anchor="w", pady=(0, 14))
+        ).pack(anchor="w")
+
+        container = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        container.grid(row=1, column=0, sticky="nsew", padx=20, pady=4)
 
         # Medicine Code
         ctk.CTkLabel(container, text="Medicine Code / SKU *", font=accessibility_manager.get_font(13, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w")
@@ -160,12 +164,15 @@ class MedicineModal(ctk.CTkToplevel):
         self.active_var = ctk.BooleanVar(value=self.medicine.get("is_active", True) if self.medicine else True)
         ctk.CTkCheckBox(checks_row, text="Active in Catalog", variable=self.active_var, font=accessibility_manager.get_font(12)).pack(side="right")
 
-        self.lbl_error = ctk.CTkLabel(container, text="", text_color=Theme.DANGER_TEXT, font=accessibility_manager.get_font(12))
-        self.lbl_error.pack(anchor="w", pady=(0, 8))
+        footer = ctk.CTkFrame(self, fg_color=Theme.BG_CARD, corner_radius=0, border_width=1, border_color=Theme.BORDER)
+        footer.grid(row=2, column=0, sticky="ew")
 
-        # Buttons
-        btn_frame = ctk.CTkFrame(container, fg_color="transparent")
-        btn_frame.pack(fill="x")
+        self.lbl_error = ctk.CTkLabel(footer, text="", text_color=Theme.DANGER_TEXT, font=accessibility_manager.get_font(12))
+        self.lbl_error.pack(anchor="w", padx=24, pady=(8, 4))
+
+        # Buttons pinned at bottom
+        btn_frame = ctk.CTkFrame(footer, fg_color="transparent")
+        btn_frame.pack(fill="x", padx=24, pady=(0, 14))
 
         self.btn_save = ctk.CTkButton(
             btn_frame,
@@ -523,7 +530,14 @@ class MedicineView(ctk.CTkFrame):
         DetailModal(self.winfo_toplevel(), title="Medicine Formulary Details", subtitle="Clinical Master Specification", data_dict=details)
 
     def _open_add_modal(self):
-        MedicineModal(self.winfo_toplevel(), self.api_client, on_success=self.load_medicines)
+        MedicineModal(self.winfo_toplevel(), self.api_client, on_success=self._on_medicine_saved)
+
+    def _on_medicine_saved(self):
+        self.load_medicines()
+        self.lbl_count.configure(
+            text="✓ Product saved to formulary and synchronized with Inventory.",
+            text_color=Theme.SUCCESS_TEXT,
+        )
 
     def _open_edit_modal(self, medicine):
         MedicineModal(self.winfo_toplevel(), self.api_client, medicine=medicine, on_success=self.load_medicines)

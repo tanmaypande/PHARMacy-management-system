@@ -6,7 +6,7 @@ from app.core.database import get_db
 from app.core.permissions import require_permission, resolve_tenant_pharmacy_id
 from app.models.user import User
 from app.services.inventory_service import InventoryService
-from app.api.schemas.batch import BatchCreate, BatchResponse
+from app.api.schemas.batch import BatchCreate, BatchResponse, AddStockRequest, ReduceStockRequest
 
 router = APIRouter(prefix="/api/v1/batches", tags=["Inventory Batches"])
 
@@ -19,7 +19,47 @@ def create_batch(
 ):
     p_id = resolve_tenant_pharmacy_id(current_user)
     service = InventoryService(db)
-    return service.create_batch(payload, pharmacy_id=p_id)
+    return service.create_batch(payload, pharmacy_id=p_id, performed_by=current_user.username)
+
+
+@router.post("/add-stock", response_model=BatchResponse, status_code=status.HTTP_200_OK)
+def add_stock(
+    payload: AddStockRequest,
+    current_user: User = Depends(require_permission("inventory:write")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    service = InventoryService(db)
+    return service.add_stock(payload, performed_by=current_user.username, pharmacy_id=p_id)
+
+
+@router.post("/reduce-stock", status_code=status.HTTP_200_OK)
+def reduce_stock(
+    payload: ReduceStockRequest,
+    current_user: User = Depends(require_permission("inventory:write")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    service = InventoryService(db)
+    return service.reduce_stock(payload, performed_by=current_user.username, pharmacy_id=p_id)
+
+
+@router.get("/register")
+def list_inventory_register(
+    sort_by: Optional[str] = Query(None),
+    alert_type: Optional[str] = Query(None),
+    category_name: Optional[str] = Query(None),
+    current_user: User = Depends(require_permission("inventory:read")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    service = InventoryService(db)
+    return service.list_inventory_register(
+        pharmacy_id=p_id,
+        sort_by=sort_by,
+        alert_type=alert_type,
+        category_name=category_name,
+    )
 
 
 @router.get("", response_model=List[BatchResponse])

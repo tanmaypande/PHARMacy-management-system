@@ -61,7 +61,7 @@ class InventoryManagerView(ctk.CTkFrame):
             primary_command=self._open_create_po_modal,
             on_refresh=self.load_data,
         )
-        self.page_header.add_secondary_button("+ Add Stock", lambda: self._nav("inventory", open_add=True), width=98)
+        self.page_header.add_secondary_button("+ Add Stock", self._open_add_stock_modal, width=98)
         self.page_header.add_secondary_button("Update Inventory", self._open_adjustment_modal, width=122)
         self.page_header.add_secondary_button("View Suppliers", lambda: self._nav("suppliers"), width=110)
         self.page_header.grid(row=0, column=0, sticky="ew", padx=24, pady=(18, 10))
@@ -250,7 +250,7 @@ class InventoryManagerView(ctk.CTkFrame):
                 "supps": self.api_client.list_suppliers(),
                 "orders": self.api_client.list_purchase_orders(status=st),
                 "movements": self.api_client.list_stock_movements(),
-                "batches": self.api_client.list_batches(),
+                "batches": self.api_client.list_inventory_register(),
             }
 
         run_in_background(_fetch, on_success=self._on_data_loaded, on_error=self._on_data_error, widget=self)
@@ -341,15 +341,16 @@ class InventoryManagerView(ctk.CTkFrame):
         b_data = []
         for b in batches:
             is_exp = b.get("is_expired", False)
-            days = b.get("days_until_expiry", 999)
-            alert = "Expired" if is_exp else ("Expiring" if days <= 30 else "In Stock")
+            has_batch = b.get("has_batch", True)
+            days = int(b.get("days_until_expiry", 999) or 999)
+            alert = "Expired" if (has_batch and is_exp) else ("Expiring" if (has_batch and days <= 30) else ("In Stock" if int(b.get("quantity", 0) or 0) > 0 else "Out of Stock"))
             b_data.append({
                 "medicine_name": b.get("medicine_name") or "Medicine",
-                "batch_number": b.get("batch_number") or "",
+                "batch_number": b.get("batch_number") or "UNSTOCKED",
                 "cost_price": f"₹{float(b.get('cost_price') or 0):.2f}",
                 "selling_price": f"₹{float(b.get('selling_price') or 0):.2f}",
                 "current_stock": b.get("quantity", 0),
-                "expiry_date": str(b.get("expiry_date", "")),
+                "expiry_date": "—" if str(b.get("expiry_date", "")) == "9999-12-31" else str(b.get("expiry_date", "")),
                 "status": alert
             })
         self.tbl_inventory.set_data(b_data)
@@ -364,6 +365,10 @@ class InventoryManagerView(ctk.CTkFrame):
         if not self.selected_po:
             return
         ReceiveGoodsModal(self.winfo_toplevel(), self.api_client, self.selected_po, on_received=self.load_data)
+
+    def _open_add_stock_modal(self):
+        from app.ui.inventory.inventory_view import AddStockModal
+        AddStockModal(self.winfo_toplevel(), self.api_client, on_success=self.load_data)
 
     def _open_adjustment_modal(self):
         AdjustStockModal(self.winfo_toplevel(), self.api_client, on_adjusted=self.load_data)

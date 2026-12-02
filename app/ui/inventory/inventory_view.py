@@ -20,92 +20,164 @@ from app.ui.components.stat_card import StatCard
 from app.ui.components.ui_primitives import PageHeader, ResponsiveGrid
 
 
-class BatchModal(ctk.CTkToplevel):
-    def __init__(self, master, api_client: APIClient, on_success=None):
+class AddStockModal(ctk.CTkToplevel):
+    """Comprehensive Add New Stock / Increase Existing Batch Stock Modal."""
+
+    def __init__(
+        self,
+        master,
+        api_client: APIClient,
+        on_success=None,
+        preselected_medicine_id: Optional[str] = None,
+        preselected_batch: Optional[Dict[str, Any]] = None,
+    ):
         super().__init__(master)
         self.api_client = api_client
         self.on_success = on_success
-        self.medicines_map = {}
+        self.preselected_medicine_id = preselected_medicine_id
+        self.preselected_batch = preselected_batch
+        self.medicines_map: Dict[str, Dict[str, Any]] = {}
+        self.suppliers_map: Dict[str, str] = {}
+        self.existing_batches_map: Dict[str, Dict[str, Any]] = {}
 
-        self.title("Receive Inventory Batch")
-        self.geometry("500x600")
-        self.resizable(False, False)
+        self.title("Add / Increase Inventory Stock")
+        self.geometry("620x660")
+        self.minsize(540, 520)
         Theme.style_modal(self)
         self.grab_set()
-
         self.bind("<Escape>", lambda e: self.destroy())
+
         self._build_form()
-        self._load_medicines()
+        self._load_reference_data()
 
     def _build_form(self):
-        container = ctk.CTkFrame(self, fg_color="transparent")
-        container.pack(fill="both", expand=True, padx=28, pady=20)
+        self.grid_rowconfigure(1, weight=1)
+        self.grid_columnconfigure(0, weight=1)
 
+        hdr = ctk.CTkFrame(self, fg_color="transparent")
+        hdr.grid(row=0, column=0, sticky="ew", padx=22, pady=(14, 6))
+        ctk.CTkLabel(hdr, text="Add or Increase Medicine Stock", font=accessibility_manager.get_font(17, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w")
         ctk.CTkLabel(
-            container,
-            text="Receive Inventory Batch",
-            font=accessibility_manager.get_font(18, weight="bold"),
-            text_color=Theme.TEXT_MAIN
-        ).pack(anchor="w", pady=(0, 2))
+            hdr,
+            text="Add a new batch lot or top-up an existing batch with full audit history",
+            font=accessibility_manager.get_font(11),
+            text_color=Theme.TEXT_MUTED,
+        ).pack(anchor="w")
 
-        ctk.CTkLabel(
-            container,
-            text="TQM Control: Verifies expiry dates and records physical lots into stock",
-            font=accessibility_manager.get_font(12),
-            text_color=Theme.TEXT_MUTED
-        ).pack(anchor="w", pady=(0, 14))
+        scroll = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        scroll.grid(row=1, column=0, sticky="nsew", padx=18, pady=4)
+        scroll.grid_columnconfigure((0, 1), weight=1)
 
-        # Target Medicine
-        ctk.CTkLabel(container, text="Target Medicine Product *", font=accessibility_manager.get_font(13, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w")
+        def _lbl(text, r, c, colspan=1):
+            ctk.CTkLabel(scroll, text=text, font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).grid(row=r, column=c, columnspan=colspan, sticky="w", padx=6, pady=(6, 2))
+
+        def _ent(placeholder, r, c, colspan=1, val=None):
+            e = ctk.CTkEntry(scroll, placeholder_text=placeholder, height=34, **Theme.input_style(), font=accessibility_manager.get_font(12))
+            e.grid(row=r, column=c, columnspan=colspan, sticky="ew", padx=6, pady=(0, 4))
+            if val is not None:
+                e.insert(0, str(val))
+            return e
+
+        _lbl("Medicine Product *", 0, 0)
+        _lbl("SKU / Product ID", 0, 1)
         self.med_var = ctk.StringVar(value="Loading medicines...")
-        self.med_opt = ctk.CTkOptionMenu(container, variable=self.med_var, values=["Loading..."], height=38, **Theme.option_menu_style(), font=accessibility_manager.get_font(13))
-        self.med_opt.pack(fill="x", pady=(2, 8))
+        self.med_opt = ctk.CTkOptionMenu(
+            scroll,
+            variable=self.med_var,
+            values=["Loading..."],
+            height=34,
+            **Theme.option_menu_style(),
+            font=accessibility_manager.get_font(12),
+            command=self._on_medicine_selected,
+        )
+        self.med_opt.grid(row=1, column=0, sticky="ew", padx=6, pady=(0, 4))
 
-        # Batch Number
-        ctk.CTkLabel(container, text="Batch / Lot Number *", font=accessibility_manager.get_font(13, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w")
-        self.entry_batch = ctk.CTkEntry(container, placeholder_text="e.g. LOT-2026-A1", height=38, **Theme.input_style(), font=accessibility_manager.get_font(13))
-        self.entry_batch.pack(fill="x", pady=(2, 8))
+        self.entry_sku = _ent("Auto-filled SKU", 1, 1)
+        self.entry_sku.configure(state="disabled")
 
-        # Expiry Date
-        ctk.CTkLabel(container, text="Expiry Date * (YYYY-MM-DD)", font=accessibility_manager.get_font(13, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w")
-        self.entry_exp = ctk.CTkEntry(container, placeholder_text="e.g. 2027-12-31", height=38, **Theme.input_style(), font=accessibility_manager.get_font(13))
-        self.entry_exp.pack(fill="x", pady=(2, 8))
+        _lbl("Stock Action Mode", 2, 0)
+        _lbl("Existing Batch (Optional Top-Up)", 2, 1)
+        self.mode_var = ctk.StringVar(
+            value="Increase Existing Batch" if (self.preselected_batch and self.preselected_batch.get("id")) else "Add New Batch"
+        )
+        self.mode_opt = ctk.CTkOptionMenu(
+            scroll,
+            variable=self.mode_var,
+            values=["Add New Batch", "Increase Existing Batch"],
+            height=34,
+            **Theme.option_menu_style(),
+            font=accessibility_manager.get_font(12),
+            command=self._on_mode_changed,
+        )
+        self.mode_opt.grid(row=3, column=0, sticky="ew", padx=6, pady=(0, 4))
 
-        # Quantity
-        ctk.CTkLabel(container, text="Received Quantity (Units) *", font=accessibility_manager.get_font(13, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w")
-        self.entry_qty = ctk.CTkEntry(container, placeholder_text="e.g. 100", height=38, border_color=Theme.BORDER, font=accessibility_manager.get_font(13))
-        self.entry_qty.pack(fill="x", pady=(2, 8))
+        self.existing_batch_var = ctk.StringVar(value="— New Batch Number Below —")
+        self.existing_batch_opt = ctk.CTkOptionMenu(
+            scroll,
+            variable=self.existing_batch_var,
+            values=["— New Batch Number Below —"],
+            height=34,
+            **Theme.option_menu_style(),
+            font=accessibility_manager.get_font(12),
+            command=self._on_existing_batch_chosen,
+        )
+        self.existing_batch_opt.grid(row=3, column=1, sticky="ew", padx=6, pady=(0, 4))
 
-        # Pricing Row
-        row = ctk.CTkFrame(container, fg_color="transparent")
-        row.pack(fill="x", pady=(0, 10))
+        _lbl("Batch / Lot Number *", 4, 0)
+        _lbl("Quantity to Add * (Units > 0)", 4, 1)
+        self.entry_batch = _ent("e.g. LOT-2026-A1", 5, 0)
+        self.entry_qty = _ent("e.g. 50", 5, 1)
 
-        col_cost = ctk.CTkFrame(row, fg_color="transparent")
-        col_cost.pack(side="left", expand=True, fill="x", padx=(0, 6))
-        ctk.CTkLabel(col_cost, text="Cost Price (₹)", font=accessibility_manager.get_font(13), text_color=Theme.TEXT_MAIN).pack(anchor="w")
-        self.entry_cost = ctk.CTkEntry(col_cost, placeholder_text="0.00", height=38, border_color=Theme.BORDER, font=accessibility_manager.get_font(13))
-        self.entry_cost.pack(fill="x", pady=(2, 0))
+        _lbl("Purchase Cost Price (₹)", 6, 0)
+        _lbl("Retail Selling Price (₹)", 6, 1)
+        self.entry_cost = _ent("0.00", 7, 0, val="0.00")
+        self.entry_sell = _ent("0.00", 7, 1, val="0.00")
 
-        col_sell = ctk.CTkFrame(row, fg_color="transparent")
-        col_sell.pack(side="right", expand=True, fill="x", padx=(6, 0))
-        ctk.CTkLabel(col_sell, text="Retail Selling Price (₹)", font=accessibility_manager.get_font(13), text_color=Theme.TEXT_MAIN).pack(anchor="w")
-        self.entry_sell = ctk.CTkEntry(col_sell, placeholder_text="0.00", height=38, border_color=Theme.BORDER, font=accessibility_manager.get_font(13))
-        self.entry_sell.pack(fill="x", pady=(2, 0))
+        _lbl("Manufacturing Date (YYYY-MM-DD)", 8, 0)
+        _lbl("Expiry Date * (YYYY-MM-DD)", 8, 1)
+        self.entry_mfg = _ent("Optional (e.g. 2026-01-15)", 9, 0)
+        self.entry_exp = _ent("e.g. 2028-12-31", 9, 1, val=(date.today().replace(year=date.today().year + 2)).isoformat())
 
-        self.lbl_error = ctk.CTkLabel(container, text="", text_color=Theme.DANGER_TEXT, font=accessibility_manager.get_font(12))
-        self.lbl_error.pack(anchor="w", pady=(0, 10))
+        _lbl("Supplier / Distributor", 10, 0)
+        _lbl("Supplier Name Override (Optional)", 10, 1)
+        self.supplier_var = ctk.StringVar(value="Direct / Unlisted")
+        self.supplier_opt = ctk.CTkOptionMenu(
+            scroll,
+            variable=self.supplier_var,
+            values=["Direct / Unlisted"],
+            height=34,
+            **Theme.option_menu_style(),
+            font=accessibility_manager.get_font(12),
+        )
+        self.supplier_opt.grid(row=11, column=0, sticky="ew", padx=6, pady=(0, 4))
+        self.entry_supp_name = _ent("Custom supplier name if not listed", 11, 1)
 
-        # Buttons
-        btn_frame = ctk.CTkFrame(container, fg_color="transparent")
-        btn_frame.pack(fill="x")
+        _lbl("Invoice / Purchase Reference", 12, 0)
+        _lbl("Stock Entry Date (YYYY-MM-DD)", 12, 1)
+        self.entry_ref = _ent("e.g. PO-2026-104 or INV-881", 13, 0)
+        self.entry_date = _ent(date.today().isoformat(), 13, 1, val=date.today().isoformat())
+
+        _lbl("Notes (Optional)", 14, 0, colspan=2)
+        self.entry_notes = _ent("e.g. Verified sealed cartons received in cold chain", 15, 0, colspan=2)
+
+        # Sticky Footer
+        footer = ctk.CTkFrame(self, fg_color=Theme.BG_CARD, corner_radius=0, border_width=1, border_color=Theme.BORDER)
+        footer.grid(row=2, column=0, sticky="ew")
+
+        self.lbl_error = ctk.CTkLabel(footer, text="", text_color=Theme.DANGER_TEXT, font=accessibility_manager.get_font(11, weight="bold"), anchor="w", wraplength=560)
+        self.lbl_error.pack(fill="x", padx=20, pady=(8, 4))
+
+        btn_frame = ctk.CTkFrame(footer, fg_color="transparent")
+        btn_frame.pack(fill="x", padx=20, pady=(0, 14))
 
         self.btn_save = ctk.CTkButton(
             btn_frame,
-            text="Commit Batch to Stock",
-            height=40,
+            text="Save Stock Entry",
+            height=38,
             corner_radius=Theme.RADIUS_BUTTON,
             fg_color=Theme.PRIMARY,
             hover_color=Theme.PRIMARY_HOVER,
+            text_color="#FFFFFF",
             command=self._save,
             font=accessibility_manager.get_font(13, weight="bold")
         )
@@ -114,105 +186,226 @@ class BatchModal(ctk.CTkToplevel):
         ctk.CTkButton(
             btn_frame,
             text="Cancel (Esc)",
-            height=40,
+            width=110,
+            height=38,
             corner_radius=Theme.RADIUS_BUTTON,
             fg_color=Theme.SECONDARY,
             hover_color=Theme.SECONDARY_HOVER,
             text_color=Theme.SECONDARY_TEXT,
             command=self.destroy,
-            font=accessibility_manager.get_font(13)
-        ).pack(side="right", padx=(10, 0))
+            font=accessibility_manager.get_font(12)
+        ).pack(side="right")
 
-    def _load_medicines(self):
-        run_in_background(
-            lambda: self.api_client.list_medicines(is_active=True),
-            on_success=self._populate_medicines,
-            on_error=lambda e: self._on_err(f"Failed loading medicines: {e}")
-        )
+    def _load_reference_data(self):
+        def _fetch():
+            return {
+                "meds": self.api_client.list_medicines(is_active=True, limit=2000) or [],
+                "supps": self.api_client.list_suppliers() or [],
+                "batches": self.api_client.list_batches(active_only=True) or [],
+            }
 
-    def _populate_medicines(self, medicines):
-        if not medicines:
-            self.med_opt.configure(values=["No active medicines in formulary"])
-            self.med_var.set("No active medicines in formulary")
+        run_in_background(_fetch, on_success=self._populate_refs, on_error=lambda e: self._on_err(f"Failed loading references: {e}"))
+
+    def _populate_refs(self, payload: Dict[str, Any]):
+        if not self.winfo_exists():
+            return
+        meds = payload.get("meds") or []
+        supps = payload.get("supps") or []
+        self._all_batches = payload.get("batches") or []
+
+        self.suppliers_map = {"Direct / Unlisted": ""}
+        s_labels = ["Direct / Unlisted"]
+        for s in supps:
+            nm = s.get("name") or "Supplier"
+            self.suppliers_map[nm] = str(s["id"])
+            s_labels.append(nm)
+        self.supplier_opt.configure(values=s_labels)
+
+        if not meds:
+            self.med_opt.configure(values=["No active medicines — Add in Medicines tab first"])
+            self.med_var.set("No active medicines — Add in Medicines tab first")
             return
 
-        self.medicines_map = {f"{m['name']} ({m['medicine_code']})": m["id"] for m in medicines}
-        med_names = list(self.medicines_map.keys())
-        self.med_opt.configure(values=med_names)
-        self.med_var.set(med_names[0])
+        self.medicines_map = {}
+        med_labels = []
+        selected_label = None
+        target_med_id = self.preselected_medicine_id or (
+            str(self.preselected_batch.get("medicine_id")) if self.preselected_batch else None
+        )
+        for m in meds:
+            lbl = f"{m['name']} ({m['medicine_code']})"
+            self.medicines_map[lbl] = m
+            med_labels.append(lbl)
+            if target_med_id and str(m["id"]) == str(target_med_id):
+                selected_label = lbl
+
+        self.med_opt.configure(values=med_labels)
+        self.med_var.set(selected_label or med_labels[0])
+        self._on_medicine_selected(self.med_var.get())
+
+        if self.preselected_batch and self.preselected_batch.get("id"):
+            for lbl, b in self.existing_batches_map.items():
+                if str(b.get("id")) == str(self.preselected_batch.get("id")):
+                    self.mode_var.set("Increase Existing Batch")
+                    self.existing_batch_var.set(lbl)
+                    self._on_existing_batch_chosen(lbl)
+                    break
+
+    def _on_medicine_selected(self, med_label: str):
+        med = self.medicines_map.get(med_label)
+        if not med:
+            return
+        self.entry_sku.configure(state="normal")
+        self.entry_sku.delete(0, "end")
+        self.entry_sku.insert(0, med.get("medicine_code", ""))
+        self.entry_sku.configure(state="disabled")
+
+        med_id = str(med["id"])
+        matching = [b for b in getattr(self, "_all_batches", []) if str(b.get("medicine_id")) == med_id]
+        self.existing_batches_map = {}
+        b_labels = ["— New Batch Number Below —"]
+        for b in matching:
+            lbl = f"{b.get('batch_number')} (Curr: {b.get('quantity', 0)}u • Exp {b.get('expiry_date')})"
+            self.existing_batches_map[lbl] = b
+            b_labels.append(lbl)
+        self.existing_batch_opt.configure(values=b_labels)
+        if len(b_labels) == 1:
+            self.existing_batch_var.set(b_labels[0])
+            self.mode_var.set("Add New Batch")
+            self.entry_batch.delete(0, "end")
+            self.entry_batch.insert(0, f"LOT-{date.today().strftime('%y%m')}-{str(med.get('medicine_code', 'M'))[:4].upper()}")
+
+    def _on_mode_changed(self, mode_val: str):
+        if mode_val == "Add New Batch":
+            self.existing_batch_var.set("— New Batch Number Below —")
+        elif len(self.existing_batches_map) > 0:
+            first_lbl = next(iter(self.existing_batches_map.keys()))
+            self.existing_batch_var.set(first_lbl)
+            self._on_existing_batch_chosen(first_lbl)
+
+    def _on_existing_batch_chosen(self, batch_label: str):
+        b = self.existing_batches_map.get(batch_label)
+        if not b:
+            return
+        self.mode_var.set("Increase Existing Batch")
+        self.entry_batch.delete(0, "end")
+        self.entry_batch.insert(0, b.get("batch_number", ""))
+        self.entry_exp.delete(0, "end")
+        if b.get("expiry_date"):
+            self.entry_exp.insert(0, str(b["expiry_date"]))
+        self.entry_cost.delete(0, "end")
+        self.entry_cost.insert(0, str(b.get("cost_price", "0.00")))
+        self.entry_sell.delete(0, "end")
+        self.entry_sell.insert(0, str(b.get("selling_price", "0.00")))
 
     def _save(self):
-        med_key = self.med_var.get()
+        med = self.medicines_map.get(self.med_var.get())
+        if not med:
+            self.lbl_error.configure(text="Please select a medicine product.")
+            return
         batch_no = self.entry_batch.get().strip().upper()
         exp_str = self.entry_exp.get().strip()
         qty_str = self.entry_qty.get().strip()
         cost_str = self.entry_cost.get().strip() or "0.00"
-        sell_str = self.entry_sell.get().strip() or "0.00"
+        sell_str = self.entry_sell.get().strip() or cost_str
 
-        if med_key not in self.medicines_map:
-            self.lbl_error.configure(text="Please select an active medicine.")
+        if not batch_no or not qty_str:
+            self.lbl_error.configure(text="Batch Number and Quantity to Add are required.")
             return
-
-        if not batch_no or not exp_str or not qty_str:
-            self.lbl_error.configure(text="Batch number, expiry date, and quantity are required.")
-            return
-
-        try:
-            exp_date = date.fromisoformat(exp_str)
-            if exp_date <= date.today():
-                self.lbl_error.configure(text="TQM Poka-Yoke: Expiry date must be strictly in the future.")
-                return
-        except ValueError:
-            self.lbl_error.configure(text="Invalid expiry date format. Use YYYY-MM-DD.")
-            return
-
         try:
             qty = int(qty_str)
             if qty <= 0:
-                self.lbl_error.configure(text="Quantity must be greater than zero.")
+                self.lbl_error.configure(text="Quantity to add must be greater than zero.")
                 return
         except ValueError:
             self.lbl_error.configure(text="Quantity must be a valid whole number.")
             return
 
+        try:
+            cost_val = float(cost_str)
+            sell_val = float(sell_str)
+            if cost_val < 0 or sell_val < 0:
+                self.lbl_error.configure(text="Prices cannot be negative.")
+                return
+        except ValueError:
+            self.lbl_error.configure(text="Cost/Selling price must be numeric.")
+            return
+
+        if not exp_str:
+            self.lbl_error.configure(text="Expiry Date (YYYY-MM-DD) is required.")
+            return
+        try:
+            exp_d = date.fromisoformat(exp_str)
+            if exp_d <= date.today():
+                self.lbl_error.configure(text="TQM Error Prevention: Expiry date must be in the future.")
+                return
+        except ValueError:
+            self.lbl_error.configure(text="Invalid expiry date format. Use YYYY-MM-DD.")
+            return
+
+        mfg_str = self.entry_mfg.get().strip() or None
+        if mfg_str:
+            try:
+                date.fromisoformat(mfg_str)
+            except ValueError:
+                self.lbl_error.configure(text="Invalid manufacturing date. Use YYYY-MM-DD.")
+                return
+
+        entry_dt = self.entry_date.get().strip() or date.today().isoformat()
+        try:
+            date.fromisoformat(entry_dt)
+        except ValueError:
+            self.lbl_error.configure(text="Invalid stock entry date. Use YYYY-MM-DD.")
+            return
+
+        selected_existing = self.existing_batches_map.get(self.existing_batch_var.get()) if self.mode_var.get() == "Increase Existing Batch" else None
+        supp_lbl = self.supplier_var.get()
+        supp_id = self.suppliers_map.get(supp_lbl) or None
+        supp_name = self.entry_supp_name.get().strip() or (None if supp_lbl == "Direct / Unlisted" else supp_lbl)
+
         payload = {
-            "medicine_id": self.medicines_map[med_key],
+            "medicine_id": str(med["id"]),
+            "batch_id": str(selected_existing["id"]) if selected_existing else None,
             "batch_number": batch_no,
+            "quantity_to_add": qty,
+            "cost_price": cost_val,
+            "selling_price": sell_val,
             "expiry_date": exp_str,
-            "quantity": qty,
-            "cost_price": cost_str,
-            "selling_price": sell_str
+            "manufacturing_date": mfg_str,
+            "supplier_id": supp_id,
+            "supplier_name": supp_name,
+            "purchase_reference": self.entry_ref.get().strip() or None,
+            "stock_entry_date": entry_dt,
+            "notes": self.entry_notes.get().strip() or None,
         }
 
-        self.btn_save.configure(state="disabled", text="Committing Batch...")
-        self.lbl_error.configure(text="")
-
+        self.btn_save.configure(state="disabled", text="Saving Stock...")
+        self.lbl_error.configure(text="Updating database & stock audit trail...", text_color=Theme.TEXT_MUTED)
         run_in_background(
-            lambda: self.api_client.create_batch(payload),
-            on_success=lambda _: self._on_done(),
-            on_error=self._on_err
+            lambda: self.api_client.add_stock(payload),
+            on_success=lambda res: (self.on_success and self.on_success(), self.destroy()),
+            on_error=self._on_err,
         )
 
-    def _on_done(self):
-        if self.on_success:
-            self.on_success()
-        self.destroy()
-
     def _on_err(self, msg: Any):
-        self.btn_save.configure(state="normal", text="Commit Batch to Stock")
-        clean_msg = str(msg).replace("RuntimeError: ", "")
-        self.lbl_error.configure(text=clean_msg)
+        self.btn_save.configure(state="normal", text="Save Stock Entry")
+        self.lbl_error.configure(text=f"⚠ {str(msg).replace('RuntimeError: ', '')}", text_color=Theme.DANGER_TEXT)
+
+
+BatchModal = AddStockModal
 
 
 class StockAdjustModal(ctk.CTkToplevel):
+    """Supports both Stock Reduction (with reason) and Exact Physical Count Adjustment."""
+
     def __init__(self, master, api_client: APIClient, batch: Dict[str, Any], on_success=None):
         super().__init__(master)
         self.api_client = api_client
         self.batch = batch
         self.on_success = on_success
 
-        self.title(f"Adjust Stock — {batch.get('batch_number', 'Batch')}")
-        self.geometry("440x360")
+        self.title(f"Adjust / Reduce Stock — {batch.get('batch_number', 'Batch')}")
+        self.geometry("470x420")
         self.resizable(False, False)
         Theme.style_modal(self)
         self.grab_set()
@@ -221,47 +414,82 @@ class StockAdjustModal(ctk.CTkToplevel):
         box = ctk.CTkFrame(self, fg_color="transparent")
         box.pack(fill="both", expand=True, padx=24, pady=18)
 
-        ctk.CTkLabel(box, text="Stock Level Adjustment", font=accessibility_manager.get_font(17, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w")
+        ctk.CTkLabel(box, text="Stock Reduction / Cycle Adjustment", font=accessibility_manager.get_font(16, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w")
         ctk.CTkLabel(
             box,
-            text=f"{batch.get('medicine_name', 'Medicine')} • Lot {batch.get('batch_number')} (Current: {batch.get('quantity', 0)})",
+            text=f"{batch.get('medicine_name', 'Medicine')} • Lot {batch.get('batch_number')} (Current: {batch.get('quantity', 0)}u)",
             font=accessibility_manager.get_font(11),
             text_color=Theme.TEXT_MUTED,
-        ).pack(anchor="w", pady=(2, 14))
+        ).pack(anchor="w", pady=(2, 12))
 
-        ctk.CTkLabel(box, text="New Physical Quantity *", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w")
-        self.entry_qty = ctk.CTkEntry(box, height=36, **Theme.input_style(), font=accessibility_manager.get_font(12))
+        ctk.CTkLabel(box, text="Operation Type", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w")
+        self.op_var = ctk.StringVar(value="Reduce Stock By Quantity")
+        ctk.CTkOptionMenu(
+            box,
+            variable=self.op_var,
+            values=["Reduce Stock By Quantity", "Set Exact Physical Quantity"],
+            height=34,
+            **Theme.option_menu_style(),
+            font=accessibility_manager.get_font(12),
+            command=self._on_op_changed,
+        ).pack(fill="x", pady=(4, 10))
+
+        self.lbl_qty = ctk.CTkLabel(box, text="Quantity to Reduce * (> 0)", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.TEXT_MAIN)
+        self.lbl_qty.pack(anchor="w")
+        self.entry_qty = ctk.CTkEntry(box, placeholder_text="e.g. 5", height=36, **Theme.input_style(), font=accessibility_manager.get_font(12))
         self.entry_qty.pack(fill="x", pady=(4, 10))
-        self.entry_qty.insert(0, str(batch.get("quantity", 0)))
 
-        ctk.CTkLabel(box, text="Adjustment Reason *", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w")
-        self.entry_reason = ctk.CTkEntry(box, placeholder_text="e.g., Physical cycle count, damaged blister pack, supplier credit", height=36, **Theme.input_style(), font=accessibility_manager.get_font(12))
+        ctk.CTkLabel(box, text="Mandatory Reason *", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w")
+        self.entry_reason = ctk.CTkEntry(box, placeholder_text="e.g., Damaged blister pack, quality sample, audit correction", height=36, **Theme.input_style(), font=accessibility_manager.get_font(12))
         self.entry_reason.pack(fill="x", pady=(4, 8))
 
-        self.lbl_err = ctk.CTkLabel(box, text="", font=accessibility_manager.get_font(11), text_color=Theme.DANGER_TEXT)
+        self.lbl_err = ctk.CTkLabel(box, text="", font=accessibility_manager.get_font(11), text_color=Theme.DANGER_TEXT, wraplength=410, justify="left")
         self.lbl_err.pack(anchor="w", pady=(0, 8))
 
-        self.btn_save = ctk.CTkButton(box, text="Save Adjustment", height=38, fg_color=Theme.PRIMARY, hover_color=Theme.PRIMARY_HOVER, font=accessibility_manager.get_font(13, weight="bold"), command=self._submit)
-        self.btn_save.pack(fill="x", pady=(4, 0))
+        btns = ctk.CTkFrame(box, fg_color="transparent")
+        btns.pack(fill="x", pady=(4, 0))
+        self.btn_save = ctk.CTkButton(btns, text="Commit Stock Update", height=38, fg_color=Theme.PRIMARY, hover_color=Theme.PRIMARY_HOVER, font=accessibility_manager.get_font(13, weight="bold"), command=self._submit)
+        self.btn_save.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        ctk.CTkButton(btns, text="Cancel", width=85, height=38, fg_color=Theme.SECONDARY, text_color=Theme.SECONDARY_TEXT, command=self.destroy).pack(side="right")
+
+    def _on_op_changed(self, op: str):
+        self.entry_qty.delete(0, "end")
+        if op == "Set Exact Physical Quantity":
+            self.lbl_qty.configure(text="New Physical Quantity * (≥ 0)")
+            self.entry_qty.insert(0, str(self.batch.get("quantity", 0)))
+        else:
+            self.lbl_qty.configure(text="Quantity to Reduce * (> 0)")
 
     def _submit(self):
         try:
             qty = int(self.entry_qty.get().strip())
-            if qty < 0:
-                self.lbl_err.configure(text="Quantity cannot be negative.")
-                return
         except ValueError:
             self.lbl_err.configure(text="Enter a valid whole number.")
             return
         reason = self.entry_reason.get().strip()
         if len(reason) < 3:
-            self.lbl_err.configure(text="Enter a brief audit reason (min 3 chars).")
+            self.lbl_err.configure(text="Enter an audit reason (min 3 chars).")
             return
+
+        if self.op_var.get() == "Reduce Stock By Quantity":
+            if qty <= 0:
+                self.lbl_err.configure(text="Reduction quantity must be greater than zero.")
+                return
+            if qty > int(self.batch.get("quantity", 0) or 0):
+                self.lbl_err.configure(text=f"Cannot reduce {qty}; only {self.batch.get('quantity', 0)} units in stock.")
+                return
+            fn = lambda: self.api_client.reduce_stock(str(self.batch["id"]), qty, reason)
+        else:
+            if qty < 0:
+                self.lbl_err.configure(text="Quantity cannot be negative.")
+                return
+            fn = lambda: self.api_client.adjust_inventory_stock(str(self.batch["id"]), qty, reason)
+
         self.btn_save.configure(state="disabled", text="Saving...")
         run_in_background(
-            lambda: self.api_client.adjust_inventory_stock(str(self.batch["id"]), qty, reason),
+            fn,
             on_success=lambda _: (self.on_success and self.on_success(), self.destroy()),
-            on_error=lambda e: (self.btn_save.configure(state="normal", text="Save Adjustment"), self.lbl_err.configure(text=str(e)[:80])),
+            on_error=lambda e: (self.btn_save.configure(state="normal", text="Commit Stock Update"), self.lbl_err.configure(text=str(e).replace("RuntimeError: ", "")[:90])),
         )
 
 
@@ -269,8 +497,8 @@ class StockHistoryModal(ctk.CTkToplevel):
     def __init__(self, master, api_client: APIClient):
         super().__init__(master)
         self.api_client = api_client
-        self.title("Stock Adjustment & Movement History")
-        self.geometry("760x480")
+        self.title("Stock Movement & Audit History")
+        self.geometry("940x520")
         Theme.style_modal(self)
         self.grab_set()
         self.bind("<Escape>", lambda e: self.destroy())
@@ -279,18 +507,21 @@ class StockHistoryModal(ctk.CTkToplevel):
         box.pack(fill="both", expand=True, padx=20, pady=16)
 
         ctk.CTkLabel(box, text="Stock Audit & Movement Ledger", font=accessibility_manager.get_font(17, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w")
-        ctk.CTkLabel(box, text="Tracks receipts, cycle-count adjustments & batch updates", font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED).pack(anchor="w", pady=(2, 10))
+        ctk.CTkLabel(box, text="Complete trace of stock additions, increases, sales deductions, reductions & cycle counts", font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED).pack(anchor="w", pady=(2, 10))
 
         cols = [
             {"key": "timestamp", "title": "Date / Time", "weight": 2},
             {"key": "medicine_name", "title": "Medicine", "weight": 2},
-            {"key": "batch_number", "title": "Lot #", "weight": 1},
-            {"key": "movement_type", "title": "Type", "weight": 1},
+            {"key": "batch_number", "title": "Batch #", "weight": 1},
+            {"key": "previous_quantity", "title": "Prev", "weight": 1, "align": "e"},
             {"key": "quantity_change", "title": "Delta", "weight": 1, "align": "e"},
-            {"key": "balance_after", "title": "Balance", "weight": 1, "align": "e"},
-            {"key": "reason", "title": "Reason", "weight": 3},
+            {"key": "balance_after", "title": "New Qty", "weight": 1, "align": "e"},
+            {"key": "movement_type", "title": "Type", "weight": 1},
+            {"key": "supplier_or_ref", "title": "Supplier / Ref", "weight": 2},
+            {"key": "reason", "title": "Reason", "weight": 2},
+            {"key": "performed_by", "title": "User", "weight": 1},
         ]
-        self.table = DataTable(box, columns=cols, page_size=8, empty_title="No Adjustments Recorded", empty_desc="Stock adjustments will appear here.")
+        self.table = DataTable(box, columns=cols, page_size=10, show_search=True, search_placeholder="Search medicine, batch, user, or reason...", empty_title="No Stock Movements", empty_desc="Stock additions and sales will appear here.")
         self.table.pack(fill="both", expand=True)
 
         run_in_background(
@@ -324,12 +555,14 @@ class InventoryView(ctk.CTkFrame):
 
     def _build_ui(self):
         # 1. Clean SaaS PageHeader
+        user_role = str((self.api_client.current_user or {}).get("role", "")).lower()
+        can_write = user_role in ("super_admin", "owner", "inventory_manager")
         self.page_header = PageHeader(
             self,
-            title="Pharmaceutical Batch Inventory",
-            subtitle="Lot traceability, smart FEFO arrangement, alerts & CSV export",
-            primary_text="+ Receive Batch",
-            primary_command=self._open_receive_modal,
+            title="Pharmaceutical Inventory & Stock Control",
+            subtitle="Synchronized medicine catalog, batch quantities, smart FEFO alerts & stock history",
+            primary_text="+ Add Stock" if can_write else None,
+            primary_command=self._open_add_stock_modal if can_write else None,
             on_refresh=self.load_batches,
         )
         self.page_header.pack(fill="x", padx=20, pady=(16, 10))
@@ -476,6 +709,7 @@ class InventoryView(ctk.CTkFrame):
             {"icon": "👁 Inspect", "width": 74, "command": self._view_details},
         ]
         if user_role in ("super_admin", "owner", "inventory_manager"):
+            actions.append({"icon": "+ Stock", "width": 68, "fg_color": Theme.PRIMARY, "text_color": "#FFFFFF", "command": self._open_add_stock_for_row})
             actions.append({"icon": "Adjust", "width": 64, "fg_color": Theme.SECONDARY, "text_color": Theme.SECONDARY_TEXT, "command": self._open_adjust_modal})
 
         self.table = DataTable(
@@ -483,8 +717,8 @@ class InventoryView(ctk.CTkFrame):
             columns=columns,
             actions=actions,
             page_size=10,
-            empty_title="No Inventory Batches Found",
-            empty_desc="Click '➕ Receive Batch' above to record inbound pharmaceutical shipments into stock."
+            empty_title="No Inventory Records Found",
+            empty_desc="Click '+ Add Stock' above to receive stock for any medicine in your formulary."
         )
         self.table.pack(fill="both", expand=True, padx=20, pady=(0, 15))
 
@@ -508,7 +742,9 @@ class InventoryView(ctk.CTkFrame):
         )
 
     def _format_expiry_date(self, parent, val, row):
-        days = row.get("days_until_expiry", 0)
+        if not row.get("has_batch", True) or str(val) == "9999-12-31":
+            return ctk.CTkLabel(parent, text="No Stock Received", font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED, anchor="w")
+        days = int(row.get("days_until_expiry", 0) or 0)
         tag = f" ({days}d remaining)" if days > 0 else " (EXPIRED)"
         return ctk.CTkLabel(
             parent,
@@ -519,16 +755,16 @@ class InventoryView(ctk.CTkFrame):
         )
 
     def _format_compliance(self, parent, val, row):
+        if not row.get("has_batch", True) or int(row.get("quantity", 0) or 0) <= 0:
+            return StatusBadge(parent, text="Out-of-Stock", variant="danger")
         is_exp = row.get("is_expired", False)
-        days = row.get("days_until_expiry", 0)
+        days = int(row.get("days_until_expiry", 0) or 0)
         qty = int(row.get("quantity", 0) or 0)
         reorder = int(row.get("reorder_level", 10) or 10)
         status_label = row.get("stock_status")
 
         if is_exp or days <= 0:
             return StatusBadge(parent, text="Expired", variant="danger")
-        if qty <= 0:
-            return StatusBadge(parent, text="Out-of-Stock", variant="danger")
         if days <= 30:
             return StatusBadge(parent, text=f"Exp in {days}d", variant="warning")
         if qty <= reorder or status_label == "Low Stock":
@@ -537,7 +773,25 @@ class InventoryView(ctk.CTkFrame):
             return StatusBadge(parent, text="Overstock", variant="info")
         return StatusBadge(parent, text="Healthy", variant="success")
 
+    def _open_add_stock_modal(self):
+        AddStockModal(self.winfo_toplevel(), self.api_client, on_success=self._on_stock_updated)
+
+    def _open_add_stock_for_row(self, row: Dict[str, Any]):
+        AddStockModal(
+            self.winfo_toplevel(),
+            self.api_client,
+            on_success=self._on_stock_updated,
+            preselected_medicine_id=str(row.get("medicine_id")) if row.get("medicine_id") else None,
+            preselected_batch=row if row.get("id") else None,
+        )
+
+    def _on_stock_updated(self):
+        self.load_batches()
+
     def _open_adjust_modal(self, batch):
+        if not batch.get("id"):
+            self._open_add_stock_for_row(batch)
+            return
         StockAdjustModal(self.winfo_toplevel(), self.api_client, batch, on_success=self.load_batches)
 
     def _export_inventory_csv(self):
@@ -594,7 +848,7 @@ class InventoryView(ctk.CTkFrame):
         DetailModal(self.winfo_toplevel(), title=f"Lot {batch.get('batch_number')}", subtitle="Batch Quality & Audit Record", data_dict=details)
 
     def _open_receive_modal(self):
-        BatchModal(self.winfo_toplevel(), self.api_client, on_success=self.load_batches)
+        self._open_add_stock_modal()
 
     def _set_filter(self, key: str):
         self.current_filter = key
@@ -651,10 +905,10 @@ class InventoryView(ctk.CTkFrame):
         self.search_entry.focus()
 
     def load_batches(self):
-        self.lbl_count.configure(text="⏳ Querying database via FastAPI...", text_color=Theme.TEXT_MUTED)
+        self.lbl_count.configure(text="⏳ Syncing medicines & stock register...", text_color=Theme.TEXT_MUTED)
         sort_code = self.SORT_OPTIONS.get(self.sort_var.get(), "expiry_fefo")
         run_in_background(
-            lambda: self.api_client.list_batches(sort_by=sort_code),
+            lambda: self.api_client.list_inventory_register(sort_by=sort_code),
             on_success=self._render_batches,
             on_error=lambda e: self.lbl_count.configure(text=f"API Error: {e}", text_color=Theme.DANGER_TEXT)
         )
@@ -666,8 +920,8 @@ class InventoryView(ctk.CTkFrame):
             1 for b in self.raw_batches
             if int(b.get("quantity", 0) or 0) <= int(b.get("reorder_level", 10) or 10) and not b.get("is_expired")
         )
-        expiring_cnt = sum(1 for b in self.raw_batches if not b.get("is_expired") and 0 < int(b.get("days_until_expiry", 999) or 999) <= 30)
-        expired_cnt = sum(1 for b in self.raw_batches if b.get("is_expired") or int(b.get("days_until_expiry", 999) or 999) <= 0)
+        expiring_cnt = sum(1 for b in self.raw_batches if b.get("has_batch", True) and not b.get("is_expired") and 0 < int(b.get("days_until_expiry", 999) or 999) <= 30)
+        expired_cnt = sum(1 for b in self.raw_batches if b.get("has_batch", True) and (b.get("is_expired") or int(b.get("days_until_expiry", 999) or 999) <= 0))
         over_cnt = sum(
             1 for b in self.raw_batches
             if not b.get("is_expired") and int(b.get("quantity", 0) or 0) >= max(int(b.get("reorder_level", 10) or 10) * 10, 300)

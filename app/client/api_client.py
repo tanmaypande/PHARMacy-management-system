@@ -179,6 +179,40 @@ class APIClient:
         res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
+    def list_inventory_register(
+        self,
+        sort_by: Optional[str] = None,
+        alert_type: Optional[str] = None,
+        category_name: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        params = []
+        if sort_by:
+            params.append(f"sort_by={requests.utils.quote(sort_by)}")
+        if alert_type:
+            params.append(f"alert_type={requests.utils.quote(alert_type)}")
+        if category_name:
+            params.append(f"category_name={requests.utils.quote(category_name)}")
+        url = f"{self.base_url}/api/v1/batches/register"
+        if params:
+            url += "?" + "&".join(params)
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def add_stock(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/batches/add-stock"
+        res = self._session().post(url, json=payload, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def reduce_stock(self, batch_id: str, quantity_to_reduce: int, reason: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/batches/reduce-stock"
+        res = self._session().post(
+            url,
+            json={"batch_id": batch_id, "quantity_to_reduce": quantity_to_reduce, "reason": reason},
+            headers=self._headers(),
+            timeout=self.timeout,
+        )
+        return self._handle_response(res)
+
     def create_batch(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         url = f"{self.base_url}/api/v1/batches"
         res = self._session().post(url, json=payload, headers=self._headers(), timeout=self.timeout)

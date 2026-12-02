@@ -216,10 +216,31 @@ class StockMovement(Base):
         nullable=False,
         doc="Positive for inbound, negative for outbound"
     )
+    previous_quantity: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        doc="Stock quantity immediately before this movement"
+    )
     balance_after: Mapped[int] = mapped_column(
         Integer,
         nullable=False,
         doc="Resulting stock level after movement"
+    )
+    batch_number: Mapped[Optional[str]] = mapped_column(
+        String(50),
+        nullable=True,
+        doc="Batch lot number at time of movement"
+    )
+    supplier_name: Mapped[Optional[str]] = mapped_column(
+        String(150),
+        nullable=True,
+        doc="Associated supplier name if inbound"
+    )
+    reference_number: Mapped[Optional[str]] = mapped_column(
+        String(80),
+        nullable=True,
+        doc="Invoice or PO reference number"
     )
     reason: Mapped[str] = mapped_column(
         String(255),
