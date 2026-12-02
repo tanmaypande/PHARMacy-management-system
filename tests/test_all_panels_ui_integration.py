@@ -381,10 +381,45 @@ def test_pos_inventory_patient_users_ui_widgets(app_instance):
     assert isinstance(cv, CustomerView)
     assert any(c["key"] == "patient_code" for c in cv.columns)
 
-    # 4. UsersView & Activity tab
+    # 4. UsersView & UserModal pinned controls (Save Employee, Confirm Password, Reset Form)
     assert app_instance.navigate("users") is True
     uv = app_instance.current_view_widget
     assert isinstance(uv, UsersView)
     assert uv.tabview.get() in ("Staff & User Directory", "User Activity & Audit Log")
+    from app.ui.users.users_view import UserModal
+    um = UserModal(app_instance, app_instance.api_client)
+    try:
+        assert um.btn_save.cget("text") == "Save Employee"
+        assert um.entry_confirm_pass.winfo_exists()
+        assert um.entry_address.winfo_exists()
+        assert um.status_opt.winfo_exists()
+        um.entry_name.insert(0, "Temp Name")
+        um._reset_form()
+        assert um.entry_name.get() == ""
+    finally:
+        um.destroy()
+
+    # 5. InventoryView + AddStockModal button & fields
+    assert app_instance.navigate("inventory") is True
+    assert "+ Add Stock" in iv.page_header.btn_primary.cget("text")
+
+    # 6. Cashier Create New Bill + Complete Payment button verification
+    app_instance._on_login_success({
+        "id": 4,
+        "username": "cashier",
+        "role": "cashier",
+        "full_name": "Counter Cashier",
+        "pharmacy_name": "MediCare Central Pharmacy",
+    })
+    app_instance.update_idletasks()
+    from app.ui.cashier.cashier_view import CashierView
+    assert isinstance(app_instance.current_view_widget, CashierView)
+    cash_v = app_instance.current_view_widget
+    assert "+ Create New Bill" in cash_v.page_header.btn_primary.cget("text")
+    assert cash_v.pos_panel.btn_save_bill.winfo_exists()
+    assert cash_v.pos_panel.btn_complete_payment.winfo_exists()
+    cash_v.tabview.set("My Transaction History")
+    cash_v._create_new_bill()
+    assert cash_v.tabview.get() == "Point of Sale Register"
 
     app_instance._handle_logout()
