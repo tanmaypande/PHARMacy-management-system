@@ -131,6 +131,8 @@ def generate_invoice_pdf(sale_data: Dict[str, Any], output_path: str, store_info
         ["Subtotal:", f"₹{subtotal:.2f}"],
         ["Discount:", f"- ₹{discount_amt:.2f}"],
         ["GST / Tax:", f"+ ₹{tax_amt:.2f}"],
+        ["Amount Paid:", f"₹{float(sale_data.get('amount_paid', total_amt) or 0):.2f}"],
+        ["Balance Due:", f"₹{float(sale_data.get('balance_due', 0) or 0):.2f}"],
         ["Grand Total:", f"₹{total_amt:.2f}"]
     ]
     summary_table = Table(summary_data, colWidths=[120, 100], hAlign="RIGHT")
@@ -148,6 +150,98 @@ def generate_invoice_pdf(sale_data: Dict[str, Any], output_path: str, store_info
     # Footer Notice
     footer_text = "Thank you for your visit! Dispensed medicines should be kept out of reach of children."
     story.append(Paragraph(f"<i>{footer_text}</i>", sub_style))
+
+    doc.build(story)
+    return output_path
+
+
+def generate_patient_history_pdf(profile_data: Dict[str, Any], output_path: str) -> str:
+    """Render a clinical patient summary, invoices, dispensed medicines & Rx PDF."""
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+    doc = SimpleDocTemplate(output_path, pagesize=letter, topMargin=36, bottomMargin=36)
+    styles = getSampleStyleSheet()
+    story = []
+
+    title_style = ParagraphStyle('PatTitle', parent=styles['Heading1'], fontSize=18, textColor=colors.HexColor("#142D4E"), spaceAfter=4)
+    sub_style = ParagraphStyle('PatSub', parent=styles['Normal'], fontSize=10, textColor=colors.HexColor("#64748B"), spaceAfter=12)
+    h2_style = ParagraphStyle('PatH2', parent=styles['Heading2'], fontSize=12, textColor=colors.HexColor("#0D9488"), spaceBefore=10, spaceAfter=6)
+    normal = ParagraphStyle('PatNorm', parent=styles['Normal'], fontSize=9, leading=13)
+    bold = ParagraphStyle('PatBold', parent=styles['Normal'], fontSize=9, fontName='Helvetica-Bold')
+
+    p = profile_data.get("patient") or {}
+    summary = profile_data.get("summary") or {}
+    story.append(Paragraph(f"Patient Clinical & Purchase Report — {p.get('name', 'Patient')}", title_style))
+    story.append(Paragraph(
+        f"Patient ID: {p.get('patient_code', '—')}  •  Generated {datetime.now().strftime('%d %b %Y, %I:%M %p')}",
+        sub_style,
+    ))
+
+    info_table = Table([
+        [Paragraph(f"<b>Phone:</b> {p.get('phone') or '—'}", normal), Paragraph(f"<b>Age / Gender:</b> {p.get('age') or '—'} / {p.get('gender') or '—'}", normal)],
+        [Paragraph(f"<b>Email:</b> {p.get('email') or '—'}", normal), Paragraph(f"<b>Emergency Contact:</b> {p.get('emergency_contact') or '—'}", normal)],
+        [Paragraph(f"<b>Allergies:</b> {p.get('allergies') or 'None documented'}", normal), Paragraph(f"<b>Outstanding Balance:</b> ₹{float(summary.get('outstanding_balance', 0) or 0):.2f}", normal)],
+    ], colWidths=[270, 270])
+    info_table.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, -1), colors.HexColor("#F8FAFC")),
+        ('BOX', (0, 0), (-1, -1), 1, colors.HexColor("#E2E8F0")),
+        ('INNERGRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#E2E8F0")),
+        ('TOPPADDING', (0, 0), (-1, -1), 5),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
+    ]))
+    story.append(info_table)
+
+    if p.get("medical_history"):
+        story.append(Spacer(1, 6))
+        story.append(Paragraph(f"<b>Medical History:</b> {p.get('medical_history')}", normal))
+
+    story.append(Paragraph("Invoice & Purchase History", h2_style))
+    invoices = profile_data.get("invoices") or []
+    if invoices:
+        inv_rows = [[Paragraph(f"<b>{h}</b>", bold) for h in ["Invoice #", "Date", "Payment", "Total (₹)", "Paid (₹)", "Due (₹)", "Status"]]]
+        for inv in invoices[:40]:
+            inv_rows.append([
+                Paragraph(str(inv.get("invoice_number", "")), normal),
+                Paragraph(str(inv.get("created_at", ""))[:10], normal),
+                Paragraph(str(inv.get("payment_method", "")), normal),
+                Paragraph(f"₹{float(inv.get('total_amount', 0) or 0):.2f}", normal),
+                Paragraph(f"₹{float(inv.get('amount_paid', 0) or 0):.2f}", normal),
+                Paragraph(f"₹{float(inv.get('balance_due', 0) or 0):.2f}", normal),
+                Paragraph(str(inv.get("payment_status", "")), normal),
+            ])
+        t = Table(inv_rows, colWidths=[95, 70, 65, 75, 75, 75, 85])
+        t.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#F1F5F9")),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+            ('TOPPADDING', (0, 0), (-1, -1), 4),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+        ]))
+        story.append(t)
+    else:
+        story.append(Paragraph("No previous pharmacy invoices recorded.", normal))
+
+    story.append(Paragraph("Dispensed Medicine Records", h2_style))
+    meds = profile_data.get("medicine_records") or []
+    if meds:
+        med_rows = [[Paragraph(f"<b>{h}</b>", bold) for h in ["Date", "Invoice #", "Medicine", "Batch #", "Qty", "Subtotal (₹)"]]]
+        for m in meds[:50]:
+            med_rows.append([
+                Paragraph(str(m.get("date", ""))[:10], normal),
+                Paragraph(str(m.get("invoice_number", "")), normal),
+                Paragraph(str(m.get("medicine_name", "")), normal),
+                Paragraph(str(m.get("batch_number", "")), normal),
+                Paragraph(str(m.get("quantity", 0)), normal),
+                Paragraph(f"₹{float(m.get('subtotal', 0) or 0):.2f}", normal),
+            ])
+        mt = Table(med_rows, colWidths=[70, 95, 165, 80, 45, 85])
+        mt.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#F1F5F9")),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+            ('TOPPADDING', (0, 0), (-1, -1), 4),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+        ]))
+        story.append(mt)
+    else:
+        story.append(Paragraph("No dispensed medicines recorded yet.", normal))
 
     doc.build(story)
     return output_path

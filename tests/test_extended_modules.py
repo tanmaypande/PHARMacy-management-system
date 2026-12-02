@@ -187,3 +187,83 @@ def test_pdf_invoice_generation():
     assert os.path.getsize(res_path) > 1000
     if os.path.exists(res_path):
         os.remove(res_path)
+
+
+def test_patient_profile_clinical_history_and_archive():
+    import os
+    import uuid
+    from datetime import date, timedelta
+    from app.utils.pdf_utils import generate_patient_history_pdf
+    from tests.auth_helpers import make_authed_client
+
+    # Register clinical patient with DOB, gender, allergies, medical history
+    resp = client.post("/api/v1/customers", json={
+        "name": f"Meera Clinical {uuid.uuid4().hex[:5]}",
+        "phone": "9811122233",
+        "email": "meera.clinical@example.com",
+        "date_of_birth": "1992-04-10",
+        "gender": "Female",
+        "emergency_contact": "Ravi +91 98111 00000",
+        "allergies": "Penicillin",
+        "medical_history": "Mild hypertension",
+    })
+    assert resp.status_code == 200, resp.text
+    pat = resp.json()
+    pat_id = pat["id"]
+    assert pat["patient_code"].startswith("PAT-")
+    assert pat["age"] is not None and pat["age"] >= 30
+    assert pat["allergies"] == "Penicillin"
+
+    # Attach an Rx
+    rx_resp = client.post("/api/v1/prescriptions", json={
+        "customer_id": pat_id,
+        "doctor_name": "Dr. Nair",
+        "diagnosis": "Seasonal Cough",
+        "notes": "Monitor BP",
+    })
+    assert rx_resp.status_code == 200
+
+    # Attach a partial-payment sale using an active valid batch
+    batches = client.get("/api/v1/batches?active_only=true").json()
+    valid_batch = next((b for b in batches if not b.get("is_expired") and int(b.get("quantity", 0)) >= 2), None)
+    assert valid_batch is not None
+    unit_p = float(valid_batch.get("selling_price", 10.0) or 10.0)
+    sale_resp = client.post("/api/v1/sales", json={
+        "customer_id": pat_id,
+        "customer_name": pat["name"],
+        "payment_method": "Cash",
+        "amount_paid": round(unit_p * 0.5, 2),
+        "items": [{"batch_id": valid_batch["id"], "quantity": 1, "unit_price": unit_p}],
+    })
+    assert sale_resp.status_code == 201, sale_resp.text
+
+    # Fetch individual clinical profile
+    prof_res = client.get(f"/api/v1/customers/{pat_id}/profile")
+    assert prof_res.status_code == 200, prof_res.text
+    prof = prof_res.json()
+    assert prof["summary"]["total_visits"] == 1
+    assert prof["summary"]["prescriptions_count"] == 1
+    assert prof["summary"]["outstanding_balance"] > 0
+    assert len(prof["invoices"]) == 1
+    assert len(prof["medicine_records"]) == 1
+
+    # Generate PDF Patient History report
+    out_pdf = "tests/test_patient_hist.pdf"
+    saved_pdf = generate_patient_history_pdf(prof, out_pdf)
+    assert os.path.exists(saved_pdf)
+    assert os.path.getsize(saved_pdf) > 1000
+    os.remove(saved_pdf)
+
+    # Cross-pharmacy tenant isolation check: Pharmacy B owner must get 403
+    owner_b = make_authed_client(app, "owner_b", "owner123")
+    cross_res = owner_b.get(f"/api/v1/customers/{pat_id}/profile")
+    assert cross_res.status_code == 403
+
+    # Archive patient safely (hidden from default active list, retained in include_inactive=true)
+    arch = client.patch(f"/api/v1/customers/{pat_id}/archive")
+    assert arch.status_code == 200
+    assert arch.json()["is_active"] is False
+    active_ids = {c["id"] for c in client.get("/api/v1/customers").json()}
+    assert pat_id not in active_ids
+    all_ids = {c["id"] for c in client.get("/api/v1/customers?include_inactive=true").json()}
+    assert pat_id in all_ids

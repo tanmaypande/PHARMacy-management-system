@@ -15,17 +15,58 @@ class CustomerCreateRequest(BaseModel):
     phone: Optional[str] = None
     email: Optional[str] = None
     address: Optional[str] = None
+    patient_code: Optional[str] = None
+    date_of_birth: Optional[str] = None
+    age: Optional[int] = None
+    gender: Optional[str] = None
+    emergency_contact: Optional[str] = None
+    medical_history: Optional[str] = None
+    allergies: Optional[str] = None
+    is_active: Optional[bool] = True
 
 
 @router.get("")
 def list_customers(
     search: Optional[str] = None,
+    include_inactive: bool = False,
     current_user: User = Depends(require_permission("customers:read")),
     db: Session = Depends(get_db)
 ):
     p_id = resolve_tenant_pharmacy_id(current_user)
     svc = CustomerService(db)
-    return svc.list_customers(search=search, pharmacy_id=p_id)
+    return svc.list_customers(search=search, pharmacy_id=p_id, include_inactive=include_inactive)
+
+
+@router.get("/{customer_id}/profile")
+def get_patient_profile(
+    customer_id: str,
+    current_user: User = Depends(require_permission("customers:read")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    svc = CustomerService(db)
+    try:
+        return svc.get_patient_profile(customer_id, pharmacy_id=p_id)
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.patch("/{customer_id}/archive")
+def archive_customer(
+    customer_id: str,
+    current_user: User = Depends(require_permission("customers:write")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    svc = CustomerService(db)
+    try:
+        return svc.archive_customer(customer_id, actor=current_user.username, pharmacy_id=p_id)
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
 @router.post("")

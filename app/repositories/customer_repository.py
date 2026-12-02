@@ -23,14 +23,24 @@ class CustomerRepository:
         search: Optional[str] = None,
         skip: int = 0,
         limit: int = 200,
-        pharmacy_id: Optional[uuid.UUID] = None
+        pharmacy_id: Optional[uuid.UUID] = None,
+        include_inactive: bool = False,
     ) -> List[Customer]:
         stmt = select(Customer)
         if pharmacy_id is not None:
             stmt = stmt.where(Customer.pharmacy_id == pharmacy_id)
+        if not include_inactive:
+            stmt = stmt.where(Customer.is_active == True)
         if search:
             q = f"%{search.strip()}%"
-            stmt = stmt.where(or_(Customer.name.ilike(q), Customer.phone.ilike(q), Customer.email.ilike(q)))
+            stmt = stmt.where(
+                or_(
+                    Customer.name.ilike(q),
+                    Customer.phone.ilike(q),
+                    Customer.email.ilike(q),
+                    Customer.patient_code.ilike(q),
+                )
+            )
         stmt = stmt.order_by(Customer.created_at.desc()).offset(skip).limit(limit)
         return list(self.db.scalars(stmt).all())
 

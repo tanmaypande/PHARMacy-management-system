@@ -319,10 +319,20 @@ class APIClient:
         return self._handle_response(res)
 
     # Customers
-    def list_customers(self, search: Optional[str] = None) -> List[Dict[str, Any]]:
+    def list_customers(self, search: Optional[str] = None, include_inactive: bool = False) -> List[Dict[str, Any]]:
         url = f"{self.base_url}/api/v1/customers"
+        params = []
         if search:
-            url += f"?search={requests.utils.quote(search)}"
+            params.append(f"search={requests.utils.quote(search)}")
+        if include_inactive:
+            params.append("include_inactive=true")
+        if params:
+            url += "?" + "&".join(params)
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def get_patient_profile(self, customer_id: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/customers/{customer_id}/profile"
         res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
@@ -334,6 +344,11 @@ class APIClient:
     def update_customer(self, customer_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         url = f"{self.base_url}/api/v1/customers/{customer_id}"
         res = self._session().put(url, json=payload, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def archive_customer(self, customer_id: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/customers/{customer_id}/archive"
+        res = self._session().patch(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
     def delete_customer(self, customer_id: str) -> Dict[str, Any]:
