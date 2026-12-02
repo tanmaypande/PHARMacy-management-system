@@ -24,6 +24,7 @@ class CustomerModal(ctk.CTkToplevel):
         self.title("Edit Patient Record" if customer else "Enroll New Patient / Customer")
         self.geometry("480x420")
         self.resizable(False, False)
+        Theme.style_modal(self)
         self.grab_set()
 
         self.bind("<Escape>", lambda e: self.destroy())

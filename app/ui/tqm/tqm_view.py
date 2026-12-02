@@ -24,6 +24,7 @@ class TQMRecordModal(ctk.CTkToplevel):
         self.title("Edit Quality Record" if record else "Log Quality Audit / CAPA Incident")
         self.geometry("520x540")
         self.resizable(False, False)
+        Theme.style_modal(self)
         self.grab_set()
 
         self.bind("<Escape>", lambda e: self.destroy())
@@ -238,6 +239,7 @@ class TQMView(ctk.CTkFrame):
             variable=self.cat_filter_var,
             values=["All Categories", "Audit", "CAPA", "Incident", "Inspection", "Customer Complaint"],
             height=36,
+            **Theme.option_menu_style(),
             command=lambda v: self._apply_filters()
         )
         self.cat_filter.pack(side="left", padx=(0, 10))
@@ -248,6 +250,7 @@ class TQMView(ctk.CTkFrame):
             variable=self.stat_filter_var,
             values=["All Statuses", "Open", "Under Review", "Resolved", "Closed"],
             height=36,
+            **Theme.option_menu_style(),
             command=lambda v: self._apply_filters()
         )
         self.stat_filter.pack(side="left")

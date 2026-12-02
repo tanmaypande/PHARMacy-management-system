@@ -253,8 +253,7 @@ class SearchBar(ctk.CTkFrame):
             width=width,
             height=34,
             corner_radius=Theme.RADIUS_INPUT,
-            fg_color=Theme.BG_INPUT,
-            border_color=Theme.BORDER,
+            **Theme.input_style(),
             font=accessibility_manager.get_font(12)
         )
         self.entry.pack(side="left", fill="x", expand=True)
@@ -331,10 +330,7 @@ class FilterDropdown(ctk.CTkFrame):
             width=width,
             height=34,
             corner_radius=Theme.RADIUS_INPUT,
-            fg_color=Theme.BG_INPUT,
-            button_color=Theme.SECONDARY,
-            button_hover_color=Theme.SECONDARY_HOVER,
-            text_color=Theme.TEXT_MAIN,
+            **Theme.option_menu_style(),
             font=accessibility_manager.get_font(12),
             command=on_change
         )

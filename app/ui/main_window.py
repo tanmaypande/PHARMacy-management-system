@@ -172,13 +172,15 @@ class MainWindow(ctk.CTk):
         # Default navigation specification
         self.nav_items = list(self.ROLE_NAV_CONFIGS["owner"])
 
-        # Subscribe to accessibility updates
+        # Subscribe to accessibility updates & restore persisted theme cleanly
+        accessibility_manager._apply_ctk_mode()
         accessibility_manager.subscribe(self._on_accessibility_change)
 
         # Initialize thread-safe async queue pump
         init_async(self)
 
         self._build_layout()
+        self._sync_theme_controls()
         self._bind_keyboard_shortcuts()
         self.bind("<Configure>", self._on_window_resize, add="+")
         self._start_connection_monitor()
@@ -401,7 +403,6 @@ class MainWindow(ctk.CTk):
     def _toggle_theme_from_sidebar(self):
         accessibility_manager.toggle_mode()
         self._sync_theme_controls()
-        self._on_accessibility_change("theme")
 
     def _sync_theme_controls(self):
         is_dark = accessibility_manager.is_dark()
@@ -1156,11 +1157,23 @@ class MainWindow(ctk.CTk):
             self.lbl_sidebar_status.configure(text="●", text_color=dot_color)
 
     def _on_accessibility_change(self, event="theme"):
+        if not self.winfo_exists():
+            return
         self.configure(fg_color=Theme.BG_APP)
         self._sync_theme_controls()
         if event == "theme":
             self._clear_view_cache()
-            self.navigate(self.current_view_key)
+            if self.current_user:
+                self._rebuild_nav_buttons()
+                self._update_sidebar_health_display()
+                self.navigate(self.current_view_key)
+            else:
+                self.current_view_widget = LoginView(
+                    self.view_container,
+                    self.api_client,
+                    on_login_success=self._on_login_success,
+                )
+                self.current_view_widget.grid(row=0, column=0, sticky="nsew")
         else:
             self.update_idletasks()
 

@@ -105,3 +105,54 @@ class Theme:
             is_dark = ctk.get_appearance_mode().lower() == "dark"
             return token[1] if is_dark else token[0]
         return str(token)
+
+    @classmethod
+    def input_style(cls) -> dict:
+        """Consistent Light/Dark styling kwargs for CTkEntry fields."""
+        return {
+            "fg_color": cls.BG_INPUT,
+            "border_color": cls.BORDER,
+            "text_color": cls.TEXT_MAIN,
+        }
+
+    @classmethod
+    def textbox_style(cls) -> dict:
+        """Consistent Light/Dark styling kwargs for CTkTextbox fields."""
+        return {
+            "fg_color": cls.BG_INPUT,
+            "border_color": cls.BORDER,
+            "border_width": 1,
+            "text_color": cls.TEXT_MAIN,
+        }
+
+    @classmethod
+    def option_menu_style(cls) -> dict:
+        """Consistent Light/Dark styling kwargs for CTkOptionMenu dropdowns."""
+        return {
+            "fg_color": cls.BG_INPUT,
+            "button_color": cls.SECONDARY,
+            "button_hover_color": cls.SECONDARY_HOVER,
+            "text_color": cls.TEXT_MAIN,
+            "dropdown_fg_color": cls.BG_CARD,
+            "dropdown_hover_color": cls.BG_MUTED,
+            "dropdown_text_color": cls.TEXT_MAIN,
+        }
+
+    @classmethod
+    def combobox_style(cls) -> dict:
+        """Consistent Light/Dark styling kwargs for CTkComboBox widgets."""
+        return {
+            "fg_color": cls.BG_INPUT,
+            "border_color": cls.BORDER,
+            "button_color": cls.SECONDARY,
+            "button_hover_color": cls.SECONDARY_HOVER,
+            "text_color": cls.TEXT_MAIN,
+            "dropdown_fg_color": cls.BG_CARD,
+            "dropdown_hover_color": cls.BG_MUTED,
+            "dropdown_text_color": cls.TEXT_MAIN,
+        }
+
+    @classmethod
+    def style_modal(cls, win: ctk.CTkToplevel):
+        """Apply unified Light/Dark background surface to any modal window."""
+        win.configure(fg_color=cls.BG_APP)

@@ -27,6 +27,7 @@ class BatchModal(ctk.CTkToplevel):
         self.title("Receive Inventory Batch")
         self.geometry("500x600")
         self.resizable(False, False)
+        Theme.style_modal(self)
         self.grab_set()
 
         self.bind("<Escape>", lambda e: self.destroy())
@@ -54,17 +55,17 @@ class BatchModal(ctk.CTkToplevel):
         # Target Medicine
         ctk.CTkLabel(container, text="Target Medicine Product *", font=accessibility_manager.get_font(13, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w")
         self.med_var = ctk.StringVar(value="Loading medicines...")
-        self.med_opt = ctk.CTkOptionMenu(container, variable=self.med_var, values=["Loading..."], height=38, font=accessibility_manager.get_font(13))
+        self.med_opt = ctk.CTkOptionMenu(container, variable=self.med_var, values=["Loading..."], height=38, **Theme.option_menu_style(), font=accessibility_manager.get_font(13))
         self.med_opt.pack(fill="x", pady=(2, 8))
 
         # Batch Number
         ctk.CTkLabel(container, text="Batch / Lot Number *", font=accessibility_manager.get_font(13, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w")
-        self.entry_batch = ctk.CTkEntry(container, placeholder_text="e.g. LOT-2026-A1", height=38, border_color=Theme.BORDER, font=accessibility_manager.get_font(13))
+        self.entry_batch = ctk.CTkEntry(container, placeholder_text="e.g. LOT-2026-A1", height=38, **Theme.input_style(), font=accessibility_manager.get_font(13))
         self.entry_batch.pack(fill="x", pady=(2, 8))
 
         # Expiry Date
         ctk.CTkLabel(container, text="Expiry Date * (YYYY-MM-DD)", font=accessibility_manager.get_font(13, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w")
-        self.entry_exp = ctk.CTkEntry(container, placeholder_text="e.g. 2027-12-31", height=38, border_color=Theme.BORDER, font=accessibility_manager.get_font(13))
+        self.entry_exp = ctk.CTkEntry(container, placeholder_text="e.g. 2027-12-31", height=38, **Theme.input_style(), font=accessibility_manager.get_font(13))
         self.entry_exp.pack(fill="x", pady=(2, 8))
 
         # Quantity

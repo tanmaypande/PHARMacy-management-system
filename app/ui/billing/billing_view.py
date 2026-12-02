@@ -37,6 +37,7 @@ class CustomerReceiptModal(ctk.CTkToplevel):
         self.title(f"MediCare Pharmacy — Customer Receipt {inv_no}")
         self.geometry("620x720")
         self.minsize(580, 600)
+        Theme.style_modal(self)
         self.grab_set()
 
         self.bind("<Escape>", lambda e: self.destroy())
@@ -911,6 +912,7 @@ class BillingView(ctk.CTkFrame):
             height=36,
             width=175,
             corner_radius=Theme.RADIUS_PILL,
+            **Theme.option_menu_style(),
             font=accessibility_manager.get_font(12),
             command=lambda v: self._apply_filters()
         )

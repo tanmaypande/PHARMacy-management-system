@@ -22,6 +22,7 @@ class NewPurchaseModal(ctk.CTkToplevel):
         self.title("Receive Inbound Wholesale Consignment")
         self.geometry("640x620")
         self.resizable(False, False)
+        Theme.style_modal(self)
         self.grab_set()
 
         self.suppliers = []

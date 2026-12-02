@@ -25,6 +25,7 @@ class SupplierModal(ctk.CTkToplevel):
         self.title("Edit Supplier" if supplier else "Register New Supplier")
         self.geometry("480x480")
         self.resizable(False, False)
+        Theme.style_modal(self)
         self.grab_set()
 
         self.bind("<Escape>", lambda e: self.destroy())

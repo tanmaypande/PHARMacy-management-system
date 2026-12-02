@@ -22,6 +22,7 @@ class PolicyModal(ctk.CTkToplevel):
         self.title("Edit Standard Operating Procedure" if policy else "Create Pharmacy Policy / SOP")
         self.geometry("540x560")
         self.resizable(False, False)
+        Theme.style_modal(self)
         self.grab_set()
 
         self.bind("<Escape>", lambda e: self.destroy())
@@ -220,7 +221,8 @@ class PolicyView(ctk.CTkFrame):
         self.search_entry = ctk.CTkEntry(
             filter_bar,
             placeholder_text="🔍 Search policy by keyword, responsibility, or SOP title...",
-            height=36
+            height=36,
+            **Theme.input_style(),
         )
         self.search_entry.pack(side="left", fill="x", expand=True, padx=(0, 10))
         self.search_entry.bind("<KeyRelease>", lambda e: self._on_search())
@@ -231,6 +233,7 @@ class PolicyView(ctk.CTkFrame):
             variable=self.cat_filter_var,
             values=["All Categories", "Store Governance", "Medicine Storage & Cold Chain", "Prescription Verification", "Expiry & Quarantine", "Data Security & HIPAA"],
             height=36,
+            **Theme.option_menu_style(),
             command=lambda v: self._on_search()
         )
         self.cat_opt.pack(side="right")

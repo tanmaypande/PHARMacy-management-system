@@ -21,6 +21,7 @@ class UserModal(ctk.CTkToplevel):
         self.title("Provision New Staff / Stakeholder Account")
         self.geometry("460x480")
         self.resizable(False, False)
+        Theme.style_modal(self)
         self.grab_set()
 
         self.bind("<Escape>", lambda e: self.destroy())

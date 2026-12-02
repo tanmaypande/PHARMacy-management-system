@@ -21,6 +21,7 @@ class PrescriptionModal(ctk.CTkToplevel):
         self.title("Record Clinical Prescription")
         self.geometry("480x480")
         self.resizable(False, False)
+        Theme.style_modal(self)
         self.grab_set()
 
         self.customers = []

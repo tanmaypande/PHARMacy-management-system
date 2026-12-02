@@ -158,11 +158,11 @@ class CashierView(ctk.CTkFrame):
         cust_row.pack(fill="x", pady=(0, 8))
         cust_row.grid_columnconfigure((0, 1, 2), weight=1)
 
-        self.entry_cust_name = ctk.CTkEntry(cust_row, placeholder_text="Customer Name", height=32, fg_color=Theme.BG_INPUT, border_color=Theme.BORDER, font=accessibility_manager.get_font(11))
+        self.entry_cust_name = ctk.CTkEntry(cust_row, placeholder_text="Customer Name", height=32, **Theme.input_style(), font=accessibility_manager.get_font(11))
         self.entry_cust_name.grid(row=0, column=0, sticky="ew", padx=(0, 4))
         self.entry_cust_name.insert(0, "Walk-in Patient")
 
-        self.entry_cust_phone = ctk.CTkEntry(cust_row, placeholder_text="Phone (optional)", height=32, fg_color=Theme.BG_INPUT, border_color=Theme.BORDER, font=accessibility_manager.get_font(11))
+        self.entry_cust_phone = ctk.CTkEntry(cust_row, placeholder_text="Phone (optional)", height=32, **Theme.input_style(), font=accessibility_manager.get_font(11))
         self.entry_cust_phone.grid(row=0, column=1, sticky="ew", padx=4)
 
         self.payment_var = ctk.StringVar(value="Cash")
@@ -171,10 +171,7 @@ class CashierView(ctk.CTkFrame):
             variable=self.payment_var,
             values=["Cash", "UPI / Digital", "Credit Card", "Debit Card", "Insurance"],
             height=32,
-            fg_color=Theme.BG_INPUT,
-            button_color=Theme.SECONDARY,
-            button_hover_color=Theme.SECONDARY_HOVER,
-            text_color=Theme.TEXT_MAIN,
+            **Theme.option_menu_style(),
             font=accessibility_manager.get_font(11)
         )
         self.opt_payment.grid(row=0, column=2, sticky="ew", padx=(4, 0))

@@ -89,8 +89,9 @@ class SettingsView(ctk.CTkFrame):
                 variable=self.theme_var,
                 command=self._apply_theme,
                 font=accessibility_manager.get_font(13, weight="bold"),
-                fg_color=Theme.PRIMARY[0],
-                hover_color=Theme.PRIMARY_HOVER[0]
+                text_color=Theme.TEXT_MAIN,
+                fg_color=Theme.PRIMARY,
+                hover_color=Theme.PRIMARY_HOVER
             )
             rb.pack(anchor="w", padx=16, pady=(10, 2))
 
@@ -216,12 +217,12 @@ class SettingsView(ctk.CTkFrame):
         s_box = ctk.CTkFrame(card_store, fg_color="transparent")
         s_box.pack(fill="x", padx=20, pady=(0, 14))
 
-        ctk.CTkLabel(s_box, text="Pharmacy Trade Name *", font=accessibility_manager.get_font(12, weight="bold")).pack(anchor="w")
-        self.entry_store_name = ctk.CTkEntry(s_box, height=36)
+        ctk.CTkLabel(s_box, text="Pharmacy Trade Name *", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w")
+        self.entry_store_name = ctk.CTkEntry(s_box, height=36, **Theme.input_style())
         self.entry_store_name.pack(fill="x", pady=(2, 8))
 
-        ctk.CTkLabel(s_box, text="Store Address", font=accessibility_manager.get_font(12)).pack(anchor="w")
-        self.entry_store_addr = ctk.CTkEntry(s_box, height=36)
+        ctk.CTkLabel(s_box, text="Store Address", font=accessibility_manager.get_font(12), text_color=Theme.TEXT_MAIN).pack(anchor="w")
+        self.entry_store_addr = ctk.CTkEntry(s_box, height=36, **Theme.input_style())
         self.entry_store_addr.pack(fill="x", pady=(2, 8))
 
         row_gst = ctk.CTkFrame(s_box, fg_color="transparent")
@@ -229,14 +230,14 @@ class SettingsView(ctk.CTkFrame):
 
         c_gst = ctk.CTkFrame(row_gst, fg_color="transparent")
         c_gst.pack(side="left", fill="x", expand=True, padx=(0, 6))
-        ctk.CTkLabel(c_gst, text="GSTIN / Drug License #", font=accessibility_manager.get_font(12)).pack(anchor="w")
-        self.entry_store_gst = ctk.CTkEntry(c_gst, height=36)
+        ctk.CTkLabel(c_gst, text="GSTIN / Drug License #", font=accessibility_manager.get_font(12), text_color=Theme.TEXT_MAIN).pack(anchor="w")
+        self.entry_store_gst = ctk.CTkEntry(c_gst, height=36, **Theme.input_style())
         self.entry_store_gst.pack(fill="x", pady=(2, 0))
 
         c_ph = ctk.CTkFrame(row_gst, fg_color="transparent")
         c_ph.pack(side="right", fill="x", expand=True, padx=(6, 0))
-        ctk.CTkLabel(c_ph, text="Contact Phone", font=accessibility_manager.get_font(12)).pack(anchor="w")
-        self.entry_store_phone = ctk.CTkEntry(c_ph, height=36)
+        ctk.CTkLabel(c_ph, text="Contact Phone", font=accessibility_manager.get_font(12), text_color=Theme.TEXT_MAIN).pack(anchor="w")
+        self.entry_store_phone = ctk.CTkEntry(c_ph, height=36, **Theme.input_style())
         self.entry_store_phone.pack(fill="x", pady=(2, 0))
 
         btn_save_store = ctk.CTkButton(
@@ -330,7 +331,7 @@ class SettingsView(ctk.CTkFrame):
     def _apply_theme(self):
         new_mode = self.theme_var.get()
         accessibility_manager.set_appearance_mode(new_mode)
-        if self.on_theme_change:
+        if self.on_theme_change and self.on_theme_change not in accessibility_manager.listeners:
             self.on_theme_change("theme")
 
     def _set_preset(self, val: float):

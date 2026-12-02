@@ -27,6 +27,7 @@ class MedicineModal(ctk.CTkToplevel):
         self.title("Edit Medicine" if medicine else "Register New Medicine")
         self.geometry("560x700")
         self.resizable(False, False)
+        Theme.style_modal(self)
         self.grab_set()
 
         self.bind("<Escape>", lambda e: self.destroy())
@@ -114,6 +115,7 @@ class MedicineModal(ctk.CTkToplevel):
             variable=self.category_var,
             values=["Loading..."],
             height=38,
+            **Theme.option_menu_style(),
             font=accessibility_manager.get_font(12)
         )
         self.category_opt.pack(fill="x", pady=(0, 8))
@@ -125,7 +127,7 @@ class MedicineModal(ctk.CTkToplevel):
         col_mfg = ctk.CTkFrame(row1, fg_color="transparent")
         col_mfg.pack(side="left", expand=True, fill="x", padx=(0, 6))
         ctk.CTkLabel(col_mfg, text="Manufacturer", font=accessibility_manager.get_font(13), text_color=Theme.TEXT_MAIN).pack(anchor="w")
-        self.entry_mfg = ctk.CTkEntry(col_mfg, placeholder_text="e.g. GSK, Pfizer", height=38, border_color=Theme.BORDER, font=accessibility_manager.get_font(13))
+        self.entry_mfg = ctk.CTkEntry(col_mfg, placeholder_text="e.g. GSK, Pfizer", height=38, **Theme.input_style(), font=accessibility_manager.get_font(13))
         self.entry_mfg.pack(fill="x", pady=(2, 0))
         if self.medicine and self.medicine.get("manufacturer"):
             self.entry_mfg.insert(0, self.medicine.get("manufacturer", ""))
@@ -139,6 +141,7 @@ class MedicineModal(ctk.CTkToplevel):
             variable=self.unit_var,
             values=["Tablets", "Capsules", "Syrup (Bottle)", "Strip", "Vial", "Ointment (Tube)", "Drops", "Inhaler"],
             height=38,
+            **Theme.option_menu_style(),
             font=accessibility_manager.get_font(13)
         )
         self.unit_opt.pack(fill="x", pady=(2, 0))
@@ -367,10 +370,7 @@ class MedicineView(ctk.CTkFrame):
             height=36,
             width=160,
             corner_radius=Theme.RADIUS_INPUT,
-            fg_color=Theme.BG_INPUT,
-            button_color=Theme.SECONDARY,
-            button_hover_color=Theme.SECONDARY_HOVER,
-            text_color=Theme.TEXT_MAIN,
+            **Theme.option_menu_style(),
             font=accessibility_manager.get_font(12),
             command=lambda _v: self._apply_filters()
         )
@@ -384,10 +384,7 @@ class MedicineView(ctk.CTkFrame):
             height=36,
             width=150,
             corner_radius=Theme.RADIUS_INPUT,
-            fg_color=Theme.BG_INPUT,
-            button_color=Theme.SECONDARY,
-            button_hover_color=Theme.SECONDARY_HOVER,
-            text_color=Theme.TEXT_MAIN,
+            **Theme.option_menu_style(),
             font=accessibility_manager.get_font(12),
             command=lambda _v: self._apply_filters()
         )
@@ -401,10 +398,7 @@ class MedicineView(ctk.CTkFrame):
             height=36,
             width=130,
             corner_radius=Theme.RADIUS_INPUT,
-            fg_color=Theme.BG_INPUT,
-            button_color=Theme.SECONDARY,
-            button_hover_color=Theme.SECONDARY_HOVER,
-            text_color=Theme.TEXT_MAIN,
+            **Theme.option_menu_style(),
             font=accessibility_manager.get_font(12),
             command=lambda _v: self._apply_filters()
         )

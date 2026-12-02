@@ -85,5 +85,17 @@ def test_accessibility_manager_theme_mode():
     assert accessibility_manager.get_card_fg() == "#0A0A0A"
     assert accessibility_manager.get_accent_color() == "#FACC15"
 
-    # Restore to default light
+    # Verify config persistence & restore on simulated restart
+    accessibility_manager.set_appearance_mode("dark")
+    assert Theme.resolve(Theme.BG_APP) == Theme.BG_APP[1]
+    accessibility_manager.load_config()
+    assert accessibility_manager.config["appearance_mode"] == "dark"
+    assert accessibility_manager.is_dark() is True
+
+    # Verify helper dicts contain dual-theme tuples
+    for style_dict in (Theme.input_style(), Theme.option_menu_style(), Theme.combobox_style(), Theme.textbox_style()):
+        assert "text_color" in style_dict
+        assert isinstance(style_dict["text_color"], tuple)
+
+    # Restore to initial mode
     accessibility_manager.set_appearance_mode(initial_mode)

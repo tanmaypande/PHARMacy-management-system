@@ -241,6 +241,7 @@ class TopHeader(ctk.CTkFrame):
             corner_radius=Theme.RADIUS_INPUT,
             fg_color=Theme.BG_INPUT,
             border_color=Theme.BORDER,
+            text_color=Theme.TEXT_MAIN,
             font=accessibility_manager.get_font(11)
         )
         self.search_entry.pack(side="left", padx=(0, 3))
@@ -272,8 +273,11 @@ class TopHeader(ctk.CTkFrame):
             corner_radius=Theme.RADIUS_BUTTON,
             fg_color=Theme.NAVY,
             button_color=Theme.NAVY,
-            button_hover_color=Theme.BANNER_ACCENT if hasattr(Theme, "BANNER_ACCENT") else Theme.BG_BANNER_ACCENT,
+            button_hover_color=Theme.BG_BANNER_ACCENT,
             text_color="#FFFFFF",
+            dropdown_fg_color=Theme.BG_CARD,
+            dropdown_hover_color=Theme.BG_MUTED,
+            dropdown_text_color=Theme.TEXT_MAIN,
             font=accessibility_manager.get_font(11, weight="bold"),
             command=self._handle_quick_action
         )
@@ -526,7 +530,7 @@ class TopHeader(ctk.CTkFrame):
         accessibility_manager.toggle_mode()
         current_mode = accessibility_manager.config.get("appearance_mode", "light")
         self.btn_theme.configure(text="🌙" if current_mode == "light" else "☀️")
-        if self.on_toggle_theme:
+        if self.on_toggle_theme and self.on_toggle_theme not in accessibility_manager.listeners:
             self.on_toggle_theme("theme")
 
     def update_sidebar_button(self, is_collapsed: bool):

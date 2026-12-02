@@ -100,10 +100,7 @@ class DataTable(ctk.CTkFrame):
                     values=self.filter_options,
                     height=34,
                     corner_radius=Theme.RADIUS_INPUT,
-                    fg_color=Theme.BG_INPUT,
-                    button_color=Theme.SECONDARY,
-                    button_hover_color=Theme.SECONDARY_HOVER,
-                    text_color=Theme.TEXT_MAIN,
+                    **Theme.option_menu_style(),
                     font=accessibility_manager.get_font(12),
                     command=self._on_internal_filter
                 ).pack(side="right")
@@ -204,6 +201,9 @@ class DataTable(ctk.CTkFrame):
             button_color=Theme.SECONDARY,
             button_hover_color=Theme.SECONDARY_HOVER,
             text_color=Theme.SECONDARY_TEXT,
+            dropdown_fg_color=Theme.BG_CARD,
+            dropdown_hover_color=Theme.BG_MUTED,
+            dropdown_text_color=Theme.TEXT_MAIN,
             font=accessibility_manager.get_font(11, weight="bold"),
             command=self._on_page_size_change
         )

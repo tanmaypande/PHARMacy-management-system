@@ -116,7 +116,7 @@ class PharmacistView(ctk.CTkFrame):
         toolbar.grid(row=0, column=0, sticky="ew", padx=10, pady=(6, 8))
 
         ctk.CTkLabel(toolbar, text="Clinical Status:", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=(0, 8))
-        self.cmb_status_filter = ctk.CTkComboBox(toolbar, values=["All", "Pending", "Verified", "Dispensed", "Rejected"], width=130, command=lambda _v: self.load_data())
+        self.cmb_status_filter = ctk.CTkComboBox(toolbar, values=["All", "Pending", "Verified", "Dispensed", "Rejected"], width=130, **Theme.combobox_style(), command=lambda _v: self.load_data())
         self.cmb_status_filter.pack(side="left")
 
         actions_box = ctk.CTkFrame(toolbar, fg_color="transparent")
