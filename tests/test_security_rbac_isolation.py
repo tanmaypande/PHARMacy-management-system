@@ -397,3 +397,80 @@ def test_12_existing_data_integrity_and_tenant_registration(seeded_ids):
         if c:
             db.delete(c)
         db.commit()
+
+
+def test_13_hierarchical_user_management_and_password_reset_flow(seeded_ids):
+    """Scenario 13: Owner role restrictions, self-protection, password reset rotation & scoped audit logs."""
+    owner_a = make_authed_client(app, "owner", "owner123")
+    owner_b = make_authed_client(app, "owner_b", "owner123")
+    uid = uuid.uuid4().hex[:6]
+
+    # Owner cannot create super_admin, owner, or supplier
+    for forbidden_role in ("super_admin", "owner", "supplier"):
+        r_forbid = owner_a.post("/api/v1/auth/users", json={
+            "username": f"forbid_{forbidden_role}_{uid}",
+            "password": "Password123!",
+            "full_name": "Forbidden Role Test",
+            "role": forbidden_role,
+        })
+        assert r_forbid.status_code == 403
+
+    # Owner can create pharmacist
+    uname = f"staff_{uid}"
+    r_ok = owner_a.post("/api/v1/auth/users", json={
+        "username": uname,
+        "password": "InitialPass123!",
+        "full_name": "Staff Pharmacist",
+        "role": "pharmacist",
+        "email": f"{uname}@medicare.com",
+    })
+    assert r_ok.status_code == 200, r_ok.text
+    staff_user = r_ok.json()
+    staff_id = staff_user["id"]
+    assert "hashed_password" not in staff_user and "password" not in staff_user
+
+    try:
+        # Owner cannot change own role or deactivate self
+        me_a = owner_a.get("/api/v1/auth/me").json()
+        assert owner_a.put(f"/api/v1/auth/users/{me_a['id']}", json={"role": "super_admin"}).status_code in (400, 403)
+        assert owner_a.put(f"/api/v1/auth/users/{me_a['id']}/toggle-active").status_code == 400
+
+        # Owner B cannot reset Pharmacy A user's password
+        assert owner_b.post(f"/api/v1/auth/users/{staff_id}/reset-password", json={}).status_code == 403
+
+        # Staff logs in with initial password -> get active token
+        staff_client = TestClient(app)
+        old_tok = login_and_get_token(staff_client, uname, "InitialPass123!")
+
+        # Owner A triggers password reset -> returns temp password, sets must_change_password=True, revokes old session
+        reset_res = owner_a.post(f"/api/v1/auth/users/{staff_id}/reset-password", json={})
+        assert reset_res.status_code == 200, reset_res.text
+        reset_data = reset_res.json()
+        temp_pw = reset_data["temporary_password"]
+        assert reset_data["must_change_password"] is True
+        assert temp_pw != "InitialPass123!"
+
+        # Old token must now be revoked (401)
+        assert staff_client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {old_tok}"}).status_code == 401
+
+        # Login with temporary password -> must_change_password is True
+        login_res = staff_client.post("/api/v1/auth/login", json={"username": uname, "password": temp_pw})
+        assert login_res.status_code == 200
+        assert login_res.json()["user"]["must_change_password"] is True
+        temp_tok = login_res.json()["access_token"]
+
+        # Complete forced password change
+        chg = staff_client.post(
+            "/api/v1/auth/change-password",
+            json={"current_password": temp_pw, "new_password": "NewPersonalPass99!"},
+            headers={"Authorization": f"Bearer {temp_tok}"},
+        )
+        assert chg.status_code == 200, chg.text
+        assert chg.json()["must_change_password"] is False
+
+        # Scoped audit logs for Owner A include staff events & never leak Pharmacy B
+        logs_a = owner_a.get("/api/v1/auth/audit-logs?limit=50").json()
+        assert any(l["action"] == "ADMIN_RESET_PASSWORD" and uname in l["details"] for l in logs_a)
+        assert all(l["pharmacy_id"] == seeded_ids["pharmacy_a_id"] for l in logs_a)
+    finally:
+        owner_a.delete(f"/api/v1/auth/users/{staff_id}")

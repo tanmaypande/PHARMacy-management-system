@@ -544,6 +544,18 @@ class MainWindow(ctk.CTk):
         first_key = self.nav_items[0][0]
         self.navigate(first_key)
 
+        if user_data.get("must_change_password"):
+            self.after(150, self._prompt_forced_password_rotation)
+
+    def _prompt_forced_password_rotation(self):
+        from app.ui.users.users_view import ForceChangePasswordModal
+        ForceChangePasswordModal(
+            self,
+            self.api_client,
+            mandatory=True,
+            on_changed=lambda u: setattr(self, "current_user", u),
+        )
+
     def _clear_view_cache(self):
         for w in list(self._view_cache.values()):
             try:

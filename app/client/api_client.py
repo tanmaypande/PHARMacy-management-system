@@ -295,6 +295,26 @@ class APIClient:
         res = self._session().put(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
+    def reset_user_password(self, user_id: str, new_password: Optional[str] = None) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/auth/users/{user_id}/reset-password"
+        res = self._session().post(url, json={"new_password": new_password}, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def change_my_password(self, current_password: str, new_password: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/auth/change-password"
+        res = self._session().post(
+            url,
+            json={"current_password": current_password, "new_password": new_password},
+            headers=self._headers(),
+            timeout=self.timeout,
+        )
+        return self._handle_response(res)
+
+    def list_auth_audit_logs(self, limit: int = 100) -> List[Dict[str, Any]]:
+        url = f"{self.base_url}/api/v1/auth/audit-logs?limit={limit}"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
     # Suppliers
     def list_suppliers(self, search: Optional[str] = None) -> List[Dict[str, Any]]:
         url = f"{self.base_url}/api/v1/suppliers"

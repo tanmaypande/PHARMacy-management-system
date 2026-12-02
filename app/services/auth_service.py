@@ -1,6 +1,7 @@
 """
 Authentication, Session Management & RBAC User Provisioning Service.
 """
+import secrets
 import uuid
 from typing import Optional, List, Dict, Any, Tuple
 from datetime import datetime, timezone
@@ -59,6 +60,8 @@ class AuthService:
             "email": user.email,
             "phone": user.phone,
             "is_active": user.is_active,
+            "must_change_password": bool(getattr(user, "must_change_password", False)),
+            "password_reset_at": user.password_reset_at.isoformat() if getattr(user, "password_reset_at", None) else None,
             "last_login": user.last_login.isoformat() if user.last_login else None,
         }
 
@@ -229,6 +232,70 @@ class AuthService:
         users = query.order_by(User.created_at.asc()).all()
         return [self._serialize_user(u) for u in users]
 
+    def admin_reset_password(
+        self,
+        user_id: str,
+        new_password: Optional[str] = None,
+        actor_username: str = "system",
+        scoped_pharmacy_id: Optional[uuid.UUID] = None,
+    ) -> Dict[str, Any]:
+        user = self.user_repo.get_by_id(uuid.UUID(user_id))
+        if not user:
+            raise ValueError("User not found.")
+        if scoped_pharmacy_id is not None and user.pharmacy_id != scoped_pharmacy_id:
+            raise PermissionError("Access denied: cannot reset password for user outside your pharmacy.")
+        if scoped_pharmacy_id is not None and user.role.lower() == "super_admin":
+            raise PermissionError("Access denied: pharmacy owner cannot modify super_admin account.")
+
+        temp_pw = (new_password or "").strip() or f"Tqm@{secrets.token_urlsafe(6)}"
+        if len(temp_pw) < 6:
+            raise ValueError("Temporary password must be at least 6 characters.")
+
+        user.hashed_password = hash_password(temp_pw)
+        user.must_change_password = True
+        user.password_reset_at = datetime.now(timezone.utc)
+        self.db.query(UserSession).filter(UserSession.user_id == user.id).update({"is_revoked": True})
+        self.db.commit()
+        self.db.refresh(user)
+
+        self.audit_repo.log_action(
+            actor_username,
+            "ADMIN_RESET_PASSWORD",
+            "User",
+            str(user.id),
+            f"Issued temporary password reset for {user.username} (forced rotation on next login)",
+            pharmacy_id=user.pharmacy_id,
+        )
+        return {
+            "id": str(user.id),
+            "username": user.username,
+            "temporary_password": temp_pw,
+            "must_change_password": True,
+            "message": "Temporary password issued. Active sessions revoked; password change required on next login.",
+        }
+
+    def change_own_password(self, user: User, current_password: str, new_password: str) -> Dict[str, Any]:
+        if not verify_password(current_password, user.hashed_password):
+            raise ValueError("Current password is incorrect.")
+        new_pw = (new_password or "").strip()
+        if len(new_pw) < 6:
+            raise ValueError("New password must be at least 6 characters long.")
+        if new_pw == current_password:
+            raise ValueError("New password must differ from current password.")
+
+        user.hashed_password = hash_password(new_pw)
+        user.must_change_password = False
+        self.user_repo.update(user)
+        self.audit_repo.log_action(
+            user.username,
+            "CHANGE_PASSWORD",
+            "User",
+            str(user.id),
+            "User completed password change / rotation",
+            pharmacy_id=user.pharmacy_id,
+        )
+        return self._serialize_user(user)
+
     def update_user(
         self,
         user_id: str,
@@ -241,6 +308,8 @@ class AuthService:
             raise ValueError("User not found.")
         if scoped_pharmacy_id and user.pharmacy_id != scoped_pharmacy_id:
             raise ValueError("Access denied: user belongs to a different pharmacy.")
+        if scoped_pharmacy_id and user.role.lower() in ("super_admin", "owner", "admin") and user.username != actor_username:
+            raise ValueError("Access denied: pharmacy owner cannot modify admin/owner roles.")
 
         if "full_name" in data and data["full_name"]:
             user.full_name = data["full_name"].strip()
@@ -250,8 +319,10 @@ class AuthService:
             user.phone = data["phone"]
         if "role" in data and data["role"]:
             new_role = data["role"].strip().lower()
-            if scoped_pharmacy_id and new_role == "super_admin":
-                raise ValueError("Pharmacy owner cannot assign super_admin role.")
+            if user.username == actor_username and new_role != user.role.lower():
+                raise ValueError("Security block: you cannot change your own role.")
+            if scoped_pharmacy_id and new_role not in {"pharmacist", "cashier", "inventory_manager", "customer"}:
+                raise ValueError("Pharmacy owners can only assign Pharmacist, Cashier, Inventory Manager, or Customer roles.")
             user.role = new_role
         if "password" in data and data["password"]:
             user.hashed_password = hash_password(data["password"])
@@ -304,6 +375,8 @@ class AuthService:
             raise ValueError("User not found.")
         if scoped_pharmacy_id and user.pharmacy_id != scoped_pharmacy_id:
             raise ValueError("Access denied: user belongs to a different pharmacy.")
+        if user.username == actor_username:
+            raise ValueError("Security block: cannot deactivate your own active account.")
         user.is_active = not user.is_active
         updated = self.user_repo.update(user)
         if not updated.is_active:

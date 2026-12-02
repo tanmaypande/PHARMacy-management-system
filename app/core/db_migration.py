@@ -29,6 +29,8 @@ def run_migrations():
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS customer_id UUID REFERENCES customers(id) ON DELETE SET NULL;",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS email VARCHAR(100);",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS phone VARCHAR(25);",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE;",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_reset_at TIMESTAMPTZ;",
         "ALTER TABLE users ALTER COLUMN role TYPE VARCHAR(30);",
 
         # Audit logs extensions

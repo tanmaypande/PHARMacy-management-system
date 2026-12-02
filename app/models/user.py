@@ -84,6 +84,17 @@ class User(Base):
         default=True,
         doc="Whether this user account is active"
     )
+    must_change_password: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        doc="Forces user to rotate temporary password on next login"
+    )
+    password_reset_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        doc="Timestamp of most recent administrative password reset"
+    )
     last_login: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True),
         nullable=True,

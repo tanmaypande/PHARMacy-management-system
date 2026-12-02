@@ -12,7 +12,7 @@ from app.core.permissions import (
     ROLE_PERMISSIONS,
     get_role_permissions_matrix,
 )
-from app.models.user import User
+from app.models.user import User, AuditLog
 from app.services.auth_service import AuthService
 
 router = APIRouter(prefix="/api/v1/auth", tags=["Authentication & RBAC"])
@@ -39,6 +39,15 @@ class UpdateUserRequest(BaseModel):
     password: Optional[str] = None
     email: Optional[str] = None
     phone: Optional[str] = None
+
+
+class AdminResetPasswordRequest(BaseModel):
+    new_password: Optional[str] = None
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str
 
 
 @router.post("/login")
@@ -108,18 +117,12 @@ def create_user(
     req_role = req.role.strip().lower()
 
     if norm_actor_role != "super_admin":
-        if req_role == "super_admin":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Pharmacy owners cannot create Super Admin accounts."
-            )
-        # Prevent cross-pharmacy user provisioning
         target_pharmacy_id = resolve_tenant_pharmacy_id(current_user, req.pharmacy_id)
-        allowed_staff_roles = {"owner", "pharmacist", "inventory_manager", "cashier", "supplier", "customer", "admin"}
+        allowed_staff_roles = {"pharmacist", "cashier", "inventory_manager", "customer"}
         if req_role not in allowed_staff_roles:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Unsupported role '{req.role}'."
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Pharmacy owners can only create Pharmacist, Cashier, Inventory Manager, or Customer accounts."
             )
     else:
         target_pharmacy_id = resolve_tenant_pharmacy_id(current_user, req.pharmacy_id)
@@ -210,5 +213,74 @@ def toggle_user_active(
         )
     except ValueError as e:
         msg = str(e)
-        code = status.HTTP_403_FORBIDDEN if "Access denied" in msg else status.HTTP_404_NOT_FOUND
+        if "own active account" in msg.lower():
+            code = status.HTTP_400_BAD_REQUEST
+        elif "access denied" in msg.lower():
+            code = status.HTTP_403_FORBIDDEN
+        else:
+            code = status.HTTP_404_NOT_FOUND
         raise HTTPException(status_code=code, detail=msg)
+
+
+@router.post("/users/{user_id}/reset-password")
+def admin_reset_password(
+    user_id: str,
+    req: Optional[AdminResetPasswordRequest] = None,
+    current_user: User = Depends(require_roles("super_admin", "owner")),
+    db: Session = Depends(get_db),
+):
+    auth_svc = AuthService(db)
+    scoped_p_id = None if normalize_role(current_user.role) == "super_admin" else current_user.pharmacy_id
+    try:
+        return auth_svc.admin_reset_password(
+            user_id=user_id,
+            new_password=req.new_password if req else None,
+            actor_username=current_user.username,
+            scoped_pharmacy_id=scoped_p_id,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.post("/change-password")
+def change_password(
+    req: ChangePasswordRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    auth_svc = AuthService(db)
+    try:
+        user_info = auth_svc.change_own_password(current_user, req.current_password, req.new_password)
+        norm_role = normalize_role(user_info["role"])
+        user_info["permissions"] = sorted(list(ROLE_PERMISSIONS.get(norm_role, set())))
+        return user_info
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.get("/audit-logs")
+def get_scoped_audit_logs(
+    limit: int = 100,
+    pharmacy_id: Optional[str] = None,
+    current_user: User = Depends(require_roles("super_admin", "owner")),
+    db: Session = Depends(get_db),
+):
+    p_id = resolve_tenant_pharmacy_id(current_user, pharmacy_id)
+    q = db.query(AuditLog)
+    if p_id is not None:
+        q = q.filter(AuditLog.pharmacy_id == p_id)
+    logs = q.order_by(AuditLog.timestamp.desc()).limit(limit).all()
+    return [
+        {
+            "id": str(l.id),
+            "timestamp": l.timestamp.strftime("%Y-%m-%d %H:%M:%S") if l.timestamp else "",
+            "username": l.username,
+            "action": l.action,
+            "entity_type": l.entity_type,
+            "details": l.details or "",
+            "pharmacy_id": str(l.pharmacy_id) if l.pharmacy_id else None,
+        }
+        for l in logs
+    ]
