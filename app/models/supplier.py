@@ -55,6 +55,16 @@ class Supplier(Base):
         nullable=True,
         doc="Physical warehouse or corporate address"
     )
+    gstin: Mapped[Optional[str]] = mapped_column(
+        String(30),
+        nullable=True,
+        doc="GSTIN / Tax Registration Number"
+    )
+    drug_license_number: Mapped[Optional[str]] = mapped_column(
+        String(60),
+        nullable=True,
+        doc="Wholesale Drug License Number (Form 20B/21B)"
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,

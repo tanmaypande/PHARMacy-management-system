@@ -1,7 +1,8 @@
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Optional, List, TYPE_CHECKING
-from sqlalchemy import String, Text, Boolean, Integer, ForeignKey, DateTime, UniqueConstraint
+from sqlalchemy import String, Text, Boolean, Integer, Numeric, ForeignKey, DateTime, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 
@@ -116,6 +117,42 @@ class Medicine(Base):
         String(150),
         nullable=True,
         doc="Pharmaceutical company or manufacturer"
+    )
+    strength: Mapped[Optional[str]] = mapped_column(
+        String(80),
+        nullable=True,
+        doc="Dosage strength (e.g. 500mg, 250mg/5ml)"
+    )
+    composition: Mapped[Optional[str]] = mapped_column(
+        String(255),
+        nullable=True,
+        doc="Active salt composition formula"
+    )
+    dosage_form: Mapped[Optional[str]] = mapped_column(
+        String(60),
+        nullable=True,
+        doc="Formulation type (Tablet, Capsule, Syrup, Injection, Cream)"
+    )
+    hsn_code: Mapped[Optional[str]] = mapped_column(
+        String(30),
+        nullable=True,
+        doc="HSN Tax Classification Code"
+    )
+    gst_rate: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2),
+        nullable=False,
+        default=Decimal("12.00"),
+        doc="Standard GST % rate"
+    )
+    mrp: Mapped[Optional[Decimal]] = mapped_column(
+        Numeric(10, 2),
+        nullable=True,
+        doc="Maximum Retail Price ceiling per unit"
+    )
+    storage_instructions: Mapped[Optional[str]] = mapped_column(
+        String(255),
+        nullable=True,
+        doc="Storage guidelines (e.g. Cool & Dry, Refrigerate 2-8°C)"
     )
     unit_of_measurement: Mapped[str] = mapped_column(
         String(30),

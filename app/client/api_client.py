@@ -120,6 +120,11 @@ class APIClient:
         res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
+    def get_medicine_alternatives(self, medicine_id: str) -> List[Dict[str, Any]]:
+        url = f"{self.base_url}/api/v1/medicines/{medicine_id}/alternatives"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
     def create_medicine(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         url = f"{self.base_url}/api/v1/medicines"
         res = self._session().post(url, json=payload, headers=self._headers(), timeout=self.timeout)
@@ -263,9 +268,40 @@ class APIClient:
         res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
-    def return_sale(self, sale_id: str, reason: str = "Customer Return") -> Dict[str, Any]:
-        url = f"{self.base_url}/api/v1/sales/{sale_id}/return?reason={requests.utils.quote(reason)}"
-        res = self._session().post(url, headers=self._headers(), timeout=self.timeout)
+    def return_sale(
+        self,
+        sale_id: str,
+        reason: str = "Customer Return",
+        refund_method: str = "Cash",
+        items: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/sales/{sale_id}/return"
+        payload: Dict[str, Any] = {"reason": reason, "refund_method": refund_method}
+        if items is not None:
+            payload["items"] = items
+        res = self._session().post(url, json=payload, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def list_quarantined_returns(self, status_filter: Optional[str] = None) -> List[Dict[str, Any]]:
+        url = f"{self.base_url}/api/v1/sales/returns/quarantine"
+        if status_filter:
+            url += f"?status_filter={requests.utils.quote(status_filter)}"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def inspect_returned_item(
+        self,
+        return_item_id: str,
+        decision: str,
+        notes: str = "Inspected package seal and expiry",
+    ) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/sales/returns/{return_item_id}/inspect"
+        res = self._session().post(
+            url,
+            json={"decision": decision, "notes": notes},
+            headers=self._headers(),
+            timeout=self.timeout,
+        )
         return self._handle_response(res)
 
     # Auth & Users
@@ -372,6 +408,11 @@ class APIClient:
         res = self._session().delete(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
+    def get_supplier_ledger(self, supplier_id: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/suppliers/{supplier_id}/ledger"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
     # Customers
     def list_customers(self, search: Optional[str] = None, include_inactive: bool = False) -> List[Dict[str, Any]]:
         url = f"{self.base_url}/api/v1/customers"
@@ -421,6 +462,11 @@ class APIClient:
         res = self._session().post(url, json=payload, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
+    def record_purchase_payment(self, purchase_id: str, amount: float) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/purchases/{purchase_id}/payment"
+        res = self._session().post(url, json={"amount": amount}, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
     # Prescriptions
     def list_prescriptions(self, customer_id: Optional[str] = None) -> List[Dict[str, Any]]:
         url = f"{self.base_url}/api/v1/prescriptions"
@@ -458,6 +504,28 @@ class APIClient:
     def create_backup(self) -> Dict[str, Any]:
         url = f"{self.base_url}/api/v1/reports/backup"
         res = self._session().post(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def list_backups(self) -> List[Dict[str, Any]]:
+        url = f"{self.base_url}/api/v1/reports/backups"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def restore_backup(self, filename: str, apply_restore: bool = False) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/reports/restore"
+        res = self._session().post(
+            url,
+            json={"filename": filename, "apply_restore": apply_restore},
+            headers=self._headers(),
+            timeout=self.timeout,
+        )
+        return self._handle_response(res)
+
+    def get_cash_closing_summary(self, target_date: Optional[str] = None) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/reports/cash-closing"
+        if target_date:
+            url += f"?target_date={target_date}"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
     def get_store_settings(self) -> Dict[str, Any]:

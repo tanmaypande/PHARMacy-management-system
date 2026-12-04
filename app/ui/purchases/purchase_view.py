@@ -213,6 +213,16 @@ class NewPurchaseModal(ctk.CTkToplevel):
         if not qty_str.isdigit() or int(qty_str) <= 0:
             self.lbl_err.configure(text="Quantity must be a positive integer.")
             return
+        if exp_str:
+            from datetime import datetime, date
+            try:
+                exp_dt = datetime.strptime(exp_str, "%Y-%m-%d").date()
+                if exp_dt <= date.today():
+                    self.lbl_err.configure(text="Expiry date must be in the future (YYYY-MM-DD).")
+                    return
+            except ValueError:
+                self.lbl_err.configure(text="Expiry date format must be YYYY-MM-DD.")
+                return
         try:
             cost = float(cost_str)
             if cost < 0:
@@ -325,6 +335,7 @@ class PurchaseView(ctk.CTkFrame):
             {"key": "date", "title": "Received Date", "weight": 2, "align": "center"},
             {"key": "items", "title": "Items", "weight": 1, "align": "center"},
             {"key": "total", "title": "Total Amount", "weight": 2, "align": "e"},
+            {"key": "payment", "title": "Payment", "weight": 1, "align": "center", "badge": True},
             {"key": "status", "title": "Status", "weight": 1, "align": "center", "badge": True},
         ]
         self.table = DataTable(self, columns=self.columns, page_size=12, show_search=True, search_placeholder="Search invoice # or supplier...")
@@ -349,6 +360,7 @@ class PurchaseView(ctk.CTkFrame):
                 "date": p.get("purchase_date", ""),
                 "items": str(p.get("items_count", 0)),
                 "total": f"₹{float(p.get('total_amount', 0)):.2f}",
+                "payment": p.get("payment_status", "Paid"),
                 "status": "RECEIVED",
                 "_raw": p
             })

@@ -88,7 +88,10 @@ class ReportsView(ctk.CTkFrame):
         run_in_background(
             _fetch,
             on_success=self._on_loaded,
-            on_error=lambda err: print("Error loading reports:", err)
+            on_error=lambda err: (
+                self.page_header.lbl_sub.configure(text=f"⚠ Report load failed: {err}", text_color=Theme.DANGER_TEXT)
+                if hasattr(self, "page_header") else None
+            ),
         )
 
     def _on_loaded(self, result):

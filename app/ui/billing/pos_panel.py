@@ -43,6 +43,7 @@ class POSCheckoutPanel(ctk.CTkFrame):
         self.available_batches: List[Dict[str, Any]] = []
         self.customers_map: Dict[str, Dict[str, Any]] = {}
         self.cart_items: List[Dict[str, Any]] = []
+        self.held_bills: List[Dict[str, Any]] = []
         self.last_saved_sale: Optional[Dict[str, Any]] = None
         self._draft_idempotency_key: str = uuid.uuid4().hex[:24]
         self._paid_manually_edited: bool = False
@@ -340,6 +341,22 @@ class POSCheckoutPanel(ctk.CTkFrame):
         )
         self.btn_pdf.pack(side="left", padx=3)
 
+        self.btn_hold = ctk.CTkButton(
+            util_row,
+            text="Hold (F8)",
+            width=82,
+            height=32,
+            corner_radius=Theme.RADIUS_BUTTON,
+            fg_color=Theme.WARNING_BG,
+            hover_color="#FDE68A",
+            text_color=Theme.WARNING_TEXT,
+            font=accessibility_manager.get_font(11, weight="bold"),
+            command=self._toggle_hold_resume,
+        )
+        self.btn_hold.pack(side="left", padx=3)
+
+        self.after(200, self._bind_pos_shortcuts)
+
         self.btn_cancel = ctk.CTkButton(
             util_row,
             text="Cancel Bill",
@@ -525,8 +542,8 @@ class POSCheckoutPanel(ctk.CTkFrame):
         if batch.get("is_expired"):
             self.lbl_pos_status.configure(text="Blocked: Expired medicine batch cannot be billed.", text_color=Theme.DANGER_TEXT)
             return
-        b_id = str(batch.get("id"))
-        max_qty = int(batch.get("quantity", 0) or 0)
+        b_id = str(batch.get("id") or batch.get("batch_id"))
+        max_qty = int(batch.get("quantity") if batch.get("quantity") is not None else (batch.get("available_quantity") or 0))
         if max_qty <= 0:
             self.lbl_pos_status.configure(text="Out of stock for selected batch.", text_color=Theme.DANGER_TEXT)
             return
@@ -542,7 +559,7 @@ class POSCheckoutPanel(ctk.CTkFrame):
                     return
                 it["quantity"] += 1
                 it["subtotal"] = round(it["quantity"] * it["unit_price"], 2)
-                self.lbl_pos_status.configure(text="")
+                self._refresh_rx_warning()
                 self._render_cart()
                 self._recalc_totals()
                 return
@@ -556,11 +573,68 @@ class POSCheckoutPanel(ctk.CTkFrame):
             "unit_price": price,
             "quantity": 1,
             "max_qty": max_qty,
+            "prescription_required": bool(batch.get("prescription_required", False)),
             "subtotal": round(price, 2),
         })
-        self.lbl_pos_status.configure(text="")
+        self._refresh_rx_warning()
         self._render_cart()
         self._recalc_totals()
+
+    def _refresh_rx_warning(self):
+        rx_meds = [it["medicine_name"] for it in self.cart_items if it.get("prescription_required")]
+        if rx_meds:
+            self.lbl_pos_status.configure(
+                text=f"⚕ Rx-Only item(s) in cart ({', '.join(rx_meds[:2])}) — Verify doctor prescription before billing.",
+                text_color=Theme.WARNING_TEXT,
+            )
+        else:
+            self.lbl_pos_status.configure(text="")
+
+    def _bind_pos_shortcuts(self):
+        try:
+            top = self.winfo_toplevel()
+            top.bind("<F2>", lambda _e: self.entry_pos_search.focus_set() if self.winfo_ismapped() else None, add="+")
+            top.bind("<F8>", lambda _e: self._toggle_hold_resume() if self.winfo_ismapped() else None, add="+")
+            top.bind("<F9>", lambda _e: self.complete_payment() if self.winfo_ismapped() else None, add="+")
+        except Exception:
+            pass
+
+    def _toggle_hold_resume(self):
+        if self.cart_items:
+            draft = {
+                "cart_items": list(self.cart_items),
+                "cust_label": self.cust_select_var.get(),
+                "cust_name": self.entry_cust_name.get(),
+                "cust_phone": self.entry_cust_phone.get(),
+                "disc": self.entry_disc.get(),
+                "tax": self.entry_tax.get(),
+            }
+            self.held_bills.append(draft)
+            self.clear_bill()
+            self.btn_hold.configure(text=f"Resume ({len(self.held_bills)})")
+            self.lbl_pos_status.configure(
+                text=f"Draft bill parked on Hold ({len(self.held_bills)} held).",
+                text_color=Theme.WARNING_TEXT,
+            )
+        elif self.held_bills:
+            draft = self.held_bills.pop()
+            self.cart_items = list(draft["cart_items"])
+            self.cust_select_var.set(draft.get("cust_label", "Walk-in Patient"))
+            self.entry_cust_name.delete(0, "end")
+            self.entry_cust_name.insert(0, draft.get("cust_name", "Walk-in Patient"))
+            self.entry_cust_phone.delete(0, "end")
+            self.entry_cust_phone.insert(0, draft.get("cust_phone", ""))
+            if self.can_discount:
+                self.entry_disc.delete(0, "end")
+                self.entry_disc.insert(0, draft.get("disc", "0"))
+            self.entry_tax.delete(0, "end")
+            self.entry_tax.insert(0, draft.get("tax", "5"))
+            self.btn_hold.configure(text=f"Resume ({len(self.held_bills)})" if self.held_bills else "Hold (F8)")
+            self._render_cart()
+            self._recalc_totals()
+            self._refresh_rx_warning()
+        else:
+            self.lbl_pos_status.configure(text="No active items to hold and no held bills queued.", text_color=Theme.TEXT_MUTED)
 
     def _step_qty(self, idx: int, delta: int):
         if not (0 <= idx < len(self.cart_items)):

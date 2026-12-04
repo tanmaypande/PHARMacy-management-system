@@ -154,6 +154,41 @@ class MedicineModal(ctk.CTkToplevel):
         )
         self.unit_opt.pack(fill="x", pady=(2, 0))
 
+        # Clinical Strength, HSN, GST & MRP
+        row2 = ctk.CTkFrame(container, fg_color="transparent")
+        row2.pack(fill="x", pady=(0, 8))
+
+        c_str = ctk.CTkFrame(row2, fg_color="transparent")
+        c_str.pack(side="left", expand=True, fill="x", padx=(0, 4))
+        ctk.CTkLabel(c_str, text="Strength", font=accessibility_manager.get_font(12), text_color=Theme.TEXT_MAIN).pack(anchor="w")
+        self.entry_strength = ctk.CTkEntry(c_str, placeholder_text="e.g. 500mg", height=34, **Theme.input_style())
+        self.entry_strength.pack(fill="x")
+        if self.medicine and self.medicine.get("strength"):
+            self.entry_strength.insert(0, str(self.medicine["strength"]))
+
+        c_hsn = ctk.CTkFrame(row2, fg_color="transparent")
+        c_hsn.pack(side="left", expand=True, fill="x", padx=4)
+        ctk.CTkLabel(c_hsn, text="HSN Code", font=accessibility_manager.get_font(12), text_color=Theme.TEXT_MAIN).pack(anchor="w")
+        self.entry_hsn = ctk.CTkEntry(c_hsn, placeholder_text="e.g. 3004", height=34, **Theme.input_style())
+        self.entry_hsn.pack(fill="x")
+        if self.medicine and self.medicine.get("hsn_code"):
+            self.entry_hsn.insert(0, str(self.medicine["hsn_code"]))
+
+        c_gst = ctk.CTkFrame(row2, fg_color="transparent")
+        c_gst.pack(side="left", expand=True, fill="x", padx=4)
+        ctk.CTkLabel(c_gst, text="GST %", font=accessibility_manager.get_font(12), text_color=Theme.TEXT_MAIN).pack(anchor="w")
+        self.entry_gst = ctk.CTkEntry(c_gst, placeholder_text="12", height=34, **Theme.input_style())
+        self.entry_gst.pack(fill="x")
+        self.entry_gst.insert(0, str(self.medicine.get("gst_rate", 12) if self.medicine else 12))
+
+        c_mrp = ctk.CTkFrame(row2, fg_color="transparent")
+        c_mrp.pack(side="right", expand=True, fill="x", padx=(4, 0))
+        ctk.CTkLabel(c_mrp, text="MRP Ceiling (₹)", font=accessibility_manager.get_font(12), text_color=Theme.TEXT_MAIN).pack(anchor="w")
+        self.entry_mrp = ctk.CTkEntry(c_mrp, placeholder_text="e.g. 45.00", height=34, **Theme.input_style())
+        self.entry_mrp.pack(fill="x")
+        if self.medicine and self.medicine.get("mrp") is not None:
+            self.entry_mrp.insert(0, str(self.medicine["mrp"]))
+
         # Checkboxes row
         checks_row = ctk.CTkFrame(container, fg_color="transparent")
         checks_row.pack(fill="x", pady=(6, 10))
@@ -273,12 +308,30 @@ class MedicineModal(ctk.CTkToplevel):
             self.lbl_error.configure(text="Please select a valid Category.")
             return
 
+        try:
+            gst_val = float(self.entry_gst.get().strip() or 12.0)
+        except ValueError:
+            self.lbl_error.configure(text="GST % must be a valid number (0-100).")
+            return
+        mrp_raw = self.entry_mrp.get().strip()
+        mrp_val = None
+        if mrp_raw:
+            try:
+                mrp_val = float(mrp_raw)
+            except ValueError:
+                self.lbl_error.configure(text="MRP Ceiling must be a valid number.")
+                return
+
         payload = {
             "medicine_code": code,
             "name": name,
             "generic_name": generic,
             "category_id": self.categories_map[cat_name],
             "manufacturer": mfg,
+            "strength": self.entry_strength.get().strip() or None,
+            "hsn_code": self.entry_hsn.get().strip() or None,
+            "gst_rate": gst_val,
+            "mrp": mrp_val,
             "unit_of_measurement": unit,
             "reorder_level": 10,
             "prescription_required": rx,

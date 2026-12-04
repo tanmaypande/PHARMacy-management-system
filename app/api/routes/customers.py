@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from typing import Optional
 from app.core.database import get_db
-from app.core.permissions import require_permission, resolve_tenant_pharmacy_id
+from app.core.permissions import require_permission, resolve_tenant_pharmacy_id, normalize_role
 from app.models.user import User
 from app.services.customer_service import CustomerService
 from pydantic import BaseModel
@@ -34,7 +34,13 @@ def list_customers(
 ):
     p_id = resolve_tenant_pharmacy_id(current_user)
     svc = CustomerService(db)
-    return svc.list_customers(search=search, pharmacy_id=p_id, include_inactive=include_inactive)
+    include_clinical = normalize_role(current_user.role) != "cashier"
+    return svc.list_customers(
+        search=search,
+        pharmacy_id=p_id,
+        include_inactive=include_inactive,
+        include_clinical=include_clinical,
+    )
 
 
 @router.get("/{customer_id}/profile")
@@ -45,8 +51,9 @@ def get_patient_profile(
 ):
     p_id = resolve_tenant_pharmacy_id(current_user)
     svc = CustomerService(db)
+    include_clinical = normalize_role(current_user.role) != "cashier"
     try:
-        return svc.get_patient_profile(customer_id, pharmacy_id=p_id)
+        return svc.get_patient_profile(customer_id, pharmacy_id=p_id, include_clinical=include_clinical)
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except ValueError as e:
@@ -77,8 +84,14 @@ def create_customer(
 ):
     p_id = resolve_tenant_pharmacy_id(current_user)
     svc = CustomerService(db)
+    include_clinical = normalize_role(current_user.role) != "cashier"
     try:
-        return svc.create_customer(req.model_dump(), actor=current_user.username, pharmacy_id=p_id)
+        return svc.create_customer(
+            req.model_dump(),
+            actor=current_user.username,
+            pharmacy_id=p_id,
+            include_clinical=include_clinical,
+        )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 

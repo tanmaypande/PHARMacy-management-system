@@ -55,6 +55,16 @@ class PurchaseOrder(Base):
         default=Decimal("0.00"),
         nullable=False
     )
+    payment_status: Mapped[str] = mapped_column(
+        String(20),
+        default="Unpaid",
+        nullable=False
+    )
+    amount_paid: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2),
+        default=Decimal("0.00"),
+        nullable=False
+    )
     notes: Mapped[Optional[str]] = mapped_column(
         Text,
         nullable=True

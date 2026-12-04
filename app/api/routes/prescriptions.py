@@ -16,6 +16,14 @@ class PrescriptionCreateRequest(BaseModel):
     doctor_license: Optional[str] = None
     prescription_date: Optional[str] = None
     diagnosis: Optional[str] = None
+    medicine_name: Optional[str] = None
+    strength: Optional[str] = None
+    dosage_instructions: Optional[str] = None
+    frequency: Optional[str] = None
+    duration: Optional[str] = None
+    quantity_prescribed: Optional[int] = None
+    refills_allowed: int = 0
+    expiry_date: Optional[str] = None
     notes: Optional[str] = None
 
 

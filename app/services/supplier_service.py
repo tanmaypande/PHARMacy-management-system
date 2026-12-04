@@ -26,6 +26,8 @@ class SupplierService:
                 "phone": s.phone,
                 "email": s.email,
                 "address": s.address,
+                "gstin": getattr(s, "gstin", None),
+                "drug_license_number": getattr(s, "drug_license_number", None),
                 "is_active": s.is_active,
                 "created_at": s.created_at.isoformat()
             }
@@ -51,6 +53,8 @@ class SupplierService:
             phone=data.get("phone"),
             email=data.get("email"),
             address=data.get("address"),
+            gstin=(data.get("gstin") or "").strip() or None,
+            drug_license_number=(data.get("drug_license_number") or "").strip() or None,
             is_active=data.get("is_active", True)
         )
         created = self.repo.create(supplier)
@@ -69,6 +73,8 @@ class SupplierService:
             "phone": created.phone,
             "email": created.email,
             "address": created.address,
+            "gstin": created.gstin,
+            "drug_license_number": created.drug_license_number,
             "is_active": created.is_active
         }
 
@@ -100,6 +106,10 @@ class SupplierService:
             s.email = data["email"]
         if "address" in data:
             s.address = data["address"]
+        if "gstin" in data:
+            s.gstin = (data["gstin"] or "").strip() or None
+        if "drug_license_number" in data:
+            s.drug_license_number = (data["drug_license_number"] or "").strip() or None
         if "is_active" in data:
             s.is_active = bool(data["is_active"])
 
@@ -119,7 +129,75 @@ class SupplierService:
             "phone": updated.phone,
             "email": updated.email,
             "address": updated.address,
+            "gstin": updated.gstin,
+            "drug_license_number": updated.drug_license_number,
             "is_active": updated.is_active
+        }
+
+    def get_supplier_ledger(
+        self,
+        supplier_id: str,
+        pharmacy_id: Optional[uuid.UUID] = None,
+    ) -> Dict[str, Any]:
+        from decimal import Decimal
+        from app.models.purchase import Purchase
+        from app.models.purchase_order import PurchaseOrder
+
+        s = self.repo.get_by_id(uuid.UUID(supplier_id))
+        if not s:
+            raise ValueError("Supplier not found.")
+        if pharmacy_id is not None and s.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied: supplier belongs to a different pharmacy.")
+
+        purchases = (
+            self.db.query(Purchase)
+            .filter(Purchase.supplier_id == s.id)
+            .order_by(Purchase.purchase_date.desc())
+            .all()
+        )
+        pos = (
+            self.db.query(PurchaseOrder)
+            .filter(PurchaseOrder.supplier_id == s.id)
+            .order_by(PurchaseOrder.order_date.desc())
+            .all()
+        )
+        total_billed = sum((p.total_amount for p in purchases), Decimal("0.00"))
+        total_paid = sum(((getattr(p, "amount_paid", None) or Decimal("0.00")) for p in purchases), Decimal("0.00"))
+        balance_due = max(Decimal("0.00"), total_billed - total_paid)
+
+        return {
+            "supplier_id": str(s.id),
+            "supplier_name": s.name,
+            "gstin": getattr(s, "gstin", None),
+            "drug_license_number": getattr(s, "drug_license_number", None),
+            "total_purchases_count": len(purchases),
+            "total_pos_count": len(pos),
+            "total_billed": float(total_billed),
+            "total_paid": float(total_paid),
+            "balance_due": float(balance_due),
+            "purchases": [
+                {
+                    "id": str(p.id),
+                    "invoice_number": p.invoice_number,
+                    "purchase_date": p.purchase_date.isoformat(),
+                    "total_amount": float(p.total_amount),
+                    "amount_paid": float(getattr(p, "amount_paid", p.total_amount) or 0),
+                    "balance_due": float(max(Decimal("0.00"), p.total_amount - (getattr(p, "amount_paid", Decimal("0.00")) or Decimal("0.00")))),
+                    "payment_status": getattr(p, "payment_status", "Paid"),
+                }
+                for p in purchases
+            ],
+            "purchase_orders": [
+                {
+                    "id": str(po.id),
+                    "po_number": po.po_number,
+                    "order_date": po.order_date.isoformat(),
+                    "status": po.status,
+                    "total_amount": float(po.total_amount),
+                    "payment_status": getattr(po, "payment_status", "Unpaid"),
+                }
+                for po in pos
+            ],
         }
 
     def delete_supplier(

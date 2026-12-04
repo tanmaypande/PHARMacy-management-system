@@ -12,7 +12,7 @@ from app.models.user import User, UserSession
 from app.models.pharmacy import Pharmacy
 from app.repositories.user_repository import UserRepository
 from app.repositories.audit_repository import AuditRepository
-from app.core.security import hash_password, verify_password, create_access_token
+from app.core.security import hash_password, verify_password, create_access_token, needs_rehash
 
 
 class AuthService:
@@ -43,12 +43,15 @@ class AuthService:
                 "Created initial default admin account"
             )
 
-    def _serialize_user(self, user: User) -> Dict[str, Any]:
+    def _serialize_user(self, user: User, pharmacy_names: Optional[Dict[uuid.UUID, str]] = None) -> Dict[str, Any]:
         pharmacy_name = "Global System"
         if user.pharmacy_id:
-            pharm = self.db.query(Pharmacy).filter(Pharmacy.id == user.pharmacy_id).first()
-            if pharm:
-                pharmacy_name = pharm.name
+            if pharmacy_names is not None and user.pharmacy_id in pharmacy_names:
+                pharmacy_name = pharmacy_names[user.pharmacy_id]
+            else:
+                pharm = self.db.query(Pharmacy).filter(Pharmacy.id == user.pharmacy_id).first()
+                if pharm:
+                    pharmacy_name = pharm.name
         return {
             "id": str(user.id),
             "username": user.username,
@@ -81,6 +84,8 @@ class AuthService:
             if pharm and pharm.status.lower() != "active":
                 return None
 
+        if needs_rehash(user.hashed_password):
+            user.hashed_password = hash_password(password)
         user.last_login = datetime.now(timezone.utc)
         self.user_repo.update(user)
         self.audit_repo.log_action(
@@ -110,6 +115,9 @@ class AuthService:
             pharm = self.db.query(Pharmacy).filter(Pharmacy.id == user.pharmacy_id).first()
             if pharm and pharm.status.lower() != "active":
                 raise ValueError(f"Pharmacy '{pharm.name}' is currently {pharm.status}.")
+
+        if needs_rehash(user.hashed_password):
+            user.hashed_password = hash_password(password)
 
         token, jti, expires_at = create_access_token(
             user_id=str(user.id),
@@ -257,12 +265,13 @@ class AuthService:
         return self._serialize_user(created)
 
     def list_users(self, pharmacy_id: Optional[uuid.UUID] = None) -> List[Dict[str, Any]]:
-        """Lists users, strictly filtered by pharmacy_id when provided."""
+        """Lists users, strictly filtered by pharmacy_id when provided, avoiding N+1 queries."""
         query = self.db.query(User)
         if pharmacy_id is not None:
             query = query.filter(User.pharmacy_id == pharmacy_id)
         users = query.order_by(User.created_at.asc()).all()
-        return [self._serialize_user(u) for u in users]
+        pharm_map = {p.id: p.name for p in self.db.query(Pharmacy).all()}
+        return [self._serialize_user(u, pharmacy_names=pharm_map) for u in users]
 
     def admin_reset_password(
         self,

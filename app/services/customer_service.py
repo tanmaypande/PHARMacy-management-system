@@ -34,46 +34,56 @@ class CustomerService:
         return max(0, today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day)))
 
     @staticmethod
-    def _serialize(c: Customer) -> Dict[str, Any]:
+    def _serialize(
+        c: Customer,
+        include_clinical: bool = True,
+        duplicate_phone_warning: bool = False,
+    ) -> Dict[str, Any]:
         code = c.patient_code or f"PAT-{str(c.id).replace('-', '')[:6].upper()}"
         dob = c.date_of_birth
         computed_age = CustomerService._compute_age(dob, c.age)
-        return {
+        data = {
             "id": str(c.id),
             "patient_code": code,
             "name": c.name,
             "phone": c.phone,
             "email": c.email,
             "address": c.address,
-            "date_of_birth": dob.isoformat() if dob else None,
+            "date_of_birth": dob.isoformat() if (dob and include_clinical) else None,
             "age": computed_age,
             "gender": c.gender,
-            "emergency_contact": c.emergency_contact,
-            "medical_history": c.medical_history,
-            "allergies": c.allergies,
+            "emergency_contact": c.emergency_contact if include_clinical else None,
+            "medical_history": c.medical_history if include_clinical else None,
+            "allergies": c.allergies if include_clinical else None,
+            "clinical_restricted": not include_clinical,
             "is_active": bool(getattr(c, "is_active", True)),
             "loyalty_points": getattr(c, "loyalty_points", 0) or 0,
             "created_at": c.created_at.isoformat() if c.created_at else None,
         }
+        if duplicate_phone_warning:
+            data["duplicate_phone_warning"] = True
+        return data
 
     def list_customers(
         self,
         search: Optional[str] = None,
         pharmacy_id: Optional[uuid.UUID] = None,
         include_inactive: bool = False,
+        include_clinical: bool = True,
     ) -> List[Dict[str, Any]]:
         customers = self.repo.list_customers(
             search=search,
             pharmacy_id=pharmacy_id,
             include_inactive=include_inactive,
         )
-        return [self._serialize(c) for c in customers]
+        return [self._serialize(c, include_clinical=include_clinical) for c in customers]
 
     def create_customer(
         self,
         data: Dict[str, Any],
         actor: str = "system",
-        pharmacy_id: Optional[uuid.UUID] = None
+        pharmacy_id: Optional[uuid.UUID] = None,
+        include_clinical: bool = True,
     ) -> Dict[str, Any]:
         name = (data.get("name") or "").strip()
         if not name:
@@ -82,20 +92,24 @@ class CustomerService:
         dob = self._parse_dob(data.get("date_of_birth"))
         age = self._compute_age(dob, data.get("age"))
         patient_code = (data.get("patient_code") or "").strip() or f"PAT-{date.today().year}-{uuid.uuid4().hex[:4].upper()}"
+        phone_val = data.get("phone").strip() if data.get("phone") and str(data.get("phone")).strip() else None
+        dup_warn = False
+        if phone_val:
+            dup_warn = self.repo.get_by_phone(phone_val, pharmacy_id=pharmacy_id) is not None
 
         customer = Customer(
             pharmacy_id=pharmacy_id,
             patient_code=patient_code,
             name=name,
-            phone=data.get("phone"),
+            phone=phone_val,
             email=data.get("email"),
             address=data.get("address"),
-            date_of_birth=dob,
+            date_of_birth=dob if include_clinical else None,
             age=age,
             gender=data.get("gender"),
-            emergency_contact=data.get("emergency_contact"),
-            medical_history=data.get("medical_history"),
-            allergies=data.get("allergies"),
+            emergency_contact=data.get("emergency_contact") if include_clinical else None,
+            medical_history=data.get("medical_history") if include_clinical else None,
+            allergies=data.get("allergies") if include_clinical else None,
             is_active=data.get("is_active", True) if data.get("is_active") is not None else True,
         )
         created = self.repo.create(customer)
@@ -107,7 +121,7 @@ class CustomerService:
             f"Enrolled patient {created.name} ({created.patient_code})",
             pharmacy_id=pharmacy_id
         )
-        return self._serialize(created)
+        return self._serialize(created, include_clinical=include_clinical, duplicate_phone_warning=dup_warn)
 
     def update_customer(
         self,
@@ -174,6 +188,7 @@ class CustomerService:
         self,
         customer_id: str,
         pharmacy_id: Optional[uuid.UUID] = None,
+        include_clinical: bool = True,
     ) -> Dict[str, Any]:
         c = self.repo.get_by_id(uuid.UUID(customer_id))
         if not c:
@@ -246,28 +261,33 @@ class CustomerService:
                 "items": s_items,
             })
 
-        prescriptions = [
-            {
-                "id": str(r.id),
-                "prescription_number": r.prescription_number or f"RX-{str(r.id)[:6].upper()}",
-                "doctor_name": r.doctor_name,
-                "doctor_license": r.doctor_license or "—",
-                "prescription_date": r.prescription_date.isoformat() if r.prescription_date else "",
-                "diagnosis": r.diagnosis or "—",
-                "status": r.status or "Pending",
-                "notes": r.notes or "",
-            }
-            for r in rxs
-        ]
+        prescriptions = (
+            [
+                {
+                    "id": str(r.id),
+                    "prescription_number": r.prescription_number or f"RX-{str(r.id)[:6].upper()}",
+                    "doctor_name": r.doctor_name,
+                    "doctor_license": r.doctor_license or "—",
+                    "prescription_date": r.prescription_date.isoformat() if r.prescription_date else "",
+                    "diagnosis": r.diagnosis or "—",
+                    "status": r.status or "Pending",
+                    "notes": r.notes or "",
+                }
+                for r in rxs
+            ]
+            if include_clinical
+            else []
+        )
 
         return {
-            "patient": self._serialize(c),
+            "patient": self._serialize(c, include_clinical=include_clinical),
+            "clinical_restricted": not include_clinical,
             "summary": {
                 "total_visits": len(sales),
                 "total_spent": round(total_spent, 2),
                 "total_paid": round(total_paid, 2),
                 "outstanding_balance": round(outstanding_balance, 2),
-                "prescriptions_count": len(prescriptions),
+                "prescriptions_count": len(prescriptions) if include_clinical else 0,
                 "last_visit": sales[0].created_at.isoformat() if sales else None,
             },
             "invoices": invoices,

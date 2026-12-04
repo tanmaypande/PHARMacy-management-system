@@ -2,7 +2,7 @@ import uuid
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import List, Optional, Dict, Any
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import select, func
 from fastapi import HTTPException, status
 from app.models.medicine import Medicine, Category
@@ -179,12 +179,16 @@ class InventoryService:
         sort_by: Optional[str] = None,
         alert_type: Optional[str] = None,
         category_name: Optional[str] = None,
+        include_cost: bool = True,
     ) -> List[BatchResponse]:
         if medicine_id:
             batches = self.repo.list_by_medicine(medicine_id, active_only=active_only, pharmacy_id=pharmacy_id)
         else:
             batches = self.repo.list_all(active_only=active_only, pharmacy_id=pharmacy_id)
         items = [self._to_response(b) for b in batches]
+        if not include_cost:
+            for r in items:
+                r.cost_price = Decimal("0.00")
         if category_name and category_name.lower() != "all categories":
             items = [r for r in items if (r.category_name or "").lower() == category_name.lower()]
         if alert_type:
@@ -197,12 +201,14 @@ class InventoryService:
         sort_by: Optional[str] = None,
         alert_type: Optional[str] = None,
         category_name: Optional[str] = None,
+        include_cost: bool = True,
     ) -> List[Dict[str, Any]]:
         """Unified Inventory Register: all active batches PLUS any active medicine with 0 batches."""
         batches = self.repo.list_all(active_only=True, pharmacy_id=pharmacy_id)
         rows = [
             {
                 **self._to_response(b).model_dump(mode="json"),
+                **({} if include_cost else {"cost_price": "0.00"}),
                 "has_batch": True,
                 "unit_of_measurement": b.medicine.unit_of_measurement if b.medicine else "Units",
             }
@@ -703,9 +709,20 @@ class InventoryService:
         from app.repositories.stock_movement_repository import StockMovementRepository
         stock_repo = StockMovementRepository(self.db)
         movements = stock_repo.list_movements(pharmacy_id=pharmacy_id, batch_id=batch_id, limit=limit)
+        batch_ids = {m.batch_id for m in movements if m.batch_id}
+        batch_map: Dict[uuid.UUID, MedicineBatch] = {}
+        if batch_ids:
+            preloaded = (
+                self.db.query(MedicineBatch)
+                .options(joinedload(MedicineBatch.medicine), joinedload(MedicineBatch.supplier))
+                .filter(MedicineBatch.id.in_(list(batch_ids)))
+                .all()
+            )
+            batch_map = {b.id: b for b in preloaded}
+
         result = []
         for m in movements:
-            batch = self.repo.get_by_id(m.batch_id)
+            batch = batch_map.get(m.batch_id)
             med_name = batch.medicine.name if batch and batch.medicine else "Medicine Batch"
             batch_num = batch.batch_number if batch else "LOT"
             result.append({

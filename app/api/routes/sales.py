@@ -1,6 +1,7 @@
 import uuid
-from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from typing import List, Optional, Dict, Any
+from fastapi import APIRouter, Depends, HTTPException, Query, status, Body
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -175,25 +176,75 @@ def get_sale_by_invoice(
     return sale
 
 
-@router.post(
-    "/{sale_id}/return",
-    summary="Process customer return / refund",
-    description="Restores batch inventory units and marks invoice as REFUNDED."
-)
-def return_sale(
-    sale_id: uuid.UUID,
-    reason: Optional[str] = "Customer Return",
-    current_user: User = Depends(require_permission("sales:return")),
+class ReturnRequestBody(BaseModel):
+    reason: Optional[str] = "Customer Return"
+    refund_method: Optional[str] = "Cash"
+    items: Optional[List[Dict[str, Any]]] = None
+
+
+class InspectReturnBody(BaseModel):
+    decision: str
+    notes: str = "Inspected package seal and expiry"
+
+
+@router.get("/returns/quarantine")
+def list_quarantined_returns(
+    status_filter: Optional[str] = Query(None),
+    current_user: User = Depends(require_roles("super_admin", "owner", "pharmacist", "inventory_manager")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    return BillingService.list_quarantined_returns(db, pharmacy_id=p_id, status_filter=status_filter)
+
+
+@router.post("/returns/{return_item_id}/inspect")
+def inspect_returned_item(
+    return_item_id: uuid.UUID,
+    req: InspectReturnBody,
+    current_user: User = Depends(require_roles("super_admin", "owner", "pharmacist", "inventory_manager")),
     db: Session = Depends(get_db)
 ):
     p_id = resolve_tenant_pharmacy_id(current_user)
     try:
+        return BillingService.inspect_returned_item(
+            db,
+            return_item_id=return_item_id,
+            decision=req.decision,
+            notes=req.notes,
+            actor=current_user.username,
+            pharmacy_id=p_id,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.post(
+    "/{sale_id}/return",
+    summary="Process customer return / refund into quarantine",
+    description="Records return & refund without automatically restocking saleable stock until inspected."
+)
+def return_sale(
+    sale_id: uuid.UUID,
+    reason: Optional[str] = "Customer Return",
+    req: Optional[ReturnRequestBody] = Body(None),
+    current_user: User = Depends(require_permission("sales:return")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    eff_reason = (req.reason if req and req.reason else reason) or "Customer Return"
+    eff_method = (req.refund_method if req and req.refund_method else "Cash")
+    eff_items = req.items if req else None
+    try:
         return BillingService.process_return(
             db,
             sale_id=sale_id,
-            reason=reason or "Customer Return",
+            reason=eff_reason,
             actor=current_user.username,
-            pharmacy_id=p_id
+            pharmacy_id=p_id,
+            refund_method=eff_method,
+            return_items=eff_items,
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))

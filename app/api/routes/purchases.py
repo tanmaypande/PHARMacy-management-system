@@ -23,7 +23,13 @@ class PurchaseCreatePayload(BaseModel):
     supplier_id: str
     invoice_number: Optional[str] = None
     notes: Optional[str] = None
+    payment_status: Optional[str] = None
+    amount_paid: Optional[float] = None
     items: List[PurchaseItemPayload]
+
+
+class PurchasePaymentPayload(BaseModel):
+    amount: float
 
 
 @router.get("")
@@ -46,6 +52,23 @@ def create_purchase(
     svc = PurchaseService(db)
     try:
         return svc.create_purchase(req.model_dump(), actor=current_user.username, pharmacy_id=p_id)
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.post("/{purchase_id}/payment")
+def record_purchase_payment(
+    purchase_id: str,
+    req: PurchasePaymentPayload,
+    current_user: User = Depends(require_permission("purchases:write")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    svc = PurchaseService(db)
+    try:
+        return svc.record_payment(purchase_id, req.amount, actor=current_user.username, pharmacy_id=p_id)
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except ValueError as e:

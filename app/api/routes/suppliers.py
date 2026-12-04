@@ -16,6 +16,8 @@ class SupplierCreateRequest(BaseModel):
     phone: Optional[str] = None
     email: Optional[str] = None
     address: Optional[str] = None
+    gstin: Optional[str] = None
+    drug_license_number: Optional[str] = None
     is_active: bool = True
 
 
@@ -72,6 +74,22 @@ def delete_supplier(
     try:
         svc.delete_supplier(supplier_id, actor=current_user.username, pharmacy_id=p_id)
         return {"status": "success", "message": "Supplier deleted"}
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.get("/{supplier_id}/ledger")
+def get_supplier_ledger(
+    supplier_id: str,
+    current_user: User = Depends(require_permission("suppliers:read")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    svc = SupplierService(db)
+    try:
+        return svc.get_supplier_ledger(supplier_id, pharmacy_id=p_id)
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except ValueError as e:

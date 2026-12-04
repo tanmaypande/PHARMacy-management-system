@@ -889,6 +889,7 @@ class BillingView(ctk.CTkFrame):
         self.tabview.pack(fill="both", expand=True, padx=20, pady=(0, 14))
         self.tab_pos = self.tabview.add("POS Counter Checkout")
         self.tab_history = self.tabview.add("Billing History & Invoices")
+        self.tab_quarantine = self.tabview.add("Return Quarantine")
 
         # Tab 1: Full Commercial POS Checkout
         self.tab_pos.grid_rowconfigure(0, weight=1)
@@ -982,6 +983,40 @@ class BillingView(ctk.CTkFrame):
         )
         self.table.pack(fill="both", expand=True, padx=12, pady=(0, 12))
 
+        # Tab 3: Return Quarantine & Inspection (Pharmacist / Inventory Manager / Owner)
+        q_hdr = ctk.CTkFrame(self.tab_quarantine, fg_color="transparent")
+        q_hdr.pack(fill="x", padx=12, pady=(8, 6))
+        self.lbl_quarantine_info = ctk.CTkLabel(
+            q_hdr,
+            text="Returned items stay in Quarantine until a Pharmacist or Inventory Manager verifies seal & expiry.",
+            font=accessibility_manager.get_font(12),
+            text_color=Theme.TEXT_MUTED,
+        )
+        self.lbl_quarantine_info.pack(side="left")
+
+        q_cols = [
+            {"key": "return_number", "title": "Return #", "weight": 2, "sortable": True},
+            {"key": "invoice_number", "title": "Invoice #", "weight": 2, "sortable": True},
+            {"key": "medicine_name", "title": "Medicine", "weight": 3, "sortable": True},
+            {"key": "batch_number", "title": "Batch", "weight": 2, "sortable": True},
+            {"key": "quantity_returned", "title": "Qty", "weight": 1, "sortable": True},
+            {"key": "refund_method", "title": "Refund Via", "weight": 1, "sortable": True},
+            {"key": "reason", "title": "Reason", "weight": 2},
+            {"key": "inspection_status", "title": "Status", "weight": 2, "formatter": self._format_status},
+        ]
+        q_actions = [
+            {"icon": "✓ Restock", "width": 84, "command": lambda r: self._inspect_return(r, "restock")},
+            {"icon": "✕ Dispose", "width": 82, "command": lambda r: self._inspect_return(r, "dispose")},
+        ]
+        self.quarantine_table = DataTable(
+            self.tab_quarantine,
+            columns=q_cols,
+            data=[],
+            actions=q_actions,
+            page_size=10,
+        )
+        self.quarantine_table.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+
     def _on_pos_sale_saved(self, created_sale: Dict[str, Any]):
         self._load_data()
         CustomerReceiptModal(self.winfo_toplevel(), created_sale)
@@ -1040,7 +1075,12 @@ class BillingView(ctk.CTkFrame):
                 next_inv = (self.api_client.get_next_invoice_number() or {}).get("invoice_number")
             except Exception:
                 next_inv = None
-            return sales, summary, batches, customers, next_inv
+            quarantine = []
+            try:
+                quarantine = self.api_client.list_quarantined_returns()
+            except Exception:
+                quarantine = []
+            return sales, summary, batches, customers, next_inv, quarantine
 
         run_in_background(
             _fetch,
@@ -1051,9 +1091,21 @@ class BillingView(ctk.CTkFrame):
 
     def _on_data_loaded(self, result_tuple):
         self._is_loading = False
-        sales_list, summary, batches, customers, next_inv = result_tuple
+        sales_list, summary, batches, customers, next_inv, quarantine = result_tuple
         self.raw_sales = sales_list or []
         self.pos_panel.set_catalog_and_customers(batches or [], customers=customers, next_invoice=next_inv)
+        if hasattr(self, "quarantine_table"):
+            self.quarantine_table.set_data(quarantine or [])
+            if quarantine:
+                self.lbl_quarantine_info.configure(
+                    text=f"{len(quarantine)} returned item(s) awaiting Pharmacist / Inventory Manager inspection.",
+                    text_color=Theme.WARNING_TEXT,
+                )
+            else:
+                self.lbl_quarantine_info.configure(
+                    text="No returned items waiting in quarantine.",
+                    text_color=Theme.TEXT_MUTED,
+                )
 
         summary = summary or {}
         rev = summary.get("today_revenue") if summary.get("today_revenue") is not None else summary.get("gross_revenue", 0.0)
@@ -1131,11 +1183,43 @@ class BillingView(ctk.CTkFrame):
 
         ConfirmDialog(
             self.winfo_toplevel(),
-            title="Authorize Sale Return",
-            message=f"Authorize return and stock restoration for invoice {inv}?\nAmount to refund: ₹{float(sale_dict.get('total_amount', 0)):.2f}",
-            confirm_text="Refund & Restore Stock",
+            title="Authorize Sale Return (Quarantine)",
+            message=f"Issue refund for invoice {inv} and move returned units to Quarantine for inspection?\nAmount to refund: ₹{float(sale_dict.get('total_amount', 0)):.2f}",
+            confirm_text="Refund to Quarantine",
             is_destructive=True,
             on_confirm=_do_return
+        )
+
+    def _inspect_return(self, item_dict: Dict[str, Any], decision: str):
+        from app.ui.components.dialogs import ConfirmDialog
+        med = item_dict.get("medicine_name", "Item")
+        qty = item_dict.get("quantity_returned", 0)
+        verb = "Restock into saleable inventory" if decision == "restock" else "Dispose as damaged/unfit"
+
+        def _do_inspect():
+            def _api():
+                return self.api_client.inspect_returned_item(
+                    item_dict["return_item_id"],
+                    decision=decision,
+                    notes=f"Inspected via POS Quarantine: {decision}",
+                )
+            run_in_background(
+                _api,
+                on_success=lambda res: (
+                    self.lbl_count.configure(text=res.get("message", "Inspection recorded."), text_color=Theme.SUCCESS_TEXT),
+                    self._load_data(),
+                ),
+                on_error=lambda err: self.lbl_count.configure(text=f"Inspection blocked: {err}", text_color=Theme.DANGER_TEXT),
+                widget=self,
+            )
+
+        ConfirmDialog(
+            self.winfo_toplevel(),
+            title="Quarantine Inspection",
+            message=f"{verb} for {qty} unit(s) of {med} (Batch {item_dict.get('batch_number', '')})?",
+            confirm_text="Confirm Restock" if decision == "restock" else "Confirm Disposal",
+            is_destructive=(decision != "restock"),
+            on_confirm=_do_inspect,
         )
 
     def _open_new_bill_modal(self):

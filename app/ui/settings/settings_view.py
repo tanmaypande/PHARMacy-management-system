@@ -280,6 +280,16 @@ class SettingsView(ctk.CTkFrame):
         )
         self.btn_backup.pack(side="left", padx=(0, 10))
 
+        self.btn_verify_backup = ctk.CTkButton(
+            b_box,
+            text="✓ Verify Latest Backup",
+            height=36,
+            fg_color=Theme.SECONDARY,
+            text_color=Theme.SECONDARY_TEXT,
+            command=self._verify_latest_backup
+        )
+        self.btn_verify_backup.pack(side="left", padx=(0, 10))
+
         self.lbl_backup_status = ctk.CTkLabel(
             b_box,
             text="Status: Ready",
@@ -387,9 +397,41 @@ class SettingsView(ctk.CTkFrame):
 
         def _on_done(res):
             self.btn_backup.configure(state="normal", text="⚡ Create Instant Database Backup")
-            self.lbl_backup_status.configure(text=f"Backup Saved: {res.get('file_path')}")
+            rows_txt = f" ({res.get('total_rows')} rows)" if res.get("total_rows") is not None else ""
+            self.lbl_backup_status.configure(
+                text=f"Backup Saved: {res.get('file_path')}{rows_txt}",
+                text_color=Theme.SUCCESS_TEXT,
+            )
 
-        run_in_background(_do, on_success=_on_done)
+        def _on_err(err):
+            self.btn_backup.configure(state="normal", text="⚡ Create Instant Database Backup")
+            self.lbl_backup_status.configure(text=f"Backup failed: {err}", text_color=Theme.DANGER_TEXT)
+
+        run_in_background(_do, on_success=_on_done, on_error=_on_err)
+
+    def _verify_latest_backup(self):
+        from app.ui.common.async_task import run_in_background
+        self.btn_verify_backup.configure(state="disabled", text="Checking...")
+
+        def _do():
+            backups = self.api_client.list_backups()
+            if not backups:
+                raise RuntimeError("No backup files found yet. Create a backup first.")
+            latest = backups[0]["filename"]
+            return self.api_client.restore_backup(latest, apply_restore=False)
+
+        def _done(res):
+            self.btn_verify_backup.configure(state="normal", text="✓ Verify Latest Backup")
+            self.lbl_backup_status.configure(
+                text=f"Verified OK: {res.get('filename')} ({sum((res.get('snapshot_row_counts') or {}).values())} snapshot rows)",
+                text_color=Theme.SUCCESS_TEXT,
+            )
+
+        def _err(err):
+            self.btn_verify_backup.configure(state="normal", text="✓ Verify Latest Backup")
+            self.lbl_backup_status.configure(text=f"Verify error: {err}", text_color=Theme.DANGER_TEXT)
+
+        run_in_background(_do, on_success=_done, on_error=_err)
 
     def _on_slider_change(self, val: float):
         pct = int(round(val * 100))

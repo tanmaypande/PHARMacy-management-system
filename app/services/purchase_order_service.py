@@ -1,7 +1,8 @@
 import uuid
 from typing import Dict, Any, List, Optional
-from datetime import datetime, timezone
+from datetime import datetime, timezone, date
 from decimal import Decimal
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.models.purchase_order import PurchaseOrder, PurchaseOrderItem
 from app.models.batch import MedicineBatch
@@ -205,63 +206,126 @@ class PurchaseOrderService:
         actor_username: str = "inventory",
         pharmacy_id: Optional[uuid.UUID] = None
     ) -> Dict[str, Any]:
-        po = self.po_repo.get_by_id(uuid.UUID(po_id))
+        po = self.db.execute(
+            select(PurchaseOrder)
+            .where(PurchaseOrder.id == uuid.UUID(po_id))
+            .with_for_update()
+        ).scalar_one_or_none()
         if not po:
             raise ValueError("Purchase Order not found.")
         if pharmacy_id is not None and po.pharmacy_id != pharmacy_id:
             raise PermissionError("Access denied: purchase order belongs to a different pharmacy.")
+        if po.status in ("Received", "Cancelled", "Rejected"):
+            raise ValueError(f"Purchase Order {po.po_number} is already '{po.status}' and cannot be received again.")
+        if not received_batches:
+            raise ValueError("At least one received batch line is required.")
 
         resolved_p_id = pharmacy_id or po.pharmacy_id
-        for b_info in received_batches:
-            med_id = uuid.UUID(b_info["medicine_id"])
-            batch_num = b_info.get("batch_number", f"LOT-{datetime.now(timezone.utc).strftime('%m%d%H%M')}")
+        today = date.today()
+        supp = self.db.query(Supplier).filter(Supplier.id == po.supplier_id).first()
+        supp_name = supp.name if supp else None
+
+        # Pre-validate ALL batches before mutating any database state (all-or-nothing atomicity)
+        validated_rows: List[Dict[str, Any]] = []
+        for idx, b_info in enumerate(received_batches, 1):
+            med_id = uuid.UUID(str(b_info["medicine_id"]))
+            med = self.db.get(Medicine, med_id)
+            if not med:
+                raise ValueError(f"Line {idx}: Medicine {med_id} not found.")
+            if resolved_p_id is not None and med.pharmacy_id != resolved_p_id:
+                raise PermissionError(f"Line {idx}: Access denied for medicine outside your pharmacy.")
             qty = int(b_info["quantity"])
+            if qty <= 0:
+                raise ValueError(f"Line {idx}: Received quantity for {med.name} must be greater than zero.")
             cost = Decimal(str(b_info.get("cost_price", 10.00)))
             selling = Decimal(str(b_info.get("selling_price", cost * Decimal("1.25"))))
-            exp_date = datetime.strptime(b_info.get("expiry_date", "2027-12-31"), "%Y-%m-%d").date()
+            if cost < 0 or selling < 0:
+                raise ValueError(f"Line {idx}: Prices for {med.name} cannot be negative.")
+            exp_date = datetime.strptime(b_info.get("expiry_date") or "2027-12-31", "%Y-%m-%d").date()
+            if exp_date <= today:
+                raise ValueError(
+                    f"Line {idx}: Expired consignment rejected! '{med.name}' expiry {exp_date} must be in the future."
+                )
+            batch_num = (b_info.get("batch_number") or f"LOT-{datetime.now(timezone.utc).strftime('%m%d%H%M')}").strip()
+            validated_rows.append({
+                "med_id": med_id,
+                "med_name": med.name,
+                "batch_num": batch_num,
+                "qty": qty,
+                "cost": cost,
+                "selling": selling,
+                "exp_date": exp_date,
+            })
 
-            batch = (
-                self.db.query(MedicineBatch)
-                .filter(MedicineBatch.medicine_id == med_id, MedicineBatch.batch_number == batch_num)
-                .first()
-            )
+        po_item_by_med = {item.medicine_id: item for item in po.items}
+
+        # Execute inside single ACID transaction (auto_commit=False on movement logging)
+        for row in validated_rows:
+            batch = self.db.execute(
+                select(MedicineBatch)
+                .where(
+                    MedicineBatch.medicine_id == row["med_id"],
+                    MedicineBatch.batch_number == row["batch_num"],
+                    MedicineBatch.pharmacy_id == resolved_p_id,
+                )
+                .with_for_update()
+            ).scalar_one_or_none()
+
             if batch:
-                batch.quantity += qty
-                self.db.commit()
+                prev_qty = batch.quantity
+                batch.quantity += row["qty"]
+                batch.cost_price = row["cost"]
+                batch.selling_price = row["selling"]
+                batch.expiry_date = row["exp_date"]
+                batch.is_active = True
+                self.db.add(batch)
             else:
+                prev_qty = 0
                 batch = MedicineBatch(
                     pharmacy_id=resolved_p_id,
-                    medicine_id=med_id,
-                    batch_number=batch_num,
-                    quantity=qty,
-                    cost_price=cost,
-                    selling_price=selling,
-                    expiry_date=exp_date,
-                    supplier_id=po.supplier_id
+                    medicine_id=row["med_id"],
+                    batch_number=row["batch_num"],
+                    quantity=row["qty"],
+                    cost_price=row["cost"],
+                    selling_price=row["selling"],
+                    expiry_date=row["exp_date"],
+                    supplier_id=po.supplier_id,
+                    purchase_reference=po.po_number,
+                    stock_entry_date=today,
+                    is_active=True,
                 )
                 self.db.add(batch)
-                self.db.commit()
-                self.db.refresh(batch)
+                self.db.flush()
+
+            if row["med_id"] in po_item_by_med:
+                po_item_by_med[row["med_id"]].quantity_received += row["qty"]
+                self.db.add(po_item_by_med[row["med_id"]])
 
             self.stock_repo.record_movement(
                 batch_id=batch.id,
                 movement_type="PURCHASE",
-                quantity_change=qty,
+                quantity_change=row["qty"],
+                previous_quantity=prev_qty,
                 balance_after=batch.quantity,
+                batch_number=batch.batch_number,
+                supplier_name=supp_name,
+                reference_number=po.po_number,
                 reason=f"Received against wholesale {po.po_number}",
                 performed_by=actor_username,
-                pharmacy_id=resolved_p_id
+                pharmacy_id=resolved_p_id,
+                auto_commit=False,
             )
 
         po.status = "Received"
-        self.po_repo.update(po)
+        self.db.add(po)
+        self.db.commit()
 
         self.audit_repo.log_action(
             actor_username,
             "RECEIVE_PO_GOODS",
             "PurchaseOrder",
             str(po.id),
-            f"Received stock delivery for {po.po_number}. Inventory replenished.",
+            f"Received stock delivery for {po.po_number}. Inventory replenished atomically.",
             pharmacy_id=resolved_p_id
         )
         return {

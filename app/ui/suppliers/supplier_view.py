@@ -23,7 +23,7 @@ class SupplierModal(ctk.CTkToplevel):
         self.on_success = on_success
 
         self.title("Edit Supplier" if supplier else "Register New Supplier")
-        self.geometry("480x480")
+        self.geometry("500x560")
         self.resizable(False, False)
         Theme.style_modal(self)
         self.grab_set()
@@ -86,10 +86,29 @@ class SupplierModal(ctk.CTkToplevel):
 
         # Address
         ctk.CTkLabel(container, text="Warehouse / Depot Address", font=accessibility_manager.get_font(12)).pack(anchor="w")
-        self.entry_addr = ctk.CTkEntry(container, placeholder_text="e.g. Plot 42, Pharma Industrial Estate", height=36)
-        self.entry_addr.pack(fill="x", pady=(2, 14))
+        self.entry_addr = ctk.CTkEntry(container, placeholder_text="e.g. Plot 42, Pharma Industrial Estate", height=36, **Theme.input_style())
+        self.entry_addr.pack(fill="x", pady=(2, 8))
         if self.supplier and self.supplier.get("address"):
             self.entry_addr.insert(0, self.supplier["address"])
+
+        # GSTIN & Drug License #
+        reg_row = ctk.CTkFrame(container, fg_color="transparent")
+        reg_row.pack(fill="x", pady=(0, 10))
+        g1 = ctk.CTkFrame(reg_row, fg_color="transparent")
+        g1.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        ctk.CTkLabel(g1, text="GSTIN", font=accessibility_manager.get_font(12)).pack(anchor="w")
+        self.entry_gstin = ctk.CTkEntry(g1, placeholder_text="e.g. 27ABCDE1234F1Z5", height=36, **Theme.input_style())
+        self.entry_gstin.pack(fill="x", pady=(2, 0))
+        if self.supplier and self.supplier.get("gstin"):
+            self.entry_gstin.insert(0, self.supplier["gstin"])
+
+        g2 = ctk.CTkFrame(reg_row, fg_color="transparent")
+        g2.pack(side="right", fill="x", expand=True, padx=(6, 0))
+        ctk.CTkLabel(g2, text="Wholesale Drug License #", font=accessibility_manager.get_font(12)).pack(anchor="w")
+        self.entry_dl = ctk.CTkEntry(g2, placeholder_text="e.g. DL-20B-2026-091", height=36, **Theme.input_style())
+        self.entry_dl.pack(fill="x", pady=(2, 0))
+        if self.supplier and self.supplier.get("drug_license_number"):
+            self.entry_dl.insert(0, self.supplier["drug_license_number"])
 
         self.lbl_err = ctk.CTkLabel(container, text="", text_color=Theme.DANGER_TEXT, font=accessibility_manager.get_font(11))
         self.lbl_err.pack(anchor="w", pady=(0, 8))
@@ -127,6 +146,8 @@ class SupplierModal(ctk.CTkToplevel):
             "phone": self.entry_phone.get().strip() or None,
             "email": self.entry_email.get().strip() or None,
             "address": self.entry_addr.get().strip() or None,
+            "gstin": self.entry_gstin.get().strip() or None,
+            "drug_license_number": self.entry_dl.get().strip() or None,
             "is_active": True
         }
 
@@ -207,6 +228,7 @@ class SupplierView(ctk.CTkFrame):
         ]
         actions = [
             {"icon": "View", "width": 52, "command": lambda r: self._view_supplier(r["_raw"])},
+            {"icon": "Ledger", "width": 62, "command": lambda r: self._view_ledger(r["_raw"])},
             {"icon": "Edit", "width": 50, "command": lambda r: self._open_edit_modal(r["_raw"])},
             {"icon": "Delete", "width": 58, "fg_color": Theme.DANGER_BG, "hover_color": "#FCA5A5", "text_color": Theme.DANGER_TEXT, "command": lambda r: self._delete_supplier(r["_raw"])},
         ]
@@ -272,9 +294,40 @@ class SupplierView(ctk.CTkFrame):
                 "Phone": supplier.get("phone") or "—",
                 "Email": supplier.get("email") or "—",
                 "Address": supplier.get("address") or "—",
+                "GSTIN": supplier.get("gstin") or "—",
+                "Drug License #": supplier.get("drug_license_number") or "—",
                 "Status": "Active" if supplier.get("is_active", True) else "Inactive",
                 "Supplier ID": supplier.get("id"),
             }
+        )
+
+    def _view_ledger(self, supplier):
+        def _fetch():
+            return self.api_client.get_supplier_ledger(supplier["id"])
+
+        def _show(ledger):
+            data = {
+                "Supplier": ledger.get("supplier_name"),
+                "GSTIN": ledger.get("gstin") or "—",
+                "Drug License #": ledger.get("drug_license_number") or "—",
+                "Inbound Invoices": str(ledger.get("total_purchases_count", 0)),
+                "Wholesale POs": str(ledger.get("total_pos_count", 0)),
+                "Total Billed": f"₹{float(ledger.get('total_billed', 0)):,.2f}",
+                "Total Paid": f"₹{float(ledger.get('total_paid', 0)):,.2f}",
+                "Outstanding Balance Due": f"₹{float(ledger.get('balance_due', 0)):,.2f}",
+            }
+            DetailModal(
+                self.winfo_toplevel(),
+                title=f"Accounts Payable Ledger — {supplier.get('name')}",
+                subtitle="Purchase summary & supplier outstanding balance",
+                data_dict=data,
+            )
+
+        run_in_background(
+            _fetch,
+            on_success=_show,
+            on_error=lambda err: self.lbl_count.configure(text=f"Ledger error: {err}", text_color=Theme.DANGER_TEXT),
+            widget=self,
         )
 
     def _open_add_modal(self):

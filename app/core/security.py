@@ -3,6 +3,8 @@ Security primitives for MediCare Pharmacy Management System.
 Handles password hashing/verification and JWT token issuance/validation.
 """
 import hashlib
+import hmac
+import os
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, Optional, Tuple
@@ -10,18 +12,38 @@ from jose import JWTError, jwt
 from app.core.config import settings
 
 _LEGACY_SALT = "medicare_pms_salt_tqm_2026"
+_PBKDF2_ITERATIONS = 310_000
 
 
 def hash_password(password: str) -> str:
-    """Secure salted SHA-256 hash compatible with seeded stakeholder accounts."""
-    return hashlib.sha256(f"{_LEGACY_SALT}{password}".encode("utf-8")).hexdigest()
+    """Hash password with per-user random salt using PBKDF2-HMAC-SHA256."""
+    salt = os.urandom(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, _PBKDF2_ITERATIONS)
+    return f"pbkdf2_sha256${_PBKDF2_ITERATIONS}${salt.hex()}${dk.hex()}"
+
+
+def needs_rehash(hashed_password: Optional[str]) -> bool:
+    return not (hashed_password or "").startswith("pbkdf2_sha256$")
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    """Verify plain password against stored hash."""
+    """Verify plain password against PBKDF2-HMAC-SHA256 or legacy salted SHA-256 hash."""
     if not plain_password or not hashed_password:
         return False
-    return hash_password(plain_password) == hashed_password
+    if hashed_password.startswith("pbkdf2_sha256$"):
+        try:
+            _, iter_str, salt_hex, digest_hex = hashed_password.split("$", 3)
+            dk = hashlib.pbkdf2_hmac(
+                "sha256",
+                plain_password.encode("utf-8"),
+                bytes.fromhex(salt_hex),
+                int(iter_str),
+            )
+            return hmac.compare_digest(dk.hex(), digest_hex)
+        except Exception:
+            return False
+    legacy_digest = hashlib.sha256(f"{_LEGACY_SALT}{plain_password}".encode("utf-8")).hexdigest()
+    return hmac.compare_digest(legacy_digest, hashed_password)
 
 
 def create_access_token(

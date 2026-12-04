@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone, date
 from typing import Optional, TYPE_CHECKING
-from sqlalchemy import String, DateTime, Date, ForeignKey, Text
+from sqlalchemy import String, Integer, DateTime, Date, ForeignKey, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 
@@ -57,6 +57,39 @@ class Prescription(Base):
     )
     diagnosis: Mapped[Optional[str]] = mapped_column(
         String(200),
+        nullable=True
+    )
+    medicine_name: Mapped[Optional[str]] = mapped_column(
+        String(150),
+        nullable=True
+    )
+    strength: Mapped[Optional[str]] = mapped_column(
+        String(80),
+        nullable=True
+    )
+    dosage_instructions: Mapped[Optional[str]] = mapped_column(
+        String(200),
+        nullable=True
+    )
+    frequency: Mapped[Optional[str]] = mapped_column(
+        String(80),
+        nullable=True
+    )
+    duration: Mapped[Optional[str]] = mapped_column(
+        String(80),
+        nullable=True
+    )
+    quantity_prescribed: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        nullable=True
+    )
+    refills_allowed: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False
+    )
+    expiry_date: Mapped[Optional[date]] = mapped_column(
+        Date,
         nullable=True
     )
     status: Mapped[str] = mapped_column(

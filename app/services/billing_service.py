@@ -5,10 +5,11 @@ from typing import Optional, List, Dict, Any
 from sqlalchemy import select, func, desc, or_
 from sqlalchemy.orm import Session, joinedload
 
-from app.models.sale import Sale, SaleItem
+from app.models.sale import Sale, SaleItem, SalesReturn, SalesReturnItem
 from app.models.batch import MedicineBatch
 from app.models.medicine import Medicine
 from app.models.customer import Customer
+from app.repositories.stock_movement_repository import StockMovementRepository
 
 
 class BillingService:
@@ -150,6 +151,32 @@ class BillingService:
 
             if unit_price < Decimal("0"):
                 raise ValueError("Unit price cannot be negative.")
+            if medicine and getattr(medicine, "mrp", None) is not None and unit_price > medicine.mrp:
+                raise ValueError(
+                    f"MRP Ceiling Violation: Selling price ₹{unit_price:.2f} exceeds MRP ₹{medicine.mrp:.2f} for '{med_name}'."
+                )
+
+            # FEFO Check: detect if an earlier-expiring active batch with stock exists
+            earlier_batch = db.execute(
+                select(MedicineBatch.batch_number, MedicineBatch.expiry_date)
+                .where(
+                    MedicineBatch.medicine_id == batch.medicine_id,
+                    MedicineBatch.pharmacy_id == batch.pharmacy_id,
+                    MedicineBatch.is_active.is_(True),
+                    MedicineBatch.quantity > 0,
+                    MedicineBatch.expiry_date >= today,
+                    MedicineBatch.expiry_date < batch.expiry_date,
+                )
+                .order_by(MedicineBatch.expiry_date.asc())
+                .limit(1)
+            ).first()
+            fefo_note = None
+            if earlier_batch:
+                override_reason = (
+                    (item_data.get("batch_override_reason") or sale_data.get("fefo_override_reason") or "").strip()
+                    or "Manual batch selection"
+                )
+                fefo_note = f"FEFO_OVERRIDE:{med_name}({batch.batch_number}>{earlier_batch[0]}):{override_reason}"
 
             item_subtotal = (Decimal(qty) * unit_price).quantize(
                 Decimal("0.01"), rounding=ROUND_HALF_UP
@@ -171,6 +198,8 @@ class BillingService:
                 "subtotal": item_subtotal,
                 "previous_quantity": prev_qty,
                 "balance_after": batch.quantity,
+                "fefo_note": fefo_note,
+                "prescription_required": bool(medicine.prescription_required) if medicine else False,
             })
 
         discount_amount = (running_subtotal * (discount_pct / Decimal("100"))).quantize(
@@ -241,7 +270,27 @@ class BillingService:
         db.flush()
 
         from app.repositories.stock_movement_repository import StockMovementRepository
+        from app.repositories.audit_repository import AuditRepository
         stock_repo = StockMovementRepository(db)
+        audit_repo = AuditRepository(db)
+
+        # Optional prescription linking & Rx audit check
+        rx_id_raw = sale_data.get("prescription_id")
+        if rx_id_raw:
+            from app.models.prescription import Prescription
+            rx_obj = db.get(Prescription, uuid.UUID(str(rx_id_raw)))
+            if not rx_obj:
+                raise ValueError("Linked prescription not found.")
+            if inferred_pharmacy_id is not None and rx_obj.pharmacy_id != inferred_pharmacy_id:
+                raise ValueError("Access denied: prescription belongs to a different pharmacy.")
+            if rx_obj.status == "Rejected":
+                raise ValueError(f"Prescription {rx_obj.prescription_number} was Rejected and cannot be dispensed.")
+            new_sale.notes = f"{new_sale.notes or ''} [Rx:{rx_obj.prescription_number}]".strip()
+
+        rx_items = [it["medicine_name"] for it in sale_items_to_create if it.get("prescription_required")]
+        fefo_overrides = [it["fefo_note"] for it in sale_items_to_create if it.get("fefo_note")]
+        if fefo_overrides:
+            new_sale.notes = f"{new_sale.notes or ''} [{' | '.join(fefo_overrides)}]".strip()
 
         for item_dict in sale_items_to_create:
             sale_item = SaleItem(
@@ -273,6 +322,24 @@ class BillingService:
 
         db.commit()
         db.refresh(new_sale)
+        if fefo_overrides:
+            audit_repo.log_action(
+                cashier_name,
+                "FEFO_OVERRIDE",
+                "Sale",
+                str(new_sale.id),
+                f"{invoice_number}: {'; '.join(fefo_overrides)}",
+                pharmacy_id=inferred_pharmacy_id,
+            )
+        if rx_items and not rx_id_raw:
+            audit_repo.log_action(
+                cashier_name,
+                "RX_UNLINKED_WARNING",
+                "Sale",
+                str(new_sale.id),
+                f"{invoice_number}: Rx-only medicines ({', '.join(rx_items)}) billed without linked prescription_id",
+                pharmacy_id=inferred_pharmacy_id,
+            )
         return new_sale
 
     @staticmethod
@@ -455,10 +522,14 @@ class BillingService:
                 "medicine_id": str(med.id),
                 "medicine_name": med.name,
                 "generic_name": med.generic_name or "",
+                "strength": getattr(med, "strength", None) or "",
                 "medicine_code": med.medicine_code,
                 "batch_number": batch.batch_number,
                 "expiry_date": str(batch.expiry_date),
                 "selling_price": float(batch.selling_price),
+                "mrp": float(med.mrp) if getattr(med, "mrp", None) is not None else None,
+                "gst_rate": float(getattr(med, "gst_rate", 12.0) or 0),
+                "prescription_required": bool(med.prescription_required),
                 "available_quantity": batch.quantity,
             })
         return result
@@ -471,7 +542,13 @@ class BillingService:
         reason: str = "Customer Return",
         actor: str = "Pharmacist",
         pharmacy_id: Optional[uuid.UUID] = None,
+        refund_method: str = "Cash",
+        return_items: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
+        """
+        Records customer return & refund into quarantine without automatically restocking
+        saleable inventory until inspected and approved by authorized clinical staff.
+        """
         sale = cls.get_sale_by_id(db, sale_id, pharmacy_id=pharmacy_id)
         if not sale:
             raise ValueError("Sale transaction not found.")
@@ -479,26 +556,254 @@ class BillingService:
         if sale.payment_status in ("Refunded", "Cancelled"):
             raise ValueError(f"Sale {sale.invoice_number} is already {sale.payment_status}.")
 
-        for item in sale.items:
-            batch = db.execute(
-                select(MedicineBatch)
-                .where(MedicineBatch.id == item.batch_id)
-                .with_for_update()
-            ).scalar_one_or_none()
+        # Sum previously returned quantities per sale_item_id to prevent over-returns
+        existing_returns = db.execute(
+            select(SalesReturnItem.sale_item_id, func.coalesce(func.sum(SalesReturnItem.quantity_returned), 0))
+            .join(SalesReturn, SalesReturnItem.return_id == SalesReturn.id)
+            .where(SalesReturn.sale_id == sale.id)
+            .group_by(SalesReturnItem.sale_item_id)
+        ).all()
+        already_returned = {row[0]: int(row[1]) for row in existing_returns}
 
-            if batch:
-                batch.quantity += item.quantity
-                db.add(batch)
+        sale_item_map = {item.id: item for item in sale.items}
+        requested_map: Dict[uuid.UUID, int] = {}
+        if return_items:
+            for req_row in return_items:
+                sid = uuid.UUID(str(req_row["sale_item_id"]))
+                qty = int(req_row.get("quantity", 0))
+                if sid not in sale_item_map:
+                    raise ValueError(f"Sale item {sid} does not belong to invoice {sale.invoice_number}.")
+                if qty <= 0:
+                    raise ValueError("Return quantity must be greater than zero.")
+                requested_map[sid] = requested_map.get(sid, 0) + qty
+        else:
+            for item in sale.items:
+                rem = item.quantity - already_returned.get(item.id, 0)
+                if rem > 0:
+                    requested_map[item.id] = rem
 
-        sale.payment_status = "Refunded"
-        sale.notes = f"{sale.notes or ''} [RETURNED by {actor}: {reason}]".strip()
+        if not requested_map:
+            raise ValueError(f"All items in sale {sale.invoice_number} have already been returned.")
+
+        ratio_to_total = (
+            (sale.total_amount / sale.subtotal)
+            if sale.subtotal and sale.subtotal > Decimal("0.00")
+            else Decimal("1.00")
+        )
+
+        return_number = f"RET-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}-{str(uuid.uuid4())[:4].upper()}"
+        sales_return = SalesReturn(
+            pharmacy_id=sale.pharmacy_id or pharmacy_id,
+            sale_id=sale.id,
+            invoice_number=sale.invoice_number,
+            return_number=return_number,
+            refund_method=(refund_method or "Cash").strip(),
+            refund_amount=Decimal("0.00"),
+            reason=(reason or "Customer Return").strip(),
+            status="Pending Inspection",
+            processed_by=actor,
+        )
+        db.add(sales_return)
+        db.flush()
+
+        total_refund = Decimal("0.00")
+        for sid, ret_qty in requested_map.items():
+            s_item = sale_item_map[sid]
+            max_rem = s_item.quantity - already_returned.get(sid, 0)
+            if ret_qty > max_rem:
+                raise ValueError(
+                    f"Cannot return {ret_qty} units of {s_item.medicine_name}; only {max_rem} returnable."
+                )
+
+            line_net = (s_item.unit_price * Decimal(ret_qty) * ratio_to_total).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            total_refund += line_net
+            ret_item = SalesReturnItem(
+                return_id=sales_return.id,
+                sale_item_id=s_item.id,
+                batch_id=s_item.batch_id,
+                medicine_id=s_item.medicine_id,
+                medicine_name=s_item.medicine_name,
+                batch_number=s_item.batch_number,
+                quantity_returned=ret_qty,
+                unit_price=s_item.unit_price,
+                refund_subtotal=line_net,
+                inspection_status="Quarantined",
+            )
+            db.add(ret_item)
+
+        if not return_items and total_refund != sale.total_amount:
+            # Avoid rounding penny mismatch on full invoice return
+            total_refund = sale.total_amount
+
+        sales_return.refund_amount = total_refund
+
+        # Determine if invoice is now fully or partially refunded
+        all_fully_returned = all(
+            (already_returned.get(item.id, 0) + requested_map.get(item.id, 0)) >= item.quantity
+            for item in sale.items
+        )
+        sale.payment_status = "Refunded" if all_fully_returned else "Partial Refund"
+        sale.notes = f"{sale.notes or ''} [RETURN {return_number} -> QUARANTINE by {actor}: {reason}]".strip()
         db.add(sale)
         db.commit()
 
         return {
+            "return_id": str(sales_return.id),
+            "return_number": return_number,
             "sale_id": str(sale.id),
             "invoice_number": sale.invoice_number,
             "status": sale.payment_status,
-            "refund_amount": float(sale.total_amount),
-            "message": f"Successfully refunded ₹{float(sale.total_amount):.2f} and restored stock."
+            "quarantine_status": "Quarantined",
+            "refund_method": sales_return.refund_method,
+            "refund_amount": float(total_refund),
+            "message": f"Refunded ₹{float(total_refund):.2f} ({sales_return.refund_method}). Returned units placed in Quarantine pending clinical inspection.",
+        }
+
+    @classmethod
+    def list_quarantined_returns(
+        cls,
+        db: Session,
+        pharmacy_id: Optional[uuid.UUID] = None,
+        status_filter: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        stmt = (
+            select(SalesReturnItem, SalesReturn, MedicineBatch.expiry_date)
+            .join(SalesReturn, SalesReturnItem.return_id == SalesReturn.id)
+            .join(MedicineBatch, SalesReturnItem.batch_id == MedicineBatch.id)
+        )
+        if pharmacy_id is not None:
+            stmt = stmt.where(SalesReturn.pharmacy_id == pharmacy_id)
+        if status_filter:
+            stmt = stmt.where(SalesReturnItem.inspection_status == status_filter)
+        else:
+            stmt = stmt.where(SalesReturnItem.inspection_status == "Quarantined")
+
+        rows = db.execute(stmt.order_by(desc(SalesReturn.created_at))).all()
+        return [
+            {
+                "return_item_id": str(ri.id),
+                "return_id": str(sr.id),
+                "return_number": sr.return_number,
+                "sale_id": str(sr.sale_id),
+                "invoice_number": sr.invoice_number,
+                "medicine_name": ri.medicine_name,
+                "batch_number": ri.batch_number,
+                "expiry_date": exp.isoformat() if exp else None,
+                "quantity_returned": ri.quantity_returned,
+                "refund_subtotal": float(ri.refund_subtotal),
+                "refund_method": sr.refund_method,
+                "reason": sr.reason,
+                "processed_by": sr.processed_by,
+                "inspection_status": ri.inspection_status,
+                "inspection_notes": ri.inspection_notes,
+                "inspected_by": ri.inspected_by,
+                "inspected_at": ri.inspected_at.isoformat() if ri.inspected_at else None,
+                "created_at": sr.created_at.isoformat() if sr.created_at else None,
+            }
+            for ri, sr, exp in rows
+        ]
+
+    @classmethod
+    def inspect_returned_item(
+        cls,
+        db: Session,
+        return_item_id: uuid.UUID,
+        decision: str,
+        notes: str = "Inspected package seal and expiry",
+        actor: str = "Pharmacist",
+        pharmacy_id: Optional[uuid.UUID] = None,
+    ) -> Dict[str, Any]:
+        norm_decision = (decision or "").strip().lower()
+        if norm_decision not in ("restock", "approve", "dispose", "reject"):
+            raise ValueError("Decision must be 'restock' (approve) or 'dispose' (reject).")
+
+        ri = db.execute(
+            select(SalesReturnItem)
+            .where(SalesReturnItem.id == return_item_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        if not ri:
+            raise ValueError("Returned item record not found.")
+
+        sr = db.execute(select(SalesReturn).where(SalesReturn.id == ri.return_id)).scalar_one()
+        if pharmacy_id is not None and sr.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied: returned item belongs to another pharmacy.")
+
+        if ri.inspection_status != "Quarantined":
+            raise ValueError(f"Item has already been processed ({ri.inspection_status}).")
+
+        batch = db.execute(
+            select(MedicineBatch).where(MedicineBatch.id == ri.batch_id).with_for_update()
+        ).scalar_one_or_none()
+        if not batch:
+            raise ValueError("Original medicine batch not found.")
+
+        movement_repo = StockMovementRepository(db)
+        now = datetime.now(timezone.utc)
+
+        if norm_decision in ("restock", "approve"):
+            if batch.expiry_date <= date.today():
+                raise ValueError(
+                    f"Cannot restock expired batch '{batch.batch_number}' (expiry {batch.expiry_date}). Must be disposed."
+                )
+            prev_qty = batch.quantity
+            batch.quantity += ri.quantity_returned
+            batch.is_active = True
+            db.add(batch)
+            ri.inspection_status = "Approved Restocked"
+            movement_repo.record_movement(
+                batch_id=batch.id,
+                movement_type="RETURN_RESTOCK",
+                quantity_change=ri.quantity_returned,
+                previous_quantity=prev_qty,
+                balance_after=batch.quantity,
+                batch_number=batch.batch_number,
+                reference_number=sr.return_number,
+                reason=f"Approved return restock ({sr.invoice_number}): {notes}",
+                performed_by=actor,
+                pharmacy_id=sr.pharmacy_id,
+                auto_commit=False,
+            )
+        else:
+            ri.inspection_status = "Disposed"
+            movement_repo.record_movement(
+                batch_id=batch.id,
+                movement_type="RETURN_DISPOSED",
+                quantity_change=0,
+                previous_quantity=batch.quantity,
+                balance_after=batch.quantity,
+                batch_number=batch.batch_number,
+                reference_number=sr.return_number,
+                reason=f"Return disposed after inspection ({sr.invoice_number}): {notes}",
+                performed_by=actor,
+                pharmacy_id=sr.pharmacy_id,
+                auto_commit=False,
+            )
+
+        ri.inspection_notes = notes
+        ri.inspected_by = actor
+        ri.inspected_at = now
+        db.add(ri)
+        db.flush()
+
+        remaining_q = db.execute(
+            select(func.count(SalesReturnItem.id))
+            .where(SalesReturnItem.return_id == sr.id)
+            .where(SalesReturnItem.inspection_status == "Quarantined")
+        ).scalar() or 0
+        if remaining_q == 0:
+            sr.status = "Completed"
+            db.add(sr)
+
+        db.commit()
+        return {
+            "return_item_id": str(ri.id),
+            "return_number": sr.return_number,
+            "inspection_status": ri.inspection_status,
+            "batch_number": batch.batch_number,
+            "current_batch_stock": batch.quantity,
+            "inspected_by": actor,
+            "message": f"Return item marked '{ri.inspection_status}'.",
         }

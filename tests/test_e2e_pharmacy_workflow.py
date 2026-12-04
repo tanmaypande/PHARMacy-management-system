@@ -125,12 +125,26 @@ def test_full_pharmacy_workflow():
     batches_check = client.get(f"/api/v1/batches?medicine_id={medicine_id}").json()
     assert batches_check[0]["quantity"] == 95
 
-    # 9. Return & Stock Restoration
+    # 9. Return -> Quarantine -> Authorized Inspection & Stock Restoration
     ret_res = client.post(f"/api/v1/sales/{sale_id}/return?reason=Prescription_Changed")
     assert ret_res.status_code == 200
     assert ret_res.json()["status"] == "Refunded"
+    assert ret_res.json()["quarantine_status"] == "Quarantined"
 
-    # Stock should be restored back to 100
+    # Returned items stay in quarantine (95) until authorized staff inspect
+    batches_quarantined = client.get(f"/api/v1/batches?medicine_id={medicine_id}").json()
+    assert batches_quarantined[0]["quantity"] == 95
+
+    q_items = client.get("/api/v1/sales/returns/quarantine").json()
+    target_ri = next(q for q in q_items if q["return_id"] == ret_res.json()["return_id"])
+    insp_res = client.post(
+        f"/api/v1/sales/returns/{target_ri['return_item_id']}/inspect",
+        json={"decision": "restock", "notes": "Seal intact and within expiry"}
+    )
+    assert insp_res.status_code == 200
+    assert insp_res.json()["inspection_status"] == "Approved Restocked"
+
+    # Stock should now be restored back to 100 after inspection
     batches_restored = client.get(f"/api/v1/batches?medicine_id={medicine_id}").json()
     assert batches_restored[0]["quantity"] == 100
 

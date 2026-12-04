@@ -47,6 +47,13 @@ class MedicineService:
             category_id=medicine.category_id,
             category_name=cat_name,
             manufacturer=medicine.manufacturer,
+            strength=getattr(medicine, "strength", None),
+            composition=getattr(medicine, "composition", None),
+            dosage_form=getattr(medicine, "dosage_form", None),
+            hsn_code=getattr(medicine, "hsn_code", None),
+            gst_rate=getattr(medicine, "gst_rate", 12.0),
+            mrp=getattr(medicine, "mrp", None),
+            storage_instructions=getattr(medicine, "storage_instructions", None),
             unit_of_measurement=medicine.unit_of_measurement,
             reorder_level=medicine.reorder_level,
             prescription_required=medicine.prescription_required,
@@ -100,6 +107,21 @@ class MedicineService:
                 detail="Access denied: cannot attach medicine to another pharmacy's category."
             )
 
+        # Duplicate Brand + Strength check within the pharmacy
+        from sqlalchemy import func as sa_func
+        dup_q = self.repo.db.query(Medicine).filter(
+            sa_func.lower(Medicine.name) == payload.name.strip().lower(),
+        )
+        if pharmacy_id is not None:
+            dup_q = dup_q.filter(Medicine.pharmacy_id == pharmacy_id)
+        target_strength = (payload.strength or "").strip().lower()
+        for cand in dup_q.all():
+            if ((getattr(cand, "strength", None) or "").strip().lower()) == target_strength and target_strength:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Duplicate formulation: '{payload.name.strip()} {payload.strength}' already exists ({cand.medicine_code})."
+                )
+
         new_med = Medicine(
             pharmacy_id=pharmacy_id,
             medicine_code=payload.medicine_code.strip().upper(),
@@ -107,6 +129,13 @@ class MedicineService:
             generic_name=payload.generic_name.strip() if payload.generic_name else None,
             category_id=payload.category_id,
             manufacturer=payload.manufacturer.strip() if payload.manufacturer else None,
+            strength=payload.strength.strip() if payload.strength else None,
+            composition=payload.composition.strip() if payload.composition else None,
+            dosage_form=payload.dosage_form.strip() if payload.dosage_form else None,
+            hsn_code=payload.hsn_code.strip() if payload.hsn_code else None,
+            gst_rate=payload.gst_rate,
+            mrp=payload.mrp,
+            storage_instructions=payload.storage_instructions.strip() if payload.storage_instructions else None,
             unit_of_measurement=payload.unit_of_measurement.strip(),
             reorder_level=payload.reorder_level,
             prescription_required=payload.prescription_required,
@@ -241,3 +270,23 @@ class MedicineService:
                 "true" if m.is_active else "false",
             ])
         return buf.getvalue()
+
+    def get_alternatives(self, medicine_id: uuid.UUID, pharmacy_id: Optional[uuid.UUID] = None) -> List[MedicineResponse]:
+        """Finds active generic/composition alternatives within the same pharmacy."""
+        base = self._assert_tenant(self.repo.get_by_id(medicine_id), pharmacy_id, medicine_id)
+        salt_key = (base.generic_name or getattr(base, "composition", None) or "").strip()
+        if not salt_key:
+            return []
+        from sqlalchemy import or_, func as sa_func
+        q = self.repo.db.query(Medicine).filter(
+            Medicine.id != base.id,
+            Medicine.is_active.is_(True),
+            or_(
+                sa_func.lower(Medicine.generic_name) == salt_key.lower(),
+                sa_func.lower(Medicine.composition) == salt_key.lower(),
+            ),
+        )
+        eff_p = pharmacy_id or base.pharmacy_id
+        if eff_p is not None:
+            q = q.filter(Medicine.pharmacy_id == eff_p)
+        return [self._to_response(m) for m in q.all()]

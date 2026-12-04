@@ -120,9 +120,13 @@ class PharmacistService:
             query = query.filter(Prescription.status == status)
 
         prescriptions = query.order_by(Prescription.created_at.desc()).all()
+        today = date.today()
         result = []
         for rx in prescriptions:
             patient_name = rx.customer.name if rx.customer else "Unknown Patient"
+            exp_dt = getattr(rx, "expiry_date", None) or (rx.prescription_date + timedelta(days=180))
+            med_n = getattr(rx, "medicine_name", None)
+            dos = getattr(rx, "dosage_instructions", None)
             result.append({
                 "id": str(rx.id),
                 "rx_number": rx.prescription_number or f"RX-{str(rx.id)[:8].upper()}",
@@ -130,6 +134,15 @@ class PharmacistService:
                 "customer_id": str(rx.customer_id) if rx.customer_id else "",
                 "doctor_name": rx.doctor_name,
                 "doctor_registration": rx.doctor_registration or "",
+                "medicine_name": med_n or "",
+                "strength": getattr(rx, "strength", None) or "",
+                "dosage_instructions": dos or "",
+                "frequency": getattr(rx, "frequency", None) or "",
+                "duration": getattr(rx, "duration", None) or "",
+                "quantity_prescribed": getattr(rx, "quantity_prescribed", None),
+                "expiry_date": exp_dt.strftime("%Y-%m-%d"),
+                "is_expired": exp_dt < today,
+                "is_incomplete": not bool(med_n and dos),
                 "status": rx.status or "Pending",
                 "notes": rx.notes or "",
                 "dispensing_notes": getattr(rx, "dispensing_notes", "") or "",
@@ -150,6 +163,12 @@ class PharmacistService:
             raise ValueError("Prescription not found.")
         if pharmacy_id is not None and rx.pharmacy_id != pharmacy_id:
             raise PermissionError("Access denied: prescription belongs to a different pharmacy.")
+
+        exp_dt = getattr(rx, "expiry_date", None) or (rx.prescription_date + timedelta(days=180))
+        if exp_dt < date.today():
+            raise ValueError(f"Clinical block: Prescription {rx.prescription_number} expired on {exp_dt}.")
+        if rx.status == "Dispensed":
+            raise ValueError(f"Prescription {rx.prescription_number} has already been dispensed.")
 
         rx.status = "Verified"
         rx.verified_by = pharmacist_username
@@ -219,8 +238,13 @@ class PharmacistService:
         if pharmacy_id is not None and rx.pharmacy_id != pharmacy_id:
             raise PermissionError("Access denied: prescription belongs to a different pharmacy.")
 
+        if rx.status == "Dispensed":
+            raise ValueError(f"Duplicate dispense prevented: Prescription {rx.prescription_number} is already Dispensed.")
         if rx.status != "Verified":
             raise ValueError("Prescription must be verified by a licensed pharmacist before clinical dispensing.")
+        exp_dt = getattr(rx, "expiry_date", None) or (rx.prescription_date + timedelta(days=180))
+        if exp_dt < date.today():
+            raise ValueError(f"Clinical block: Cannot dispense expired prescription {rx.prescription_number} (expired {exp_dt}).")
 
         rx.status = "Dispensed"
         self.db.commit()

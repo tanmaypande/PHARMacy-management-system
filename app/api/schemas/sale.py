@@ -9,6 +9,7 @@ class SaleItemCreate(BaseModel):
     batch_id: uuid.UUID = Field(..., description="ID of inventory batch being dispensed")
     quantity: int = Field(..., ge=1, description="Quantity of units to dispense")
     unit_price: Optional[Decimal] = Field(None, ge=0, description="Override unit price; defaults to batch retail price")
+    batch_override_reason: Optional[str] = Field(None, max_length=200, description="Optional FEFO override reason")
 
 
 class SaleCreate(BaseModel):
@@ -20,6 +21,8 @@ class SaleCreate(BaseModel):
     tax_percent: Decimal = Field(Decimal("0.00"), ge=0, le=100, description="Tax/GST percentage")
     amount_paid: Optional[Decimal] = Field(None, ge=0, description="Amount paid by customer (defaults to grand total)")
     idempotency_key: Optional[str] = Field(None, max_length=64, description="Unique client draft key to prevent duplicate submission")
+    prescription_id: Optional[uuid.UUID] = Field(None, description="Linked verified prescription ID for Rx-only drugs")
+    fefo_override_reason: Optional[str] = Field(None, max_length=255, description="Reason if overriding earliest-expiry FEFO batch")
     cashier_name: str = Field("Pharmacist", max_length=100, description="Name of dispensing staff member")
     notes: Optional[str] = Field(None, description="Prescription or transaction notes")
     items: List[SaleItemCreate] = Field(..., min_length=1, description="Prescription dispensation line items")

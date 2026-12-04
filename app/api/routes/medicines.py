@@ -86,6 +86,17 @@ def get_medicine(
     return service.get_medicine(medicine_id, pharmacy_id=p_id)
 
 
+@router.get("/{medicine_id}/alternatives", response_model=List[MedicineResponse])
+def get_medicine_alternatives(
+    medicine_id: uuid.UUID,
+    current_user: User = Depends(require_permission("medicines:read")),
+    db: Session = Depends(get_db)
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    service = MedicineService(db)
+    return service.get_alternatives(medicine_id, pharmacy_id=p_id)
+
+
 @router.put("/{medicine_id}", response_model=MedicineResponse)
 def update_medicine(
     medicine_id: uuid.UUID,

@@ -51,6 +51,16 @@ class Purchase(Base):
         nullable=False,
         default=Decimal("0.00")
     )
+    payment_status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="Paid"  # Unpaid, Partial, Paid
+    )
+    amount_paid: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2),
+        nullable=False,
+        default=Decimal("0.00")
+    )
     status: Mapped[str] = mapped_column(
         String(20),
         nullable=False,

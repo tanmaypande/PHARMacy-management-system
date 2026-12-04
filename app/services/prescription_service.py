@@ -1,5 +1,5 @@
 from typing import List, Dict, Any, Optional
-from datetime import datetime, timezone, date
+from datetime import datetime, timezone, date, timedelta
 from sqlalchemy.orm import Session
 from app.models.prescription import Prescription
 from app.repositories.prescription_repository import PrescriptionRepository
@@ -25,8 +25,15 @@ class PrescriptionService:
         else:
             prescriptions = self.repo.list_all(pharmacy_id=pharmacy_id)
 
-        return [
-            {
+        today = date.today()
+        result = []
+        for p in prescriptions:
+            exp_dt = getattr(p, "expiry_date", None) or (p.prescription_date + timedelta(days=180))
+            is_expired = exp_dt < today
+            med_n = getattr(p, "medicine_name", None)
+            dos = getattr(p, "dosage_instructions", None)
+            is_incomplete = not bool(med_n and dos)
+            result.append({
                 "id": str(p.id),
                 "prescription_number": p.prescription_number or f"RX-{str(p.id)[:8].upper()}",
                 "customer_id": str(p.customer_id),
@@ -34,13 +41,22 @@ class PrescriptionService:
                 "doctor_name": p.doctor_name,
                 "doctor_license": p.doctor_license,
                 "prescription_date": p.prescription_date.strftime("%Y-%m-%d"),
+                "expiry_date": exp_dt.strftime("%Y-%m-%d"),
                 "diagnosis": p.diagnosis,
+                "medicine_name": med_n,
+                "strength": getattr(p, "strength", None),
+                "dosage_instructions": dos,
+                "frequency": getattr(p, "frequency", None),
+                "duration": getattr(p, "duration", None),
+                "quantity_prescribed": getattr(p, "quantity_prescribed", None),
+                "refills_allowed": getattr(p, "refills_allowed", 0),
+                "is_expired": is_expired,
+                "is_incomplete": is_incomplete,
                 "status": p.status or "Pending",
                 "notes": p.notes,
                 "created_at": p.created_at.strftime("%Y-%m-%d %H:%M")
-            }
-            for p in prescriptions
-        ]
+            })
+        return result
 
     def create_prescription(
         self,
@@ -68,8 +84,10 @@ class PrescriptionService:
             p_date = date.today()
 
         resolved_p_id = pharmacy_id or customer.pharmacy_id
-        seq = self.db.query(Prescription).count() + 1
-        rx_num = f"RX-{datetime.now(timezone.utc).year}-{seq:04d}"
+        rx_num = f"RX-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+
+        exp_str = data.get("expiry_date")
+        exp_date = datetime.strptime(exp_str, "%Y-%m-%d").date() if exp_str else (p_date + timedelta(days=180))
 
         prescription = Prescription(
             pharmacy_id=resolved_p_id,
@@ -78,7 +96,15 @@ class PrescriptionService:
             doctor_name=doc_name,
             doctor_license=data.get("doctor_license"),
             prescription_date=p_date,
+            expiry_date=exp_date,
             diagnosis=data.get("diagnosis"),
+            medicine_name=(data.get("medicine_name") or "").strip() or None,
+            strength=(data.get("strength") or "").strip() or None,
+            dosage_instructions=(data.get("dosage_instructions") or "").strip() or None,
+            frequency=(data.get("frequency") or "").strip() or None,
+            duration=(data.get("duration") or "").strip() or None,
+            quantity_prescribed=int(data["quantity_prescribed"]) if data.get("quantity_prescribed") is not None else None,
+            refills_allowed=int(data.get("refills_allowed") or 0),
             notes=data.get("notes"),
             status="Pending"
         )

@@ -263,3 +263,63 @@ class SaleItem(Base):
 
     def __repr__(self) -> str:
         return f"<SaleItem(med='{self.medicine_name}', qty={self.quantity}, subtotal={self.subtotal})>"
+
+
+class SalesReturn(Base):
+    """Customer sales return header tracking refunds separately from saleable restocking."""
+    __tablename__ = "sales_returns"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    pharmacy_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey("pharmacies.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    sale_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("sales.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    invoice_number: Mapped[str] = mapped_column(String(50), nullable=False)
+    return_number: Mapped[str] = mapped_column(String(50), unique=True, nullable=False, index=True)
+    refund_method: Mapped[str] = mapped_column(String(30), nullable=False, default="Cash")
+    refund_amount: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False, default=Decimal("0.00"))
+    reason: Mapped[str] = mapped_column(String(255), nullable=False, default="Customer Return")
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="Pending Inspection")
+    processed_by: Mapped[str] = mapped_column(String(80), nullable=False, default="Pharmacist")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+    )
+
+    items: Mapped[List["SalesReturnItem"]] = relationship(
+        "SalesReturnItem", back_populates="sales_return", cascade="all, delete-orphan"
+    )
+
+
+class SalesReturnItem(Base):
+    """Returned medicine line held in quarantine until inspected by authorized pharmacy staff."""
+    __tablename__ = "sales_return_items"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    return_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("sales_returns.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    sale_item_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("sale_items.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    batch_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("medicine_batches.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    medicine_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("medicines.id", ondelete="RESTRICT"), nullable=False
+    )
+    medicine_name: Mapped[str] = mapped_column(String(150), nullable=False)
+    batch_number: Mapped[str] = mapped_column(String(50), nullable=False)
+    quantity_returned: Mapped[int] = mapped_column(Integer, nullable=False)
+    unit_price: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    refund_subtotal: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    inspection_status: Mapped[str] = mapped_column(
+        String(30), nullable=False, default="Quarantined", index=True,
+        doc="Quarantined | Approved Restocked | Disposed"
+    )
+    inspection_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    inspected_by: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    inspected_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    sales_return: Mapped["SalesReturn"] = relationship("SalesReturn", back_populates="items")

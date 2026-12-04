@@ -3,7 +3,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
-from app.core.permissions import require_permission, resolve_tenant_pharmacy_id
+from app.core.permissions import require_permission, resolve_tenant_pharmacy_id, normalize_role
 from app.models.user import User
 from app.services.inventory_service import InventoryService
 from app.api.schemas.batch import BatchCreate, BatchResponse, AddStockRequest, ReduceStockRequest
@@ -59,6 +59,7 @@ def list_inventory_register(
         sort_by=sort_by,
         alert_type=alert_type,
         category_name=category_name,
+        include_cost=(normalize_role(current_user.role) != "cashier"),
     )
 
 
@@ -81,6 +82,7 @@ def list_batches(
         sort_by=sort_by,
         alert_type=alert_type,
         category_name=category_name,
+        include_cost=(normalize_role(current_user.role) != "cashier"),
     )
 
 

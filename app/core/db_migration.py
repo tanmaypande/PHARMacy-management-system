@@ -15,13 +15,14 @@ from app.models.supplier import Supplier
 from app.models.customer import Customer
 from app.models.medicine import Medicine, Category
 from app.models.batch import MedicineBatch
-from app.models.sale import Sale, SaleItem
+from app.models.sale import Sale, SaleItem, SalesReturn, SalesReturnItem
 from app.models.purchase_order import PurchaseOrder, PurchaseOrderItem
 from app.core.security import hash_password
 
 
 def run_migrations():
     """Safely add tenant isolation columns, indexes, and composite constraints."""
+    Base.metadata.create_all(bind=engine)
     migration_statements = [
         # Users table extensions
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS pharmacy_id UUID REFERENCES pharmacies(id) ON DELETE SET NULL;",
@@ -40,6 +41,13 @@ def run_migrations():
         # Domain tables tenant isolation
         "ALTER TABLE categories ADD COLUMN IF NOT EXISTS pharmacy_id UUID REFERENCES pharmacies(id) ON DELETE CASCADE;",
         "ALTER TABLE medicines ADD COLUMN IF NOT EXISTS pharmacy_id UUID REFERENCES pharmacies(id) ON DELETE CASCADE;",
+        "ALTER TABLE medicines ADD COLUMN IF NOT EXISTS strength VARCHAR(80);",
+        "ALTER TABLE medicines ADD COLUMN IF NOT EXISTS composition VARCHAR(255);",
+        "ALTER TABLE medicines ADD COLUMN IF NOT EXISTS dosage_form VARCHAR(60);",
+        "ALTER TABLE medicines ADD COLUMN IF NOT EXISTS hsn_code VARCHAR(30);",
+        "ALTER TABLE medicines ADD COLUMN IF NOT EXISTS gst_rate NUMERIC(5, 2) NOT NULL DEFAULT 12.00;",
+        "ALTER TABLE medicines ADD COLUMN IF NOT EXISTS mrp NUMERIC(10, 2);",
+        "ALTER TABLE medicines ADD COLUMN IF NOT EXISTS storage_instructions VARCHAR(255);",
         "ALTER TABLE medicine_batches ADD COLUMN IF NOT EXISTS pharmacy_id UUID REFERENCES pharmacies(id) ON DELETE CASCADE;",
         "ALTER TABLE medicine_batches ADD COLUMN IF NOT EXISTS manufacturing_date DATE;",
         "ALTER TABLE medicine_batches ADD COLUMN IF NOT EXISTS purchase_reference VARCHAR(80);",
@@ -50,6 +58,8 @@ def run_migrations():
         "ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS supplier_name VARCHAR(150);",
         "ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS reference_number VARCHAR(80);",
         "ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS pharmacy_id UUID REFERENCES pharmacies(id) ON DELETE CASCADE;",
+        "ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS gstin VARCHAR(30);",
+        "ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS drug_license_number VARCHAR(60);",
         "ALTER TABLE customers ADD COLUMN IF NOT EXISTS pharmacy_id UUID REFERENCES pharmacies(id) ON DELETE CASCADE;",
         "ALTER TABLE customers ADD COLUMN IF NOT EXISTS loyalty_points INTEGER NOT NULL DEFAULT 0;",
         "ALTER TABLE customers ADD COLUMN IF NOT EXISTS patient_code VARCHAR(40);",
@@ -61,6 +71,10 @@ def run_migrations():
         "ALTER TABLE customers ADD COLUMN IF NOT EXISTS allergies TEXT;",
         "ALTER TABLE customers ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;",
         "ALTER TABLE purchases ADD COLUMN IF NOT EXISTS pharmacy_id UUID REFERENCES pharmacies(id) ON DELETE CASCADE;",
+        "ALTER TABLE purchases ADD COLUMN IF NOT EXISTS payment_status VARCHAR(20) NOT NULL DEFAULT 'Paid';",
+        "ALTER TABLE purchases ADD COLUMN IF NOT EXISTS amount_paid NUMERIC(12, 2) NOT NULL DEFAULT 0.00;",
+        "ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS payment_status VARCHAR(20) NOT NULL DEFAULT 'Unpaid';",
+        "ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS amount_paid NUMERIC(12, 2) NOT NULL DEFAULT 0.00;",
         "ALTER TABLE sales ADD COLUMN IF NOT EXISTS pharmacy_id UUID REFERENCES pharmacies(id) ON DELETE CASCADE;",
         "ALTER TABLE sales ADD COLUMN IF NOT EXISTS cashier_id UUID REFERENCES users(id) ON DELETE SET NULL;",
         "ALTER TABLE sales ADD COLUMN IF NOT EXISTS amount_paid NUMERIC(10, 2) NOT NULL DEFAULT 0.00;",
@@ -74,6 +88,14 @@ def run_migrations():
         "ALTER TABLE prescriptions ADD COLUMN IF NOT EXISTS verified_by VARCHAR(50);",
         "ALTER TABLE prescriptions ADD COLUMN IF NOT EXISTS dispensing_notes TEXT;",
         "ALTER TABLE prescriptions ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;",
+        "ALTER TABLE prescriptions ADD COLUMN IF NOT EXISTS medicine_name VARCHAR(150);",
+        "ALTER TABLE prescriptions ADD COLUMN IF NOT EXISTS strength VARCHAR(80);",
+        "ALTER TABLE prescriptions ADD COLUMN IF NOT EXISTS dosage_instructions VARCHAR(200);",
+        "ALTER TABLE prescriptions ADD COLUMN IF NOT EXISTS frequency VARCHAR(80);",
+        "ALTER TABLE prescriptions ADD COLUMN IF NOT EXISTS duration VARCHAR(80);",
+        "ALTER TABLE prescriptions ADD COLUMN IF NOT EXISTS quantity_prescribed INTEGER;",
+        "ALTER TABLE prescriptions ADD COLUMN IF NOT EXISTS refills_allowed INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE prescriptions ADD COLUMN IF NOT EXISTS expiry_date DATE;",
         "ALTER TABLE tqm_records ADD COLUMN IF NOT EXISTS pharmacy_id UUID REFERENCES pharmacies(id) ON DELETE CASCADE;",
         "ALTER TABLE policies ADD COLUMN IF NOT EXISTS pharmacy_id UUID REFERENCES pharmacies(id) ON DELETE CASCADE;",
 
