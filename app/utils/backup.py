@@ -9,6 +9,7 @@ import uuid
 from sqlalchemy import MetaData, select
 from app.core.config import settings
 from app.core.database import engine, Base
+import app.models  # noqa: F401 - ensure all ORM tables are registered in Base.metadata
 
 
 def _json_default(obj: Any) -> Any:

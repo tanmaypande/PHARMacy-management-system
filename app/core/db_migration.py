@@ -3,9 +3,11 @@ Database migration & Multi-Stakeholder Seeder for PostgreSQL.
 Ensures tenant isolation columns, composite unique constraints, indexes,
 and multi-pharmacy accounts exist without destroying existing data.
 """
+import os
 import uuid
 from datetime import datetime, timezone, timedelta, date
 from decimal import Decimal
+from typing import Optional
 from sqlalchemy import text
 from app.core.database import engine, SessionLocal, Base
 from app.models.pharmacy import Pharmacy, Subscription, Expense, SupportTicket
@@ -143,16 +145,51 @@ def run_migrations():
             pass
 
 
-def seed_multi_stakeholder_data():
+def ensure_standard_roles(db) -> None:
+    """Idempotently ensure the 7 standard RBAC roles exist."""
+    roles_spec = [
+        ("super_admin", "Super Administrator", "Software owner controlling platform, all pharmacies & licenses"),
+        ("owner", "Pharmacy Owner", "Proprietor with full operational, financial & staffing control of pharmacy"),
+        ("pharmacist", "Registered Pharmacist", "Clinical prescription review, dispensing verification & safety notes"),
+        ("cashier", "Cashier / POS Executive", "Counter sales billing, payment collection, receipts & returns"),
+        ("inventory_manager", "Inventory Manager", "Stock batch management, physical adjustments & purchase orders"),
+        ("supplier", "Supplier / Distributor", "Wholesale vendor portal to confirm POs, quotations & delivery"),
+        ("customer", "Patient / Customer", "Patient portal to browse catalog, upload Rx, view invoices & orders"),
+    ]
+    for role_name, disp_name, desc in roles_spec:
+        if not db.query(Role).filter(Role.name == role_name).first():
+            db.add(Role(name=role_name, display_name=disp_name, description=desc))
+    db.commit()
+
+
+def repair_unlinked_customer_accounts() -> int:
+    """Safely link any customer-role user missing customer_id to an existing or new Customer profile."""
+    from app.services.customer_portal_service import ensure_user_customer_profile
+    repaired = 0
+    with SessionLocal() as db:
+        unlinked = (
+            db.query(User)
+            .filter(User.role == "customer", User.customer_id.is_(None), User.pharmacy_id.isnot(None))
+            .all()
+        )
+        for u in unlinked:
+            if ensure_user_customer_profile(db, u, commit=True):
+                repaired += 1
+    return repaired
+
+
+def seed_multi_stakeholder_data(force_demo: bool = False):
     """
-    Seeds:
-      1. Pharmacy A (MediCare Central Pharmacy) & Pharmacy B (Sunrise Health Pharmacy)
-      2. Active Subscriptions
-      3. Standard RBAC Roles & Permissions
-      4. Stakeholder accounts for Pharmacy A, Pharmacy B, and Super Admin
-      5. Sample isolated business records if absent
+    Seeds demo multi-stakeholder pharmacies and accounts ONLY when the database is empty
+    (or when force_demo=True / SEED_DEMO_DATA=1 for automated test environments).
     """
     with SessionLocal() as db:
+        ensure_standard_roles(db)
+
+        if not force_demo and os.getenv("SEED_DEMO_DATA", "0") != "1":
+            if db.query(Pharmacy).count() > 0 or db.query(User).count() > 0:
+                return
+
         now = datetime.now(timezone.utc)
 
         # 1. Default Pharmacy A
@@ -164,7 +201,7 @@ def seed_multi_stakeholder_data():
                 name="MediCare Central Pharmacy",
                 license_number="DL-2026-MEDICARE-01",
                 owner_name="Dr. Rajesh Varma",
-                phone="+91 98765 43210",
+                phone="9876543210",
                 email="owner@medicare.com",
                 address="Suite 104, Medical Square, Healthcare Blvd",
                 status="active",
@@ -212,7 +249,7 @@ def seed_multi_stakeholder_data():
                 name="Sunrise Health Pharmacy",
                 license_number="DL-2026-SUNRISE-02",
                 owner_name="Dr. Meera Iyer",
-                phone="+91 98222 11000",
+                phone="9822211000",
                 email="owner@sunrisehealth.com",
                 address="22 Lakeview Plaza, East District",
                 status="active",
@@ -253,7 +290,7 @@ def seed_multi_stakeholder_data():
             demo_supplier = Supplier(
                 name="Apex Pharma Distributors",
                 contact_person="Ramesh Patel",
-                phone="+91 91234 56789",
+                phone="9123456789",
                 email="supplier@apexpharma.com",
                 address="Warehouse B, Logistics Park",
                 pharmacy_id=pharmacy.id
@@ -265,7 +302,7 @@ def seed_multi_stakeholder_data():
         if not demo_customer:
             demo_customer = Customer(
                 name="Amit Sharma",
-                phone="+91 99887 76655",
+                phone="9988776655",
                 email="patient.amit@gmail.com",
                 address="12B Sunrise Apartments",
                 loyalty_points=120,
@@ -279,7 +316,7 @@ def seed_multi_stakeholder_data():
         if not demo_customer_b:
             demo_customer_b = Customer(
                 name="Neha Kulkarni",
-                phone="+91 97777 88899",
+                phone="9777788899",
                 email="neha.k@sunrise.com",
                 address="45 Riverfront Residency",
                 loyalty_points=40,
@@ -297,7 +334,7 @@ def seed_multi_stakeholder_data():
                 "role": "super_admin",
                 "pharmacy_id": None,
                 "email": "superadmin@antigravitypms.io",
-                "phone": "+1 800 555 0199"
+                "phone": "9000000001"
             },
             {
                 "username": "owner",
@@ -306,7 +343,7 @@ def seed_multi_stakeholder_data():
                 "role": "owner",
                 "pharmacy_id": pharmacy.id,
                 "email": "owner@medicare.com",
-                "phone": "+91 98765 43210"
+                "phone": "9876543210"
             },
             {
                 "username": "pharmacist",
@@ -315,7 +352,7 @@ def seed_multi_stakeholder_data():
                 "role": "pharmacist",
                 "pharmacy_id": pharmacy.id,
                 "email": "pharmacist@medicare.com",
-                "phone": "+91 98765 43211"
+                "phone": "9876543211"
             },
             {
                 "username": "cashier",
@@ -324,7 +361,7 @@ def seed_multi_stakeholder_data():
                 "role": "cashier",
                 "pharmacy_id": pharmacy.id,
                 "email": "cashier@medicare.com",
-                "phone": "+91 98765 43212"
+                "phone": "9876543212"
             },
             {
                 "username": "inventory",
@@ -333,7 +370,7 @@ def seed_multi_stakeholder_data():
                 "role": "inventory_manager",
                 "pharmacy_id": pharmacy.id,
                 "email": "inventory@medicare.com",
-                "phone": "+91 98765 43213"
+                "phone": "9876543213"
             },
             {
                 "username": "supplier",
@@ -343,7 +380,7 @@ def seed_multi_stakeholder_data():
                 "pharmacy_id": pharmacy.id,
                 "supplier_id": demo_supplier.id,
                 "email": "supplier@apexpharma.com",
-                "phone": "+91 91234 56789"
+                "phone": "9123456789"
             },
             {
                 "username": "customer",
@@ -353,7 +390,7 @@ def seed_multi_stakeholder_data():
                 "pharmacy_id": pharmacy.id,
                 "customer_id": demo_customer.id,
                 "email": "patient.amit@gmail.com",
-                "phone": "+91 99887 76655"
+                "phone": "9988776655"
             },
             # Pharmacy B Owner & Customer
             {
@@ -363,7 +400,7 @@ def seed_multi_stakeholder_data():
                 "role": "owner",
                 "pharmacy_id": pharmacy_b.id,
                 "email": "owner@sunrisehealth.com",
-                "phone": "+91 98222 11000"
+                "phone": "9822211000"
             },
             {
                 "username": "customer_b",
@@ -373,7 +410,7 @@ def seed_multi_stakeholder_data():
                 "pharmacy_id": pharmacy_b.id,
                 "customer_id": demo_customer_b.id,
                 "email": "neha.k@sunrise.com",
-                "phone": "+91 97777 88899"
+                "phone": "9777788899"
             },
         ]
 
@@ -525,8 +562,9 @@ def seed_multi_stakeholder_data():
         db.commit()
 
 
-def init_db_and_seed():
-    """Entry point for full database setup and seeding."""
+def init_db_and_seed(seed_demo: Optional[bool] = None):
+    """Entry point for full database setup, schema migration, and safe seeding."""
     Base.metadata.create_all(bind=engine)
     run_migrations()
-    seed_multi_stakeholder_data()
+    seed_multi_stakeholder_data(force_demo=bool(seed_demo))
+    repair_unlinked_customer_accounts()
