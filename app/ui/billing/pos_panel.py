@@ -23,6 +23,7 @@ from app.ui.common.async_task import run_in_background
 from app.ui.components.badge import StatusBadge
 from app.ui.components.dialogs import ConfirmDialog
 from app.ui.components.ui_primitives import SectionCard
+from app.ui.components.validated_inputs import MobileNumberEntry
 
 
 class POSCheckoutPanel(ctk.CTkFrame):
@@ -120,7 +121,16 @@ class POSCheckoutPanel(ctk.CTkFrame):
         self.entry_cust_name = ctk.CTkEntry(row_np, placeholder_text="Walk-in Patient", height=30, **Theme.input_style(), font=accessibility_manager.get_font(11))
         self.entry_cust_name.pack(side="left", fill="x", expand=True, padx=(0, 4))
         self.entry_cust_name.insert(0, "Walk-in Patient")
-        self.entry_cust_phone = ctk.CTkEntry(row_np, placeholder_text="Phone", width=110, height=30, **Theme.input_style(), font=accessibility_manager.get_font(11))
+        self.entry_cust_phone = MobileNumberEntry(
+            row_np,
+            placeholder_text="10-digit mobile",
+            width=120,
+            height=30,
+            **Theme.input_style(),
+            font=accessibility_manager.get_font(11),
+            required=False,
+            field_label="Customer mobile number",
+        )
         self.entry_cust_phone.pack(side="right")
 
         # ================= LEFT PANE: PRODUCT / BATCH PICKER =================
@@ -418,9 +428,7 @@ class POSCheckoutPanel(ctk.CTkFrame):
     def set_customer(self, customer_dict: Dict[str, Any]):
         self.entry_cust_name.delete(0, "end")
         self.entry_cust_name.insert(0, customer_dict.get("name", "Walk-in Patient"))
-        self.entry_cust_phone.delete(0, "end")
-        if customer_dict.get("phone"):
-            self.entry_cust_phone.insert(0, customer_dict["phone"])
+        self.entry_cust_phone.set_value(customer_dict.get("phone"))
         for lbl, rec in self.customers_map.items():
             if str(rec.get("id")) == str(customer_dict.get("id")):
                 self.cust_select_var.set(lbl)
@@ -435,9 +443,7 @@ class POSCheckoutPanel(ctk.CTkFrame):
         cust = self.customers_map[label]
         self.entry_cust_name.delete(0, "end")
         self.entry_cust_name.insert(0, cust.get("name", ""))
-        self.entry_cust_phone.delete(0, "end")
-        if cust.get("phone"):
-            self.entry_cust_phone.insert(0, cust["phone"])
+        self.entry_cust_phone.set_value(cust.get("phone"))
 
     # ================= CATALOG & CART =================
     def _clear_pos_search(self):
@@ -622,8 +628,7 @@ class POSCheckoutPanel(ctk.CTkFrame):
             self.cust_select_var.set(draft.get("cust_label", "Walk-in Patient"))
             self.entry_cust_name.delete(0, "end")
             self.entry_cust_name.insert(0, draft.get("cust_name", "Walk-in Patient"))
-            self.entry_cust_phone.delete(0, "end")
-            self.entry_cust_phone.insert(0, draft.get("cust_phone", ""))
+            self.entry_cust_phone.set_value(draft.get("cust_phone", ""))
             if self.can_discount:
                 self.entry_disc.delete(0, "end")
                 self.entry_disc.insert(0, draft.get("disc", "0"))
@@ -876,12 +881,17 @@ class POSCheckoutPanel(ctk.CTkFrame):
             self.lbl_pos_status.configure(text="Discount/GST must be 0–100% and Amount Paid cannot be negative.", text_color=Theme.DANGER_TEXT)
             return
 
+        ok_ph, cust_phone, err_msg = self.entry_cust_phone.validate(required=False)
+        if not ok_ph:
+            self.lbl_pos_status.configure(text=err_msg, text_color=Theme.DANGER_TEXT)
+            return
+
         selected_cust = self.customers_map.get(self.cust_select_var.get())
         user = self.api_client.current_user or {}
         payload = {
             "customer_id": selected_cust.get("id") if selected_cust else None,
             "customer_name": self.entry_cust_name.get().strip() or "Walk-in Patient",
-            "customer_phone": self.entry_cust_phone.get().strip() or None,
+            "customer_phone": cust_phone,
             "payment_method": self.payment_var.get(),
             "discount_percent": disc_pct,
             "tax_percent": tax_pct,

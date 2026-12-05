@@ -14,6 +14,7 @@ from app.repositories.user_repository import UserRepository
 from app.repositories.support_ticket_repository import SupportTicketRepository
 from app.repositories.audit_repository import AuditRepository
 from app.core.security import hash_password
+from app.core.validators import validate_indian_mobile, validate_email_address
 
 
 class SuperAdminService:
@@ -211,12 +212,15 @@ class SuperAdminService:
         if existing_user:
             raise ValueError(f"Username '{owner_username}' already exists.")
 
+        clean_phone = validate_indian_mobile(phone, required=True, field_label="Registered phone")
+        clean_email = validate_email_address(email, required=True, field_label="Correspondence email")
+
         pharmacy = Pharmacy(
             name=name.strip(),
             license_number=license_number.strip(),
             owner_name=owner_name.strip(),
-            phone=phone.strip(),
-            email=email.strip(),
+            phone=clean_phone,
+            email=clean_email,
             address=address.strip(),
             status="active",
             subscription_plan=subscription_plan
@@ -241,8 +245,8 @@ class SuperAdminService:
             full_name=owner_name.strip(),
             role="owner",
             pharmacy_id=created_pharmacy.id,
-            email=email.strip(),
-            phone=phone.strip(),
+            email=clean_email,
+            phone=clean_phone,
             is_active=True
         )
         self.user_repo.create(owner_user)

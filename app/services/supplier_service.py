@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 from app.models.supplier import Supplier
 from app.repositories.supplier_repository import SupplierRepository
 from app.repositories.audit_repository import AuditRepository
+from app.core.validators import validate_indian_mobile, validate_email_address
 import uuid
 
 
@@ -46,12 +47,15 @@ class SupplierService:
         if self.repo.get_by_name(name, pharmacy_id=pharmacy_id):
             raise ValueError(f"Supplier '{name}' already exists.")
 
+        phone_val = validate_indian_mobile(data.get("phone"), required=False, field_label="Mobile number")
+        email_val = validate_email_address(data.get("email"), required=False, field_label="Email address")
+
         supplier = Supplier(
             pharmacy_id=pharmacy_id,
             name=name,
             contact_person=data.get("contact_person"),
-            phone=data.get("phone"),
-            email=data.get("email"),
+            phone=phone_val,
+            email=email_val,
             address=data.get("address"),
             gstin=(data.get("gstin") or "").strip() or None,
             drug_license_number=(data.get("drug_license_number") or "").strip() or None,
@@ -101,9 +105,9 @@ class SupplierService:
         if "contact_person" in data:
             s.contact_person = data["contact_person"]
         if "phone" in data:
-            s.phone = data["phone"]
+            s.phone = validate_indian_mobile(data.get("phone"), required=False, field_label="Mobile number")
         if "email" in data:
-            s.email = data["email"]
+            s.email = validate_email_address(data.get("email"), required=False, field_label="Email address")
         if "address" in data:
             s.address = data["address"]
         if "gstin" in data:

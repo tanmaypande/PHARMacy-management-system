@@ -16,6 +16,7 @@ from app.models.user import User, AuditLog
 from app.repositories.expense_repository import ExpenseRepository
 from app.repositories.pharmacy_repository import PharmacyRepository
 from app.repositories.audit_repository import AuditRepository
+from app.core.validators import validate_indian_mobile, validate_email_address
 
 
 class OwnerService:
@@ -422,10 +423,15 @@ class OwnerService:
         p = self.pharmacy_repo.get_by_id(uuid.UUID(str(pharmacy_id)))
         if not p:
             raise ValueError("Pharmacy profile not found.")
-        p.name = name.strip()
-        p.phone = phone.strip()
-        p.email = email.strip()
-        p.address = address.strip()
+        clean_name = (name or "").strip()
+        if not clean_name:
+            raise ValueError("Pharmacy name is required.")
+        clean_phone = validate_indian_mobile(phone, required=True, field_label="Phone number")
+        clean_email = validate_email_address(email, required=True, field_label="Official email")
+        p.name = clean_name
+        p.phone = clean_phone
+        p.email = clean_email
+        p.address = (address or "").strip()
         updated = self.pharmacy_repo.update(p)
         self.audit_repo.log_action(
             actor_username,

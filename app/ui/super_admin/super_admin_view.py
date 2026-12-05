@@ -11,6 +11,7 @@ from app.ui.components import (
     SectionCard,
     StatusBadge,
     ResponsiveGrid,
+    MobileNumberEntry,
 )
 from app.client.api_client import APIClient
 
@@ -571,10 +572,11 @@ class RegisterPharmacyModal(ctk.CTkToplevel):
         super().__init__(parent)
         self.api_client = api_client
         self.on_registered = on_registered
+        self._is_submitting = False
 
         self.title("Onboard New Pharmacy Tenant")
-        self.geometry("500x620")
-        self.resizable(False, False)
+        self.geometry("520x660")
+        self.minsize(480, 560)
         self.configure(fg_color=Theme.BG_APP)
         self.transient(parent)
         self.grab_set()
@@ -583,51 +585,75 @@ class RegisterPharmacyModal(ctk.CTkToplevel):
         self._build_ui()
 
     def _build_ui(self):
-        container = ctk.CTkFrame(self, fg_color=Theme.BG_CARD, corner_radius=12, border_width=1, border_color=Theme.BORDER)
-        container.pack(fill="both", expand=True, padx=20, pady=20)
+        self.grid_rowconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=0)
+        self.grid_columnconfigure(0, weight=1)
 
-        ctk.CTkLabel(container, text="🏥 Register Pharmacy Tenant", font=accessibility_manager.get_font(16, weight="bold"), text_color=Theme.TEXT_MAIN).pack(pady=(16, 10))
+        scroll = ctk.CTkScrollableFrame(self, fg_color=Theme.BG_CARD, corner_radius=12, border_width=1, border_color=Theme.BORDER)
+        scroll.grid(row=0, column=0, sticky="nsew", padx=18, pady=(16, 8))
 
-        self.txt_name = self._make_field(container, "Dispensary Name *", "MediCare Pharmacy")
-        self.txt_lic = self._make_field(container, "Drug License Number *", "DL-2026-STATE-09")
-        self.txt_owner = self._make_field(container, "Proprietor / Owner Name *", "Dr. Rajesh Varma")
-        self.txt_phone = self._make_field(container, "Registered Phone *", "+91 98765 43210")
-        self.txt_email = self._make_field(container, "Correspondence Email *", "owner@pharmacy.com")
-        self.txt_user = self._make_field(container, "Owner Username *", "pharmacy_owner")
-        self.txt_pwd = self._make_field(container, "Owner Password *", "Secure password", show="●")
+        ctk.CTkLabel(scroll, text="🏥 Register Pharmacy Tenant", font=accessibility_manager.get_font(16, weight="bold"), text_color=Theme.TEXT_MAIN).pack(pady=(12, 10))
 
-        self.lbl_err = ctk.CTkLabel(container, text="", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.DANGER_TEXT)
-        self.lbl_err.pack(pady=4)
+        self.txt_name = self._make_field(scroll, "Dispensary Name *", "MediCare Pharmacy")
+        self.txt_lic = self._make_field(scroll, "Drug License Number *", "DL-2026-STATE-09")
+        self.txt_owner = self._make_field(scroll, "Proprietor / Owner Name *", "Dr. Rajesh Varma")
+        ctk.CTkLabel(scroll, text="Registered Mobile Number (10 digits) *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=24, pady=(4, 2))
+        self.txt_phone = MobileNumberEntry(
+            scroll,
+            placeholder_text="10-digit mobile (e.g. 9876543210)",
+            height=34,
+            font=accessibility_manager.get_font(12),
+            required=True,
+            field_label="Registered phone",
+        )
+        self.txt_phone.pack(fill="x", padx=24, pady=(0, 4))
+        self.txt_email = self._make_field(scroll, "Correspondence Email *", "owner@pharmacy.com")
+        self.txt_user = self._make_field(scroll, "Owner Username *", "pharmacy_owner")
+        self.txt_pwd = self._make_field(scroll, "Owner Password *", "Secure password", show="●")
 
-        ctk.CTkButton(
-            container,
+        footer = ctk.CTkFrame(self, fg_color=Theme.BG_CARD, corner_radius=0, border_width=1, border_color=Theme.BORDER)
+        footer.grid(row=1, column=0, sticky="ew")
+
+        self.lbl_err = ctk.CTkLabel(footer, text="", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.DANGER_TEXT, wraplength=460)
+        self.lbl_err.pack(fill="x", padx=20, pady=(8, 4))
+        self.txt_phone.set_error_label(self.lbl_err)
+
+        self.btn_submit = ctk.CTkButton(
+            footer,
             text="Confirm & Provision Pharmacy",
             height=38,
             font=accessibility_manager.get_font(13, weight="bold"),
             fg_color=Theme.PRIMARY,
             hover_color=Theme.PRIMARY_HOVER,
             command=self._submit
-        ).pack(fill="x", padx=30, pady=(8, 16))
+        )
+        self.btn_submit.pack(fill="x", padx=20, pady=(0, 14))
 
     def _make_field(self, parent, label: str, placeholder: str, show: Optional[str] = None):
-        ctk.CTkLabel(parent, text=label, font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=30, pady=(3, 1))
-        entry = ctk.CTkEntry(parent, placeholder_text=placeholder, height=30, show=show, font=accessibility_manager.get_font(12))
-        entry.pack(fill="x", padx=30, pady=(0, 2))
+        ctk.CTkLabel(parent, text=label, font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=24, pady=(4, 2))
+        entry = ctk.CTkEntry(parent, placeholder_text=placeholder, height=34, show=show, font=accessibility_manager.get_font(12))
+        entry.pack(fill="x", padx=24, pady=(0, 4))
         return entry
 
     def _submit(self):
+        if self._is_submitting:
+            return
         name = self.txt_name.get().strip()
         lic = self.txt_lic.get().strip()
         owner = self.txt_owner.get().strip()
-        phone = self.txt_phone.get().strip()
+        ok_ph, phone, _ = self.txt_phone.validate(required=True)
+        if not ok_ph:
+            return
         email = self.txt_email.get().strip()
         u = self.txt_user.get().strip()
         p = self.txt_pwd.get().strip()
 
         if not all([name, lic, owner, phone, email, u, p]):
-            self.lbl_err.configure(text="All required fields must be completed.")
+            self.lbl_err.configure(text="All required fields must be completed.", text_color=Theme.DANGER_TEXT)
             return
 
+        self._is_submitting = True
+        self.btn_submit.configure(state="disabled", text="Provisioning...")
         try:
             self.api_client.register_pharmacy({
                 "name": name,
@@ -643,7 +669,9 @@ class RegisterPharmacyModal(ctk.CTkToplevel):
             self.destroy()
             self.on_registered()
         except Exception as e:
-            self.lbl_err.configure(text=str(e)[:45])
+            self._is_submitting = False
+            self.btn_submit.configure(state="normal", text="Confirm & Provision Pharmacy")
+            self.lbl_err.configure(text=str(e).replace("RuntimeError: ", "")[:100], text_color=Theme.DANGER_TEXT)
 
 
 class ReplyTicketModal(ctk.CTkToplevel):

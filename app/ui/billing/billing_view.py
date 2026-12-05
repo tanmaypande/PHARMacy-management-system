@@ -20,6 +20,7 @@ from app.ui.common.async_task import run_in_background
 from app.ui.components.badge import StatusBadge
 from app.ui.components.stat_card import StatCard
 from app.ui.components.data_table import DataTable
+from app.ui.components.validated_inputs import MobileNumberEntry
 from app.reports.invoice_generator import InvoiceGenerator
 
 
@@ -344,8 +345,16 @@ class NewBillModal(ctk.CTkToplevel):
         # Patient Phone
         col_cphone = ctk.CTkFrame(cust_row, fg_color="transparent")
         col_cphone.grid(row=0, column=1, sticky="ew", padx=4)
-        ctk.CTkLabel(col_cphone, text="Phone Number", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w")
-        self.entry_cust_phone = ctk.CTkEntry(col_cphone, placeholder_text="e.g. 555-0199", height=34, border_color=Theme.BORDER, font=accessibility_manager.get_font(12))
+        ctk.CTkLabel(col_cphone, text="Mobile Number (10 digits)", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w")
+        self.entry_cust_phone = MobileNumberEntry(
+            col_cphone,
+            placeholder_text="e.g. 9876543210",
+            height=34,
+            border_color=Theme.BORDER,
+            font=accessibility_manager.get_font(12),
+            required=False,
+            field_label="Customer mobile number",
+        )
         self.entry_cust_phone.pack(fill="x", pady=(2, 0))
 
         # Tender / Payment Mode
@@ -799,7 +808,10 @@ class NewBillModal(ctk.CTkToplevel):
             return
 
         cust_name = self.entry_cust_name.get().strip() or "Walk-in Patient"
-        cust_phone = self.entry_cust_phone.get().strip() or None
+        ok_ph, cust_phone, err_msg = self.entry_cust_phone.validate(required=False)
+        if not ok_ph:
+            self._show_error(err_msg)
+            return
         payment_method = self.payment_var.get()
 
         try:

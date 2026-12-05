@@ -10,6 +10,7 @@ from app.models.batch import MedicineBatch
 from app.models.medicine import Medicine
 from app.models.customer import Customer
 from app.repositories.stock_movement_repository import StockMovementRepository
+from app.core.validators import validate_indian_mobile
 
 
 class BillingService:
@@ -72,7 +73,8 @@ class BillingService:
                 return existing_sale
 
         customer_name = (sale_data.get("customer_name") or "Walk-in Customer").strip()
-        customer_phone = (sale_data.get("customer_phone") or "").strip() or None
+        raw_phone = sale_data.get("customer_phone")
+        customer_phone = validate_indian_mobile(raw_phone, required=False, field_label="Customer phone number")
         payment_method = sale_data.get("payment_method", "Cash")
         cashier_name = sale_data.get("cashier_name", "Pharmacist")
         notes = sale_data.get("notes")

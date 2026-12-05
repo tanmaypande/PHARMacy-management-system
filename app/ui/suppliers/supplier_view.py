@@ -13,6 +13,7 @@ from app.ui.components.dialogs import ConfirmDialog, DetailModal
 from app.ui.components.data_table import DataTable
 from app.ui.components.stat_card import StatCard
 from app.ui.components.ui_primitives import PageHeader, ResponsiveGrid
+from app.ui.components.validated_inputs import MobileNumberEntry
 
 
 class SupplierModal(ctk.CTkToplevel):
@@ -71,11 +72,17 @@ class SupplierModal(ctk.CTkToplevel):
 
         c2 = ctk.CTkFrame(row, fg_color="transparent")
         c2.pack(side="right", fill="x", expand=True, padx=(6, 0))
-        ctk.CTkLabel(c2, text="Phone Number", font=accessibility_manager.get_font(12)).pack(anchor="w")
-        self.entry_phone = ctk.CTkEntry(c2, placeholder_text="e.g. +91 98765 00000", height=36)
+        ctk.CTkLabel(c2, text="Mobile Number (10 digits)", font=accessibility_manager.get_font(12)).pack(anchor="w")
+        self.entry_phone = MobileNumberEntry(
+            c2,
+            placeholder_text="e.g. 9876500000",
+            height=36,
+            required=False,
+            field_label="Supplier mobile number",
+        )
         self.entry_phone.pack(fill="x", pady=(2, 0))
         if self.supplier and self.supplier.get("phone"):
-            self.entry_phone.insert(0, self.supplier["phone"])
+            self.entry_phone.set_value(self.supplier["phone"])
 
         # Email
         ctk.CTkLabel(container, text="Email Address", font=accessibility_manager.get_font(12)).pack(anchor="w")
@@ -112,6 +119,7 @@ class SupplierModal(ctk.CTkToplevel):
 
         self.lbl_err = ctk.CTkLabel(container, text="", text_color=Theme.DANGER_TEXT, font=accessibility_manager.get_font(11))
         self.lbl_err.pack(anchor="w", pady=(0, 8))
+        self.entry_phone.set_error_label(self.lbl_err)
 
         btn_box = ctk.CTkFrame(container, fg_color="transparent")
         btn_box.pack(fill="x")
@@ -139,11 +147,14 @@ class SupplierModal(ctk.CTkToplevel):
         if not name:
             self.lbl_err.configure(text="Supplier company name is required.")
             return
+        ok_ph, phone_val, _ = self.entry_phone.validate(required=False)
+        if not ok_ph:
+            return
 
         payload = {
             "name": name,
             "contact_person": self.entry_contact.get().strip() or None,
-            "phone": self.entry_phone.get().strip() or None,
+            "phone": phone_val,
             "email": self.entry_email.get().strip() or None,
             "address": self.entry_addr.get().strip() or None,
             "gstin": self.entry_gstin.get().strip() or None,

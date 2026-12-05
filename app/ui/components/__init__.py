@@ -8,6 +8,10 @@ from app.ui.components.header import TopHeader
 from app.ui.components.empty_state import EmptyState
 from app.ui.components.dialogs import ConfirmDialog, AlertsModal, DetailModal
 from app.ui.components.data_table import DataTable
+from app.ui.components.validated_inputs import (
+    MobileNumberEntry,
+    validate_mobile_field,
+)
 from app.ui.components.ui_primitives import (
     PageHeader,
     SectionCard,
@@ -29,6 +33,8 @@ __all__ = [
     "AlertsModal",
     "DetailModal",
     "DataTable",
+    "MobileNumberEntry",
+    "validate_mobile_field",
     "PageHeader",
     "SectionCard",
     "SearchBar",

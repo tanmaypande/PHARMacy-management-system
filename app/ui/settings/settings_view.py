@@ -2,6 +2,7 @@ import customtkinter as ctk
 from app.ui.theme import Theme
 from app.ui.accessibility.accessibility_manager import accessibility_manager
 from app.ui.components.badge import StatusBadge
+from app.ui.components.validated_inputs import MobileNumberEntry
 
 
 class SettingsView(ctk.CTkFrame):
@@ -236,8 +237,15 @@ class SettingsView(ctk.CTkFrame):
 
         c_ph = ctk.CTkFrame(row_gst, fg_color="transparent")
         c_ph.pack(side="right", fill="x", expand=True, padx=(6, 0))
-        ctk.CTkLabel(c_ph, text="Contact Phone", font=accessibility_manager.get_font(12), text_color=Theme.TEXT_MAIN).pack(anchor="w")
-        self.entry_store_phone = ctk.CTkEntry(c_ph, height=36, **Theme.input_style())
+        ctk.CTkLabel(c_ph, text="Contact Mobile (10 digits)", font=accessibility_manager.get_font(12), text_color=Theme.TEXT_MAIN).pack(anchor="w")
+        self.entry_store_phone = MobileNumberEntry(
+            c_ph,
+            placeholder_text="10-digit mobile (e.g. 9876543210)",
+            height=36,
+            **Theme.input_style(),
+            required=False,
+            field_label="Store contact mobile",
+        )
         self.entry_store_phone.pack(fill="x", pady=(2, 0))
 
         btn_save_store = ctk.CTkButton(
@@ -366,8 +374,7 @@ class SettingsView(ctk.CTkFrame):
                 self.entry_store_gst.delete(0, "end")
                 self.entry_store_gst.insert(0, settings["store_gstin"])
             if "store_phone" in settings:
-                self.entry_store_phone.delete(0, "end")
-                self.entry_store_phone.insert(0, settings["store_phone"])
+                self.entry_store_phone.set_value(settings["store_phone"])
 
         run_in_background(_fetch, on_success=_on_done)
 
@@ -375,11 +382,16 @@ class SettingsView(ctk.CTkFrame):
         from app.ui.common.async_task import run_in_background
         import tkinter.messagebox as msg
 
+        ok_ph, clean_phone, err_msg = self.entry_store_phone.validate(required=False)
+        if not ok_ph:
+            msg.showerror("Invalid Mobile Number", err_msg)
+            return
+
         payload = {
             "store_name": self.entry_store_name.get().strip() or "MediCare Pharmacy",
             "store_address": self.entry_store_addr.get().strip(),
             "store_gstin": self.entry_store_gst.get().strip(),
-            "store_phone": self.entry_store_phone.get().strip(),
+            "store_phone": clean_phone or "",
         }
 
         def _do():

@@ -11,6 +11,7 @@ from app.ui.components import (
     SectionCard,
     StatusBadge,
     ResponsiveGrid,
+    MobileNumberEntry,
 )
 from app.client.api_client import APIClient
 
@@ -267,9 +268,24 @@ class OwnerView(ctk.CTkFrame):
 
         self.txt_prof_name = self._make_input(card.body, "Pharmacy Trade Name", "")
         self.txt_prof_lic = self._make_input(card.body, "Drug Controller License No (Locked)", "", state="disabled")
-        self.txt_prof_phone = self._make_input(card.body, "Phone Number", "")
+        ctk.CTkLabel(card.body, text="Mobile Number (10 digits) *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", pady=(6, 2))
+        self.txt_prof_phone = MobileNumberEntry(
+            card.body,
+            height=34,
+            corner_radius=Theme.RADIUS_INPUT,
+            fg_color=Theme.BG_INPUT,
+            border_color=Theme.BORDER,
+            font=accessibility_manager.get_font(12),
+            required=True,
+            field_label="Pharmacy mobile number",
+        )
+        self.txt_prof_phone.pack(fill="x", pady=(0, 4))
         self.txt_prof_email = self._make_input(card.body, "Official Email", "")
         self.txt_prof_addr = self._make_input(card.body, "Physical Dispensary Address", "")
+
+        self.lbl_prof_msg = ctk.CTkLabel(card.body, text="", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.SUCCESS_TEXT)
+        self.lbl_prof_msg.pack(anchor="w", pady=(4, 0))
+        self.txt_prof_phone.set_error_label(self.lbl_prof_msg)
 
         ctk.CTkButton(
             card.body,
@@ -370,8 +386,7 @@ class OwnerView(ctk.CTkFrame):
         self.txt_prof_lic.delete(0, "end")
         self.txt_prof_lic.insert(0, prof.get("license_number", ""))
         self.txt_prof_lic.configure(state="disabled")
-        self.txt_prof_phone.delete(0, "end")
-        self.txt_prof_phone.insert(0, prof.get("phone", ""))
+        self.txt_prof_phone.set_value(prof.get("phone", ""))
         self.txt_prof_email.delete(0, "end")
         self.txt_prof_email.insert(0, prof.get("email", ""))
         self.txt_prof_addr.delete(0, "end")
@@ -510,17 +525,22 @@ class OwnerView(ctk.CTkFrame):
                 pass
 
     def _save_profile(self):
+        ok_ph, clean_phone, err_msg = self.txt_prof_phone.validate(required=True)
+        if not ok_ph:
+            self.lbl_prof_msg.configure(text=err_msg, text_color=Theme.DANGER_TEXT)
+            return
         payload = {
             "name": self.txt_prof_name.get().strip(),
-            "phone": self.txt_prof_phone.get().strip(),
+            "phone": clean_phone,
             "email": self.txt_prof_email.get().strip(),
             "address": self.txt_prof_addr.get().strip()
         }
         try:
             self.api_client.update_pharmacy_profile(payload)
+            self.lbl_prof_msg.configure(text="✓ Pharmacy profile updated successfully.", text_color=Theme.SUCCESS_TEXT)
             self.load_data()
-        except Exception:
-            pass
+        except Exception as exc:
+            self.lbl_prof_msg.configure(text=str(exc).replace("RuntimeError: ", "")[:80], text_color=Theme.DANGER_TEXT)
 
 
 class AddExpenseModal(ctk.CTkToplevel):

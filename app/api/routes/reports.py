@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from typing import Dict, Optional
 from app.core.database import get_db
 from app.core.permissions import require_permission, require_roles, resolve_tenant_pharmacy_id, normalize_role
+from app.core.validators import validate_indian_mobile
 from app.models.user import User
 from app.services.report_service import ReportService
 from app.utils.backup import backup_database, list_backups, verify_or_restore_backup
@@ -118,6 +119,11 @@ def update_store_settings(
 ):
     p_id = resolve_tenant_pharmacy_id(current_user)
     repo = StoreSettingRepository(db)
+    if "store_phone" in req.settings and req.settings["store_phone"] != "":
+        try:
+            validate_indian_mobile(req.settings["store_phone"], required=False, field_label="Store contact phone")
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
     for k, v in req.settings.items():
         repo.set_value(k, str(v), pharmacy_id=p_id)
     return {"status": "success", "settings": repo.get_all(pharmacy_id=p_id)}

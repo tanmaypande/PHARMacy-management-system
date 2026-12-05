@@ -13,6 +13,7 @@ from app.ui.accessibility.accessibility_manager import accessibility_manager
 from app.ui.common.async_task import run_in_background
 from app.ui.components.data_table import DataTable
 from app.ui.components.dialogs import DetailModal
+from app.ui.components.validated_inputs import MobileNumberEntry
 
 
 class ForceChangePasswordModal(ctk.CTkToplevel):
@@ -257,9 +258,20 @@ class UserModal(ctk.CTkToplevel):
             self.entry_username.bind("<KeyRelease>", lambda _e: setattr(self, "_username_manually_edited", bool(self.entry_username.get().strip())))
 
         _lbl("Email Address *", 2, 0)
-        _lbl("Mobile Number *", 2, 1)
+        _lbl("Mobile Number (10 digits) *", 2, 1)
         self.entry_email = _ent("staff@pharmacy.com", 3, 0, val=(self.user_row or {}).get("email"))
-        self.entry_phone = _ent("+91 98765 43210", 3, 1, val=(self.user_row or {}).get("phone"))
+        self.entry_phone = MobileNumberEntry(
+            scroll,
+            placeholder_text="10-digit mobile (e.g. 9876543210)",
+            height=34,
+            **Theme.input_style(),
+            font=accessibility_manager.get_font(12),
+            required=True,
+            field_label="Mobile number",
+        )
+        self.entry_phone.grid(row=3, column=1, sticky="ew", padx=6, pady=(0, 4))
+        if (self.user_row or {}).get("phone"):
+            self.entry_phone.set_value((self.user_row or {}).get("phone"))
 
         _lbl("Employee Role *", 4, 0)
         _lbl("Account Status *", 4, 1)
@@ -314,6 +326,7 @@ class UserModal(ctk.CTkToplevel):
 
         self.lbl_err = ctk.CTkLabel(footer, text="", text_color=Theme.DANGER_TEXT, font=accessibility_manager.get_font(11, weight="bold"), anchor="w", wraplength=490)
         self.lbl_err.pack(fill="x", padx=20, pady=(8, 4))
+        self.entry_phone.set_error_label(self.lbl_err)
 
         btn_box = ctk.CTkFrame(footer, fg_color="transparent")
         btn_box.pack(fill="x", padx=20, pady=(0, 14))
@@ -390,8 +403,8 @@ class UserModal(ctk.CTkToplevel):
         if e and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", e):
             self.lbl_err.configure(text="Please enter a valid Email Address.", text_color=Theme.DANGER_TEXT)
             return
-        if ph and len(re.sub(r"\D", "", ph)) < 7:
-            self.lbl_err.configure(text="Mobile Number must contain at least 7 digits.", text_color=Theme.DANGER_TEXT)
+        ok_ph, ph, _ = self.entry_phone.validate(required=(not self.user_row))
+        if not ok_ph:
             return
 
         if self.user_row:
@@ -423,7 +436,7 @@ class UserModal(ctk.CTkToplevel):
             self.lbl_err.configure(text="Email Address is required.", text_color=Theme.DANGER_TEXT)
             return
         if not ph:
-            self.lbl_err.configure(text="Mobile Number is required.", text_color=Theme.DANGER_TEXT)
+            self.lbl_err.configure(text="Mobile Number is required and must be 10 digits.", text_color=Theme.DANGER_TEXT)
             return
         if len(p) < 6:
             self.lbl_err.configure(text="Password must be at least 6 characters long.", text_color=Theme.DANGER_TEXT)

@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.models.customer import Customer
 from app.repositories.customer_repository import CustomerRepository
 from app.repositories.audit_repository import AuditRepository
+from app.core.validators import validate_indian_mobile, validate_email_address
 import uuid
 
 
@@ -92,7 +93,8 @@ class CustomerService:
         dob = self._parse_dob(data.get("date_of_birth"))
         age = self._compute_age(dob, data.get("age"))
         patient_code = (data.get("patient_code") or "").strip() or f"PAT-{date.today().year}-{uuid.uuid4().hex[:4].upper()}"
-        phone_val = data.get("phone").strip() if data.get("phone") and str(data.get("phone")).strip() else None
+        phone_val = validate_indian_mobile(data.get("phone"), required=False, field_label="Mobile number")
+        email_val = validate_email_address(data.get("email"), required=False, field_label="Email address")
         dup_warn = False
         if phone_val:
             dup_warn = self.repo.get_by_phone(phone_val, pharmacy_id=pharmacy_id) is not None
@@ -102,7 +104,7 @@ class CustomerService:
             patient_code=patient_code,
             name=name,
             phone=phone_val,
-            email=data.get("email"),
+            email=email_val,
             address=data.get("address"),
             date_of_birth=dob if include_clinical else None,
             age=age,
@@ -138,7 +140,11 @@ class CustomerService:
 
         if "name" in data and data["name"] and data["name"].strip():
             c.name = data["name"].strip()
-        for field in ("phone", "email", "address", "gender", "emergency_contact", "medical_history", "allergies"):
+        if "phone" in data and data["phone"] is not None:
+            c.phone = validate_indian_mobile(data["phone"], required=False, field_label="Mobile number")
+        if "email" in data and data["email"] is not None:
+            c.email = validate_email_address(data["email"], required=False, field_label="Email address")
+        for field in ("address", "gender", "emergency_contact", "medical_history", "allergies"):
             if field in data and data[field] is not None:
                 setattr(c, field, data[field])
         if "date_of_birth" in data and data["date_of_birth"] is not None:

@@ -16,6 +16,7 @@ from app.ui.components.dialogs import ConfirmDialog
 from app.ui.components.data_table import DataTable
 from app.ui.components.stat_card import StatCard
 from app.ui.components.ui_primitives import PageHeader, ResponsiveGrid, SectionCard
+from app.ui.components.validated_inputs import MobileNumberEntry
 
 
 class CustomerModal(ctk.CTkToplevel):
@@ -62,9 +63,20 @@ class CustomerModal(ctk.CTkToplevel):
             return e
 
         _lbl(grid, "Patient Full Name *", 0, 0)
-        _lbl(grid, "Mobile / Phone *", 0, 1)
+        _lbl(grid, "Mobile / Phone (10 digits) *", 0, 1)
         self.entry_name = _ent(grid, "e.g. Ananya Sharma", 1, 0, "name")
-        self.entry_phone = _ent(grid, "+91 98765 12345", 1, 1, "phone")
+        self.entry_phone = MobileNumberEntry(
+            grid,
+            placeholder_text="10-digit mobile (e.g. 9876512345)",
+            height=34,
+            **Theme.input_style(),
+            font=accessibility_manager.get_font(12),
+            required=True,
+            field_label="Mobile number",
+        )
+        self.entry_phone.grid(row=1, column=1, sticky="ew", padx=4, pady=(0, 6))
+        if self.customer and self.customer.get("phone") is not None:
+            self.entry_phone.set_value(str(self.customer.get("phone")))
 
         _lbl(grid, "Date of Birth (YYYY-MM-DD)", 2, 0)
         _lbl(grid, "Age (Years)", 2, 1)
@@ -109,6 +121,7 @@ class CustomerModal(ctk.CTkToplevel):
 
         self.lbl_err = ctk.CTkLabel(scroll, text="", text_color=Theme.DANGER_TEXT, font=accessibility_manager.get_font(11))
         self.lbl_err.pack(anchor="w", padx=4, pady=(0, 6))
+        self.entry_phone.set_error_label(self.lbl_err)
 
         btn_box = ctk.CTkFrame(scroll, fg_color="transparent")
         btn_box.pack(fill="x", padx=4)
@@ -118,9 +131,11 @@ class CustomerModal(ctk.CTkToplevel):
 
     def _save(self):
         name = self.entry_name.get().strip()
-        phone = self.entry_phone.get().strip()
         if not name:
             self.lbl_err.configure(text="Patient name is required.")
+            return
+        ok_ph, phone, _ = self.entry_phone.validate(required=True)
+        if not ok_ph:
             return
         age_raw = self.entry_age.get().strip()
         age_val = None

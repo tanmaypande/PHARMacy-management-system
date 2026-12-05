@@ -12,6 +12,7 @@ from app.ui.components import (
     SectionCard,
     StatusBadge,
     ResponsiveGrid,
+    MobileNumberEntry,
 )
 from app.client.api_client import APIClient
 
@@ -181,7 +182,18 @@ class CustomerPortalView(ctk.CTkFrame):
         box.pack(fill="x", padx=20, pady=20)
 
         self.txt_prof_name = self._make_input(box.body, "Full Name", "")
-        self.txt_prof_phone = self._make_input(box.body, "Phone Number", "")
+        ctk.CTkLabel(box.body, text="Mobile Number (10 digits) *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", pady=(6, 2))
+        self.txt_prof_phone = MobileNumberEntry(
+            box.body,
+            height=34,
+            corner_radius=Theme.RADIUS_INPUT,
+            fg_color=Theme.BG_INPUT,
+            border_color=Theme.BORDER,
+            font=accessibility_manager.get_font(12),
+            required=True,
+            field_label="Mobile number",
+        )
+        self.txt_prof_phone.pack(fill="x", pady=(0, 4))
         self.txt_prof_email = self._make_input(box.body, "Email Address", "")
         self.txt_prof_addr = self._make_input(box.body, "Delivery / Residential Address", "")
 
@@ -190,6 +202,7 @@ class CustomerPortalView(ctk.CTkFrame):
 
         self.lbl_prof_msg = ctk.CTkLabel(box.body, text="", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.SUCCESS_TEXT)
         self.lbl_prof_msg.pack(anchor="w")
+        self.txt_prof_phone.set_error_label(self.lbl_prof_msg)
 
         ctk.CTkButton(
             box.body,
@@ -324,8 +337,7 @@ class CustomerPortalView(ctk.CTkFrame):
         prof = payload.get("prof") or {}
         self.txt_prof_name.delete(0, "end")
         self.txt_prof_name.insert(0, prof.get("name", ""))
-        self.txt_prof_phone.delete(0, "end")
-        self.txt_prof_phone.insert(0, prof.get("phone", ""))
+        self.txt_prof_phone.set_value(prof.get("phone", ""))
         self.txt_prof_email.delete(0, "end")
         self.txt_prof_email.insert(0, prof.get("email", ""))
         self.txt_prof_addr.delete(0, "end")
@@ -385,17 +397,21 @@ class CustomerPortalView(ctk.CTkFrame):
                 StatusBadge(rf, text=rx.get("status", "Pending"), variant=rx.get("status", "pending")).pack(side="right", padx=6, pady=3)
 
     def _save_profile(self):
+        ok_ph, clean_phone, err_msg = self.txt_prof_phone.validate(required=True)
+        if not ok_ph:
+            self.lbl_prof_msg.configure(text=err_msg, text_color=Theme.DANGER_TEXT)
+            return
         try:
             self.api_client.update_customer_profile({
                 "name": self.txt_prof_name.get().strip(),
-                "phone": self.txt_prof_phone.get().strip(),
+                "phone": clean_phone,
                 "email": self.txt_prof_email.get().strip(),
                 "address": self.txt_prof_addr.get().strip()
             })
             self.lbl_prof_msg.configure(text="✓ Profile updated successfully.", text_color=Theme.SUCCESS_TEXT)
             self.load_data()
         except Exception as e:
-            self.lbl_prof_msg.configure(text=str(e)[:60], text_color=Theme.DANGER_TEXT)
+            self.lbl_prof_msg.configure(text=str(e).replace("RuntimeError: ", "")[:80], text_color=Theme.DANGER_TEXT)
 
     def _view_invoice(self, row: Dict[str, Any]):
         sale_id = row.get("id")
