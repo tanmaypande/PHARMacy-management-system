@@ -2,6 +2,9 @@ import customtkinter as ctk
 from typing import Callable, Dict, Any, Optional
 from app.ui.theme import Theme
 from app.ui.accessibility import accessibility_manager
+from app.ui.common.async_task import run_in_background
+from app.ui.components.validated_inputs import MobileNumberEntry
+from app.core.validators import validate_email_address
 from app.client.api_client import APIClient
 
 
@@ -109,7 +112,7 @@ class LoginView(ctk.CTkFrame):
 
         ctk.CTkLabel(
             auth_col,
-            text="Enter your credentials or select a demo stakeholder below.",
+            text="Enter your registered username or email and password.",
             font=accessibility_manager.get_font(12),
             text_color=Theme.TEXT_MUTED,
             anchor="w"
@@ -158,7 +161,9 @@ class LoginView(ctk.CTkFrame):
             text="",
             font=accessibility_manager.get_font(11, weight="bold"),
             text_color=Theme.DANGER_TEXT,
-            anchor="w"
+            anchor="w",
+            justify="left",
+            wraplength=420,
         )
         self.lbl_error.pack(fill="x", pady=(0, 8))
 
@@ -180,68 +185,48 @@ class LoginView(ctk.CTkFrame):
 
         ctk.CTkLabel(
             auth_col,
-            text="QUICK STAKEHOLDER DEMO ACCESS",
+            text="SECURE ROLE-BASED WORKSPACE ACCESS",
             font=accessibility_manager.get_font(10, weight="bold"),
             text_color=Theme.TEXT_MUTED,
             anchor="w"
-        ).pack(fill="x", pady=(4, 6))
+        ).pack(fill="x", pady=(4, 4))
 
-        pills_frame = ctk.CTkFrame(auth_col, fg_color="transparent")
-        pills_frame.pack(fill="x", pady=(0, 12))
-
-        stakeholder_demos = [
-            ("👑 Super Admin", "superadmin", "super123"),
-            ("🏢 Owner A", "owner", "owner123"),
-            ("🏥 Owner B", "owner_b", "owner123"),
-            ("💊 Pharmacist", "pharmacist", "pharma123"),
-            ("🧾 Cashier", "cashier", "cashier123"),
-            ("📦 Inventory", "inventory", "stock123"),
-            ("👤 Patient A", "customer", "patient123"),
-            ("👥 Patient B", "customer_b", "patient123"),
-        ]
-
-        row1 = ctk.CTkFrame(pills_frame, fg_color="transparent")
-        row1.pack(fill="x", pady=3)
-        row2 = ctk.CTkFrame(pills_frame, fg_color="transparent")
-        row2.pack(fill="x", pady=3)
-
-        for i, (title, u, p) in enumerate(stakeholder_demos):
-            parent_row = row1 if i < 4 else row2
-            btn = ctk.CTkButton(
-                parent_row,
-                text=title,
-                width=110,
-                height=30,
-                corner_radius=6,
-                font=accessibility_manager.get_font(11, weight="bold"),
-                fg_color=Theme.SECONDARY,
-                hover_color=Theme.SECONDARY_HOVER,
-                text_color=Theme.SECONDARY_TEXT,
-                border_width=1,
-                border_color=Theme.BORDER,
-                cursor="hand2",
-                command=lambda user=u, pwd=p: self._fill_and_login(user, pwd)
-            )
-            btn.pack(side="left", expand=True, fill="x", padx=2)
+        ctk.CTkLabel(
+            auth_col,
+            text="Super Admin, Pharmacy Owners, Pharmacists, Cashiers, Inventory Managers & Patients sign in with their assigned credentials.",
+            font=accessibility_manager.get_font(11),
+            text_color=Theme.TEXT_MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=420,
+        ).pack(fill="x", pady=(0, 12))
 
         footer_frame = ctk.CTkFrame(auth_col, fg_color="transparent")
         footer_frame.pack(fill="x", pady=(2, 0))
         ctk.CTkButton(
             footer_frame,
-            text="New Patient? Self-Register Account →",
-            fg_color="transparent",
+            text="New Patient? Register Account →",
+            height=36,
+            corner_radius=Theme.RADIUS_BUTTON,
+            fg_color=Theme.SECONDARY,
+            hover_color=Theme.SECONDARY_HOVER,
             text_color=Theme.BLUE,
-            hover=False,
+            border_width=1,
+            border_color=Theme.BORDER,
             font=accessibility_manager.get_font(12, weight="bold"),
             cursor="hand2",
             command=self._open_patient_registration
-        ).pack(anchor="w")
+        ).pack(fill="x")
 
     def _fill_and_login(self, username: str, password: str):
         self.txt_username.delete(0, "end")
         self.txt_username.insert(0, username)
         self.txt_password.delete(0, "end")
         self.txt_password.insert(0, password)
+        self.lbl_error.configure(
+            text="✓ Patient account registered! Signing in...",
+            text_color=Theme.SUCCESS_TEXT,
+        )
         self._handle_login()
 
     def _handle_login(self):
@@ -249,21 +234,21 @@ class LoginView(ctk.CTkFrame):
         password = self.txt_password.get().strip()
 
         if not username or not password:
-            self.lbl_error.configure(text="Please enter both username and password.")
+            self.lbl_error.configure(text="Please enter both username/email and password.", text_color=Theme.DANGER_TEXT)
             return
 
         try:
             user_data = self.api_client.login(username, password)
-            self.lbl_error.configure(text="")
+            self.lbl_error.configure(text="", text_color=Theme.DANGER_TEXT)
             self.on_login_success(user_data)
         except Exception as e:
-            err_msg = str(e)
+            err_msg = str(e).replace("RuntimeError: ", "")
             if "401" in err_msg or "Invalid" in err_msg:
-                self.lbl_error.configure(text="Invalid username or password.")
+                self.lbl_error.configure(text="Invalid username/email or password.", text_color=Theme.DANGER_TEXT)
             elif "deactivated" in err_msg.lower() or "inactive" in err_msg.lower() or "suspended" in err_msg.lower():
-                self.lbl_error.configure(text="Account or pharmacy is currently suspended.")
+                self.lbl_error.configure(text="Account or pharmacy is currently suspended.", text_color=Theme.DANGER_TEXT)
             else:
-                self.lbl_error.configure(text=f"Authentication error: {err_msg[:50]}")
+                self.lbl_error.configure(text=f"Authentication error: {err_msg}", text_color=Theme.DANGER_TEXT)
 
     def _open_patient_registration(self):
         RegisterPatientModal(self.winfo_toplevel(), self.api_client, on_registered=self._fill_and_login)
@@ -275,10 +260,11 @@ class RegisterPatientModal(ctk.CTkToplevel):
         self.api_client = api_client
         self.on_registered = on_registered
         self._pharmacy_map: Dict[str, str] = {}
+        self._is_submitting = False
 
         self.title("Patient Self-Registration")
-        self.geometry("460x580")
-        self.resizable(False, False)
+        self.geometry("500x660")
+        self.minsize(460, 560)
         self.configure(fg_color=Theme.BG_APP)
         self.transient(parent)
         self.grab_set()
@@ -287,37 +273,53 @@ class RegisterPatientModal(ctk.CTkToplevel):
         self._build_ui()
 
     def _build_ui(self):
-        container = ctk.CTkFrame(self, fg_color=Theme.BG_CARD, corner_radius=12, border_width=1, border_color=Theme.BORDER)
-        container.pack(fill="both", expand=True, padx=20, pady=20)
+        self.grid_rowconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=0)
+        self.grid_columnconfigure(0, weight=1)
+
+        scroll = ctk.CTkScrollableFrame(
+            self,
+            fg_color=Theme.BG_CARD,
+            corner_radius=12,
+            border_width=1,
+            border_color=Theme.BORDER,
+        )
+        scroll.grid(row=0, column=0, sticky="nsew", padx=18, pady=(16, 8))
 
         ctk.CTkLabel(
-            container,
+            scroll,
             text="Patient Portal Registration",
             font=accessibility_manager.get_font(16, weight="bold"),
             text_color=Theme.TEXT_MAIN
-        ).pack(anchor="w", padx=26, pady=(18, 2))
+        ).pack(anchor="w", padx=20, pady=(12, 2))
         ctk.CTkLabel(
-            container,
-            text="Create a personal account linked to your preferred pharmacy.",
+            scroll,
+            text="Create a personal patient account linked to your pharmacy.",
             font=accessibility_manager.get_font(11),
             text_color=Theme.TEXT_MUTED
-        ).pack(anchor="w", padx=26, pady=(0, 12))
+        ).pack(anchor="w", padx=20, pady=(0, 12))
 
-        ctk.CTkLabel(container, text="Select Registered Pharmacy *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=26, pady=(4, 2))
+        ctk.CTkLabel(
+            scroll,
+            text="Select Registered Pharmacy *",
+            font=accessibility_manager.get_font(11, weight="bold"),
+            text_color=Theme.TEXT_MAIN
+        ).pack(anchor="w", padx=20, pady=(4, 2))
         pharmacy_labels: list[str] = []
         try:
             pharmacies = self.api_client.list_active_pharmacies_public() or []
             for p in pharmacies:
-                label = f"{p.get('name', 'Pharmacy')} ({p.get('address', '')})".strip()
+                addr = (p.get("address") or "").strip()
+                label = f"{p.get('name', 'Pharmacy')} ({addr})" if addr else str(p.get("name", "Pharmacy"))
                 self._pharmacy_map[label] = str(p.get("id", ""))
                 pharmacy_labels.append(label)
         except Exception:
             pass
         if not pharmacy_labels:
-            pharmacy_labels = ["MediCare Central Pharmacy (Default)"]
+            pharmacy_labels = ["No active pharmacy available"]
 
         self.cmb_pharmacy = ctk.CTkOptionMenu(
-            container,
+            scroll,
             values=pharmacy_labels,
             height=34,
             fg_color=Theme.BG_INPUT,
@@ -327,31 +329,82 @@ class RegisterPatientModal(ctk.CTkToplevel):
             font=accessibility_manager.get_font(12)
         )
         self.cmb_pharmacy.set(pharmacy_labels[0])
-        self.cmb_pharmacy.pack(fill="x", padx=26, pady=(0, 6))
+        self.cmb_pharmacy.pack(fill="x", padx=20, pady=(0, 6))
 
-        self.txt_name = self._make_field(container, "Full Name *", "Patient full name")
-        self.txt_phone = self._make_field(container, "Phone Number *", "+91 98765 43210")
-        self.txt_email = self._make_field(container, "Email Address *", "patient@email.com")
-        self.txt_address = self._make_field(container, "Residential Address", "Street and city")
-        self.txt_pwd = self._make_field(container, "Password *", "Choose secure password", show="●")
+        self.txt_name = self._make_field(scroll, "Full Name *", "Patient full name")
 
-        self.lbl_err = ctk.CTkLabel(container, text="", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.DANGER_TEXT)
-        self.lbl_err.pack(anchor="w", padx=26, pady=4)
+        ctk.CTkLabel(
+            scroll,
+            text="Mobile Number (10 digits) *",
+            font=accessibility_manager.get_font(11, weight="bold"),
+            text_color=Theme.TEXT_MAIN
+        ).pack(anchor="w", padx=20, pady=(4, 2))
+        self.txt_phone = MobileNumberEntry(
+            scroll,
+            placeholder_text="10-digit mobile (e.g. 9876543210)",
+            height=34,
+            corner_radius=Theme.RADIUS_INPUT,
+            fg_color=Theme.BG_INPUT,
+            border_color=Theme.BORDER,
+            font=accessibility_manager.get_font(12),
+            required=True,
+            field_label="Mobile number",
+        )
+        self.txt_phone.pack(fill="x", padx=20, pady=(0, 4))
 
-        btn_reg = ctk.CTkButton(
-            container,
-            text="Complete Patient Registration",
+        self.txt_email = self._make_field(scroll, "Email Address *", "patient@email.com")
+        self.txt_address = self._make_field(scroll, "Residential Address", "Street and city")
+        self.txt_pwd = self._make_field(scroll, "Password * (min 6 chars)", "Choose secure password", show="●")
+        self.txt_confirm_pwd = self._make_field(scroll, "Confirm Password *", "Re-enter password", show="●")
+
+        # Pinned Bottom Footer so Register/Save button is ALWAYS visible
+        footer = ctk.CTkFrame(self, fg_color=Theme.BG_CARD, corner_radius=0, border_width=1, border_color=Theme.BORDER)
+        footer.grid(row=1, column=0, sticky="ew")
+
+        self.lbl_err = ctk.CTkLabel(
+            footer,
+            text="",
+            font=accessibility_manager.get_font(11, weight="bold"),
+            text_color=Theme.DANGER_TEXT,
+            anchor="w",
+            justify="left",
+            wraplength=450,
+        )
+        self.lbl_err.pack(fill="x", padx=20, pady=(8, 4))
+        self.txt_phone.set_error_label(self.lbl_err)
+
+        btn_row = ctk.CTkFrame(footer, fg_color="transparent")
+        btn_row.pack(fill="x", padx=20, pady=(0, 14))
+
+        self.btn_reg = ctk.CTkButton(
+            btn_row,
+            text="Save & Register Patient",
             height=38,
             corner_radius=Theme.RADIUS_BUTTON,
             font=accessibility_manager.get_font(13, weight="bold"),
             fg_color=Theme.PRIMARY,
             hover_color=Theme.PRIMARY_HOVER,
+            text_color="#FFFFFF",
+            cursor="hand2",
             command=self._submit
         )
-        btn_reg.pack(fill="x", padx=26, pady=(8, 16))
+        self.btn_reg.pack(side="left", fill="x", expand=True, padx=(0, 8))
+
+        ctk.CTkButton(
+            btn_row,
+            text="Cancel",
+            width=90,
+            height=38,
+            corner_radius=Theme.RADIUS_BUTTON,
+            fg_color=Theme.SECONDARY,
+            hover_color=Theme.SECONDARY_HOVER,
+            text_color=Theme.SECONDARY_TEXT,
+            font=accessibility_manager.get_font(12),
+            command=self.destroy
+        ).pack(side="right")
 
     def _make_field(self, parent, label: str, placeholder: str, show: Optional[str] = None):
-        ctk.CTkLabel(parent, text=label, font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=26, pady=(4, 2))
+        ctk.CTkLabel(parent, text=label, font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=20, pady=(4, 2))
         entry = ctk.CTkEntry(
             parent,
             placeholder_text=placeholder,
@@ -362,34 +415,77 @@ class RegisterPatientModal(ctk.CTkToplevel):
             border_color=Theme.BORDER,
             font=accessibility_manager.get_font(12)
         )
-        entry.pack(fill="x", padx=26, pady=(0, 4))
+        entry.pack(fill="x", padx=20, pady=(0, 4))
         return entry
 
     def _submit(self):
+        if self._is_submitting:
+            return
+
         name = self.txt_name.get().strip()
-        phone = self.txt_phone.get().strip()
         email = self.txt_email.get().strip()
         address = self.txt_address.get().strip()
         password = self.txt_pwd.get().strip()
+        confirm_password = self.txt_confirm_pwd.get().strip()
         pharmacy_label = self.cmb_pharmacy.get()
         pharmacy_id = self._pharmacy_map.get(pharmacy_label)
 
-        if not name or not phone or not email or not password:
-            self.lbl_err.configure(text="Please complete all required fields.")
+        if not name:
+            self.lbl_err.configure(text="Full name is required.", text_color=Theme.DANGER_TEXT)
+            return
+
+        ok_ph, phone, _ = self.txt_phone.validate(required=True)
+        if not ok_ph:
             return
 
         try:
-            payload: Dict[str, Any] = {
-                "name": name,
-                "phone": phone,
-                "email": email,
-                "address": address,
-                "password": password
-            }
-            if pharmacy_id:
-                payload["pharmacy_id"] = pharmacy_id
-            self.api_client.register_patient_account(payload)
-            self.destroy()
-            self.on_registered(email, password)
-        except Exception as e:
-            self.lbl_err.configure(text=str(e)[:50])
+            clean_email = validate_email_address(email, required=True, field_label="Email address").lower()
+        except ValueError as exc:
+            self.lbl_err.configure(text=str(exc), text_color=Theme.DANGER_TEXT)
+            return
+
+        if len(password) < 6:
+            self.lbl_err.configure(text="Password must be at least 6 characters long.", text_color=Theme.DANGER_TEXT)
+            return
+        if password != confirm_password:
+            self.lbl_err.configure(text="Password and Confirm Password do not match.", text_color=Theme.DANGER_TEXT)
+            return
+
+        if self._pharmacy_map and not pharmacy_id:
+            self.lbl_err.configure(text="Please select a valid registered pharmacy.", text_color=Theme.DANGER_TEXT)
+            return
+
+        payload: Dict[str, Any] = {
+            "name": name,
+            "phone": phone,
+            "email": clean_email,
+            "address": address,
+            "password": password
+        }
+        if pharmacy_id:
+            payload["pharmacy_id"] = pharmacy_id
+
+        self._is_submitting = True
+        self.btn_reg.configure(state="disabled", text="Registering Patient...")
+        self.lbl_err.configure(text="Saving patient registration...", text_color=Theme.TEXT_MUTED)
+
+        run_in_background(
+            lambda: self.api_client.register_patient_account(payload),
+            on_success=lambda _res: self._on_registered_success(clean_email, password),
+            on_error=self._on_registered_error,
+            widget=self,
+        )
+
+    def _on_registered_success(self, email: str, password: str):
+        self._is_submitting = False
+        self.lbl_err.configure(text="✓ Patient registered successfully!", text_color=Theme.SUCCESS_TEXT)
+        self.destroy()
+        self.on_registered(email, password)
+
+    def _on_registered_error(self, err: Exception):
+        self._is_submitting = False
+        self.btn_reg.configure(state="normal", text="Save & Register Patient")
+        self.lbl_err.configure(
+            text=f"⚠ {str(err).replace('RuntimeError: ', '')}",
+            text_color=Theme.DANGER_TEXT,
+        )
