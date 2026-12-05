@@ -374,7 +374,7 @@ def test_12_existing_data_integrity_and_tenant_registration(seeded_ids):
     anon = TestClient(app)
     reg = anon.post("/api/v1/customer-portal/register", json={
         "name": f"Tenant B Patient {uid}",
-        "phone": "+91 90000 12345",
+        "phone": f"90{uuid.uuid4().int % 10**8:08d}",
         "email": f"patientb_{uid}@example.com",
         "address": "Sunrise Annex",
         "password": "Password123!",

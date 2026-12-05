@@ -35,7 +35,7 @@ def test_full_pharmacy_workflow():
     sup_res = client.post("/api/v1/suppliers", json={
         "name": sup_name,
         "contact_person": "Dr. Vikas",
-        "phone": "+91 98111 22233",
+        "phone": "9811122233",
         "email": "orders@globalpharma.com"
     })
     assert sup_res.status_code == 200
@@ -45,7 +45,7 @@ def test_full_pharmacy_workflow():
     cust_name = f"Patient {uuid.uuid4().hex[:6]}"
     cust_res = client.post("/api/v1/customers", json={
         "name": cust_name,
-        "phone": "+91 98765 00112"
+        "phone": "9876500112"
     })
     assert cust_res.status_code == 200
     customer_id = cust_res.json()["id"]
@@ -104,7 +104,7 @@ def test_full_pharmacy_workflow():
     sale_res = client.post("/api/v1/sales", json={
         "customer_id": customer_id,
         "customer_name": cust_name,
-        "customer_phone": "+91 98765 00112",
+        "customer_phone": "9876500112",
         "payment_method": "Cash",
         "cashier_name": "Dr. Pharmacist",
         "discount_percent": 10.0,

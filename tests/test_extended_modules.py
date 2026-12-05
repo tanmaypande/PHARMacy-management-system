@@ -57,7 +57,7 @@ def test_supplier_crud():
     create_resp = client.post("/api/v1/suppliers", json={
         "name": name,
         "contact_person": "Mr. Vendor",
-        "phone": "+91 99999 11111",
+        "phone": "9999911111",
         "email": "vendor@test.com"
     })
     assert create_resp.status_code == 200
@@ -76,7 +76,7 @@ def test_supplier_crud():
 def test_customer_crud():
     import uuid
     name = f"Patient {uuid.uuid4().hex[:6]}"
-    phone = f"98765{uuid.uuid4().hex[:5]}"
+    phone = f"98765{uuid.uuid4().int % 10**5:05d}"
     create_resp = client.post("/api/v1/customers", json={
         "name": name,
         "phone": phone,
@@ -165,7 +165,7 @@ def test_pdf_invoice_generation():
     sample_sale = {
         "invoice_number": "INV-TEST-0001",
         "customer_name": "John Doe",
-        "customer_phone": "+91 98765 43210",
+        "customer_phone": "9876543210",
         "payment_method": "Cash",
         "subtotal": 150.00,
         "discount_amount": 10.00,

@@ -38,7 +38,7 @@ def test_super_admin_endpoints():
         "name": "Apollo Care Dispensary",
         "license_number": f"DL-APOLLO-{uid}",
         "owner_name": "Dr. Sunita Rao",
-        "phone": "+91 91122 33445",
+        "phone": "9112233445",
         "email": f"apollo_{uid}@care.com",
         "address": "45 Green Park, Metro City",
         "subscription_plan": "Enterprise",
@@ -114,19 +114,17 @@ def test_pharmacist_endpoints():
     ph_client = make_authed_client(app, "pharmacist", "pharma123")
     with SessionLocal() as db:
         pharmacy = db.query(Pharmacy).filter(Pharmacy.name.ilike("%MediCare%")).first() or db.query(Pharmacy).first()
-        rx = db.query(Prescription).filter(Prescription.pharmacy_id == pharmacy.id).first()
-        if not rx:
-            cust = db.query(Customer).filter(Customer.pharmacy_id == pharmacy.id).first()
-            rx = Prescription(
-                pharmacy_id=pharmacy.id,
-                prescription_number=f"RX-TEST-{uuid.uuid4().hex[:6]}",
-                customer_id=cust.id if cust else None,
-                doctor_name="Dr. V. Mehta",
-                status="Pending"
-            )
-            db.add(rx)
-            db.commit()
-            db.refresh(rx)
+        cust = db.query(Customer).filter(Customer.pharmacy_id == pharmacy.id).first()
+        rx = Prescription(
+            pharmacy_id=pharmacy.id,
+            prescription_number=f"RX-TEST-{uuid.uuid4().hex[:6]}",
+            customer_id=cust.id if cust else None,
+            doctor_name="Dr. V. Mehta",
+            status="Pending"
+        )
+        db.add(rx)
+        db.commit()
+        db.refresh(rx)
         rx_id = str(rx.id)
         cust_id = str(rx.customer_id) if rx.customer_id else None
 
@@ -222,7 +220,7 @@ def test_customer_portal_workflow():
     # 1. Patient self-registration
     patient_payload = {
         "name": "Deepak Verma",
-        "phone": "+91 98888 11111",
+        "phone": f"98{uuid.uuid4().int % 10**8:08d}",
         "email": f"deepak_{uid}@verma.com",
         "address": "77 Lotus Boulevard",
         "password": "patient_secure_123"

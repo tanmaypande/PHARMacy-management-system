@@ -93,7 +93,7 @@ def test_create_sale_success_and_stock_deduction(client, setup_test_medicines_an
 
     sale_payload = {
         "customer_name": "John Doe Patient",
-        "customer_phone": "555-0199",
+        "customer_phone": "9876543210",
         "payment_method": "Cash",
         "discount_percent": 10.0,  # 10% discount
         "tax_percent": 5.0,        # 5% tax
