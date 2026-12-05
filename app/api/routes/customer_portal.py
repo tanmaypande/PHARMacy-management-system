@@ -7,7 +7,7 @@ from app.core.database import get_db
 from app.core.permissions import require_roles, normalize_role, resolve_tenant_pharmacy_id
 from app.models.user import User
 from app.models.pharmacy import Pharmacy
-from app.services.customer_portal_service import CustomerPortalService
+from app.services.customer_portal_service import CustomerPortalService, ensure_user_customer_profile
 
 router = APIRouter(prefix="/api/v1/customer-portal", tags=["Customer Portal"])
 
@@ -43,11 +43,17 @@ class CustomerTicketRequest(BaseModel):
     customer_id: Optional[str] = None
 
 
-def _resolve_customer_id(current_user: User, requested_customer_id: Optional[str] = None) -> uuid.UUID:
+def _resolve_customer_id(
+    current_user: User,
+    requested_customer_id: Optional[str] = None,
+    db: Optional[Session] = None,
+) -> uuid.UUID:
     if normalize_role(current_user.role) == "super_admin":
         if not requested_customer_id:
             raise HTTPException(status_code=400, detail="customer_id required for super_admin query.")
         return uuid.UUID(str(requested_customer_id))
+    if not current_user.customer_id and db is not None and current_user.pharmacy_id:
+        ensure_user_customer_profile(db, current_user)
     if not current_user.customer_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is not linked to a customer profile.")
     if requested_customer_id and str(requested_customer_id).strip() != str(current_user.customer_id):
@@ -86,7 +92,7 @@ def get_dashboard(
     current_user: User = Depends(require_roles("super_admin", "customer")),
     db: Session = Depends(get_db)
 ):
-    c_id = _resolve_customer_id(current_user, customer_id)
+    c_id = _resolve_customer_id(current_user, customer_id, db=db)
     svc = CustomerPortalService(db)
     return svc.get_dashboard_metrics(str(c_id))
 
@@ -97,7 +103,7 @@ def get_my_profile(
     current_user: User = Depends(require_roles("super_admin", "customer")),
     db: Session = Depends(get_db)
 ):
-    c_id = _resolve_customer_id(current_user, customer_id)
+    c_id = _resolve_customer_id(current_user, customer_id, db=db)
     svc = CustomerPortalService(db)
     try:
         return svc.get_my_profile(c_id)
@@ -111,7 +117,7 @@ def update_my_profile(
     current_user: User = Depends(require_roles("customer")),
     db: Session = Depends(get_db)
 ):
-    c_id = _resolve_customer_id(current_user)
+    c_id = _resolve_customer_id(current_user, db=db)
     svc = CustomerPortalService(db)
     try:
         return svc.update_my_profile(
@@ -144,7 +150,7 @@ def upload_prescription(
     current_user: User = Depends(require_roles("super_admin", "customer")),
     db: Session = Depends(get_db)
 ):
-    c_id = _resolve_customer_id(current_user, req.customer_id)
+    c_id = _resolve_customer_id(current_user, req.customer_id, db=db)
     p_id = resolve_tenant_pharmacy_id(current_user)
     svc = CustomerPortalService(db)
     try:
@@ -166,7 +172,7 @@ def list_my_prescriptions(
     current_user: User = Depends(require_roles("super_admin", "customer")),
     db: Session = Depends(get_db)
 ):
-    c_id = _resolve_customer_id(current_user, customer_id)
+    c_id = _resolve_customer_id(current_user, customer_id, db=db)
     svc = CustomerPortalService(db)
     return svc.list_my_prescriptions(str(c_id))
 
@@ -177,7 +183,7 @@ def list_my_orders(
     current_user: User = Depends(require_roles("super_admin", "customer")),
     db: Session = Depends(get_db)
 ):
-    c_id = _resolve_customer_id(current_user, customer_id)
+    c_id = _resolve_customer_id(current_user, customer_id, db=db)
     svc = CustomerPortalService(db)
     return svc.list_my_orders(str(c_id))
 
@@ -189,7 +195,7 @@ def get_my_invoice_detail(
     current_user: User = Depends(require_roles("super_admin", "customer")),
     db: Session = Depends(get_db)
 ):
-    c_id = _resolve_customer_id(current_user, customer_id)
+    c_id = _resolve_customer_id(current_user, customer_id, db=db)
     svc = CustomerPortalService(db)
     try:
         return svc.get_my_invoice_detail(c_id, uuid.UUID(sale_id))
@@ -203,7 +209,7 @@ def submit_support_ticket(
     current_user: User = Depends(require_roles("super_admin", "customer")),
     db: Session = Depends(get_db)
 ):
-    c_id = _resolve_customer_id(current_user, req.customer_id)
+    c_id = _resolve_customer_id(current_user, req.customer_id, db=db)
     p_id = resolve_tenant_pharmacy_id(current_user)
     svc = CustomerPortalService(db)
     return svc.submit_support_ticket(

@@ -13,6 +13,9 @@ from app.models.pharmacy import Pharmacy
 from app.repositories.user_repository import UserRepository
 from app.repositories.audit_repository import AuditRepository
 from app.core.security import hash_password, verify_password, create_access_token, needs_rehash
+from app.core.validators import validate_indian_mobile, validate_email_address
+from app.core.permissions import normalize_role
+from app.services.customer_portal_service import ensure_user_customer_profile
 
 
 class AuthService:
@@ -70,9 +73,18 @@ class AuthService:
             "last_login": user.last_login.isoformat() if user.last_login else None,
         }
 
+    def _resolve_user_by_identifier(self, identifier: str) -> Optional[User]:
+        ident = (identifier or "").strip()
+        if not ident:
+            return None
+        user = self.user_repo.get_by_username(ident)
+        if not user and "@" in ident:
+            user = self.user_repo.get_by_email(ident)
+        return user
+
     def authenticate_user(self, username: str, password: str) -> Optional[Dict[str, Any]]:
         """Authenticates credentials and returns user profile dict (legacy signature preserved)."""
-        user = self.user_repo.get_by_username(username.strip())
+        user = self._resolve_user_by_identifier(username)
         if not user or not user.is_active:
             return None
         if not verify_password(password, user.hashed_password):
@@ -83,6 +95,9 @@ class AuthService:
             pharm = self.db.query(Pharmacy).filter(Pharmacy.id == user.pharmacy_id).first()
             if pharm and pharm.status.lower() != "active":
                 return None
+
+        if normalize_role(user.role) == "customer" and not user.customer_id and user.pharmacy_id:
+            ensure_user_customer_profile(self.db, user, commit=False)
 
         if needs_rehash(user.hashed_password):
             user.hashed_password = hash_password(password)
@@ -103,7 +118,7 @@ class AuthService:
         Authenticates user, creates a revocable server-side UserSession,
         and returns (user_dict, access_token).
         """
-        user = self.user_repo.get_by_username(username.strip())
+        user = self._resolve_user_by_identifier(username)
         if not user:
             return None
         if not user.is_active:
@@ -115,6 +130,9 @@ class AuthService:
             pharm = self.db.query(Pharmacy).filter(Pharmacy.id == user.pharmacy_id).first()
             if pharm and pharm.status.lower() != "active":
                 raise ValueError(f"Pharmacy '{pharm.name}' is currently {pharm.status}.")
+
+        if normalize_role(user.role) == "customer" and not user.customer_id and user.pharmacy_id:
+            ensure_user_customer_profile(self.db, user, commit=False)
 
         if needs_rehash(user.hashed_password):
             user.hashed_password = hash_password(password)
@@ -192,14 +210,8 @@ class AuthService:
 
     @staticmethod
     def _validate_contact(email: Optional[str], phone: Optional[str]) -> None:
-        if email:
-            em = email.strip()
-            if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", em):
-                raise ValueError("Invalid email address format.")
-        if phone:
-            digits = re.sub(r"\D", "", phone)
-            if len(digits) < 7 or len(digits) > 15:
-                raise ValueError("Mobile number must contain 7 to 15 digits.")
+        validate_email_address(email, required=False, field_label="Email address")
+        validate_indian_mobile(phone, required=False, field_label="Mobile number")
 
     def create_user(
         self,
@@ -239,21 +251,31 @@ class AuthService:
         p_id = uuid.UUID(str(pharmacy_id)) if pharmacy_id else None
         s_id = uuid.UUID(str(supplier_id)) if supplier_id else None
         c_id = uuid.UUID(str(customer_id)) if customer_id else None
+        clean_role = role.strip().lower()
+
+        if normalize_role(clean_role) == "customer" and not p_id:
+            raise ValueError("Customer accounts must be linked to a pharmacy.")
 
         user = User(
             username=uname,
             hashed_password=hash_password(pw),
             full_name=fname,
-            role=role.strip().lower(),
+            role=clean_role,
             pharmacy_id=p_id,
             supplier_id=s_id,
             customer_id=c_id,
             email=clean_email,
-            phone=phone.strip() if phone and phone.strip() else None,
+            phone=phone if phone else None,
             address=address.strip() if address and address.strip() else None,
             is_active=bool(is_active),
         )
-        created = self.user_repo.create(user)
+        self.db.add(user)
+        self.db.flush()
+        if normalize_role(clean_role) == "customer" and not user.customer_id and user.pharmacy_id:
+            ensure_user_customer_profile(self.db, user, commit=False)
+        self.db.commit()
+        self.db.refresh(user)
+        created = user
         self.audit_repo.log_action(
             actor_username,
             "CREATE_USER",
@@ -381,6 +403,9 @@ class AuthService:
             user.role = new_role
         if "password" in data and data["password"]:
             user.hashed_password = hash_password(data["password"])
+
+        if normalize_role(user.role) == "customer" and not user.customer_id and user.pharmacy_id:
+            ensure_user_customer_profile(self.db, user, commit=False)
 
         updated = self.user_repo.update(user)
         self.audit_repo.log_action(
