@@ -29,12 +29,18 @@ def seeded_ids():
 
         med_a = db.query(Medicine).filter(Medicine.pharmacy_id == p_a.id, Medicine.is_active == True).first()
         med_b = db.query(Medicine).filter(Medicine.pharmacy_id == p_b.id, Medicine.is_active == True).first()
-        batch_a = db.query(MedicineBatch).filter(
-            MedicineBatch.pharmacy_id == p_a.id,
-            MedicineBatch.is_active == True,
-            MedicineBatch.quantity > 5,
-            MedicineBatch.expiry_date > date.today(),
-        ).first()
+        batch_a = (
+            db.query(MedicineBatch)
+            .join(Medicine, MedicineBatch.medicine_id == Medicine.id)
+            .filter(
+                MedicineBatch.pharmacy_id == p_a.id,
+                MedicineBatch.is_active == True,
+                MedicineBatch.quantity > 5,
+                MedicineBatch.expiry_date > date.today(),
+                Medicine.prescription_required == False,
+            )
+            .first()
+        )
         cust_a = db.query(Customer).filter(Customer.pharmacy_id == p_a.id).first()
         cust_b = db.query(Customer).filter(Customer.pharmacy_id == p_b.id).first()
         sale_b = db.query(Sale).filter(Sale.pharmacy_id == p_b.id).first()

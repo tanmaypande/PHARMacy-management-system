@@ -252,6 +252,7 @@ class CustomerPortalView(ctk.CTkFrame):
         ]
         actions = [
             {"icon": "View Bill", "width": 74, "fg_color": Theme.PRIMARY, "text_color": "#FFFFFF", "command": self._view_invoice},
+            {"icon": "Track Delivery", "width": 98, "fg_color": Theme.BG_MUTED, "text_color": Theme.TEXT_MAIN, "command": self._track_delivery},
             {"icon": "PDF", "width": 52, "fg_color": Theme.SECONDARY, "text_color": Theme.SECONDARY_TEXT, "command": self._download_invoice_pdf},
         ]
         self.tbl_invoices = DataTable(tab, columns=cols, actions=actions, show_search=True, search_placeholder="Search invoice # or date...")
@@ -423,6 +424,23 @@ class CustomerPortalView(ctk.CTkFrame):
         except Exception:
             pass
 
+    def _track_delivery(self, row: Dict[str, Any]):
+        sale_id = row.get("id")
+        if not sale_id:
+            return
+        try:
+            tracking = self.api_client.track_my_order_delivery(sale_id)
+            CustomerDeliveryTrackModal(self.winfo_toplevel(), tracking)
+        except Exception as e:
+            err_msg = str(e).replace("RuntimeError: ", "")
+            if "No home delivery" in err_msg or "404" in err_msg:
+                CustomerDeliveryTrackModal(
+                    self.winfo_toplevel(),
+                    {"has_delivery": False, "invoice_number": row.get("invoice_number"), "message": "No home delivery is scheduled for this invoice (counter pickup)."},
+                )
+            else:
+                self.lbl_invoice_msg.configure(text=err_msg[:75], text_color=Theme.DANGER_TEXT)
+
     def _download_invoice_pdf(self, row: Dict[str, Any]):
         sale_id = row.get("id")
         if not sale_id:
@@ -531,3 +549,60 @@ class UploadPrescriptionModal(ctk.CTkToplevel):
             self.on_uploaded()
         except Exception as e:
             self.lbl_err.configure(text=str(e)[:45])
+
+
+class CustomerDeliveryTrackModal(ctk.CTkToplevel):
+    """Patient-facing outbound home delivery status & timeline modal."""
+
+    def __init__(self, parent, tracking: Dict[str, Any]):
+        super().__init__(parent)
+        self.tracking = tracking
+        self.title(f"Delivery Tracking — {tracking.get('tracking_number') or tracking.get('invoice_number') or 'Order'}")
+        self.geometry("540x480")
+        self.resizable(False, False)
+        Theme.style_modal(self)
+        self.transient(parent)
+        self.grab_set()
+        self.bind("<Escape>", lambda _e: self.destroy())
+
+        box = ctk.CTkFrame(self, fg_color=Theme.BG_CARD, corner_radius=12, border_width=1, border_color=Theme.BORDER)
+        box.pack(fill="both", expand=True, padx=16, pady=16)
+
+        if tracking.get("has_delivery") is False:
+            ctk.CTkLabel(box, text="Counter Pickup / Delivery Not Scheduled", font=accessibility_manager.get_font(15, weight="bold"), text_color=Theme.TEXT_MAIN).pack(pady=(36, 8))
+            ctk.CTkLabel(box, text=tracking.get("message", "No home delivery record exists for this order."), font=accessibility_manager.get_font(12), text_color=Theme.TEXT_MUTED, wraplength=420).pack(pady=4)
+            ctk.CTkButton(box, text="Close", width=110, fg_color=Theme.PRIMARY, command=self.destroy).pack(pady=24)
+            return
+
+        ctk.CTkLabel(box, text=f"{tracking.get('tracking_number', '')}  •  Status: {tracking.get('status', '')}", font=accessibility_manager.get_font(16, weight="bold"), text_color=Theme.PRIMARY).pack(anchor="w", padx=18, pady=(16, 4))
+        ctk.CTkLabel(box, text=f"Courier: {tracking.get('courier_name') or 'Pending assignment'}  •  Contact: {tracking.get('contact_phone') or ''}", font=accessibility_manager.get_font(12), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=18)
+        ctk.CTkLabel(box, text=f"Address: {tracking.get('delivery_address') or '-'}", font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED, wraplength=480, justify="left").pack(anchor="w", padx=18, pady=(2, 8))
+
+        if float(tracking.get("cod_amount") or 0) > 0:
+            cod_txt = f"COD Amount: ₹{float(tracking.get('cod_amount', 0)):.2f} ({'Collected & Settled' if tracking.get('cod_reconciled') or tracking.get('otp_verified') else 'Payable on Delivery'})"
+            ctk.CTkLabel(box, text=cod_txt, font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.WARNING_TEXT).pack(anchor="w", padx=18, pady=(0, 6))
+
+        if tracking.get("requires_cold_chain"):
+            ctk.CTkLabel(
+                box,
+                text=f"Cold-Chain Safeguard: Dispatch Check={'Yes' if tracking.get('cold_chain_dispatch_checked') else 'Pending'} • Handover Check={'Yes' if tracking.get('cold_chain_handover_checked') else 'Pending'}",
+                font=accessibility_manager.get_font(11, weight="bold"),
+                text_color=Theme.INFO_TEXT,
+            ).pack(anchor="w", padx=18, pady=(0, 8))
+
+        ctk.CTkLabel(box, text="Live Delivery Timeline", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=18, pady=(4, 4))
+        scroll = ctk.CTkScrollableFrame(box, fg_color=Theme.BG_MUTED, corner_radius=8, height=220)
+        scroll.pack(fill="both", expand=True, padx=18, pady=(0, 10))
+
+        events = tracking.get("events") or []
+        if not events:
+            ctk.CTkLabel(scroll, text="No tracking events recorded yet.", font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED).pack(pady=12)
+        else:
+            for ev in events:
+                row = ctk.CTkFrame(scroll, fg_color=Theme.BG_CARD, corner_radius=6)
+                row.pack(fill="x", pady=3, padx=4)
+                ctk.CTkLabel(row, text=f"{ev.get('status')} — {ev.get('timestamp', '')}", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=8, pady=(4, 0))
+                if ev.get("notes"):
+                    ctk.CTkLabel(row, text=ev.get("notes"), font=accessibility_manager.get_font(10), text_color=Theme.TEXT_MUTED, wraplength=440, justify="left").pack(anchor="w", padx=8, pady=(0, 4))
+
+        ctk.CTkButton(box, text="Close (Esc)", width=110, fg_color=Theme.PRIMARY, command=self.destroy).pack(pady=(0, 14))

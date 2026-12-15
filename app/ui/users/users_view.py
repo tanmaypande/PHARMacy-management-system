@@ -177,6 +177,7 @@ class UserModal(ctk.CTkToplevel):
         "Pharmacist": "pharmacist",
         "Cashier": "cashier",
         "Inventory Manager": "inventory_manager",
+        "Delivery Personnel": "delivery_personnel",
         "Customer": "customer",
         "Owner": "owner",
         "Supplier": "supplier",
@@ -278,9 +279,9 @@ class UserModal(ctk.CTkToplevel):
         cur = self.api_client.current_user or {}
         current_role = str(cur.get("role", "owner")).lower()
         roles_display = (
-            ["Pharmacist", "Cashier", "Inventory Manager", "Customer", "Owner", "Supplier", "Super Admin"]
+            ["Pharmacist", "Cashier", "Inventory Manager", "Delivery Personnel", "Customer", "Owner", "Supplier", "Super Admin"]
             if current_role == "super_admin"
-            else ["Pharmacist", "Cashier", "Inventory Manager", "Customer"]
+            else ["Pharmacist", "Cashier", "Inventory Manager", "Delivery Personnel", "Customer"]
         )
         cur_target_role = self.KEY_TO_DISPLAY.get(str((self.user_row or {}).get("role", "pharmacist")).lower(), "Pharmacist")
         self.role_var = ctk.StringVar(value=cur_target_role if cur_target_role in roles_display else roles_display[0])

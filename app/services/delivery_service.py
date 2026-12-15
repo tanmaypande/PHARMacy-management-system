@@ -1,0 +1,593 @@
+"""
+Outbound Retail Patient Home Delivery Management Service.
+Strictly separate from inbound wholesale PurchaseOrder distributor tracking.
+Handles:
+- Marking eligible retail sales for home delivery
+- Courier assignment & live status transitions (Packed -> Assigned -> Dispatched -> Out for Delivery -> Delivered | Failed | Returned)
+- Secure 4-digit OTP generation (PBKDF2 hashed), expiry & brute-force attempt lock
+- Cold-chain dispatch & doorstep handover checklist enforcement
+- COD cash collection & Sale payment reconciliation
+- Failed / cancelled delivery handling with automatic SalesReturn Quarantine on Returned medicines
+- Customer-scoped live tracking & notifications
+"""
+import secrets
+import uuid
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
+from typing import Any, Dict, List, Optional
+
+from sqlalchemy.orm import Session
+
+from app.core.permissions import normalize_role
+from app.core.security import hash_password, verify_password
+from app.core.validators import validate_indian_mobile
+from app.models.customer import Customer
+from app.models.delivery import Delivery, DeliveryEvent
+from app.models.pharmacy import Notification
+from app.models.sale import Sale
+from app.models.user import User
+from app.repositories.audit_repository import AuditRepository
+
+
+DELIVERY_STATUSES = [
+    "Packed",
+    "Assigned",
+    "Dispatched",
+    "Out for Delivery",
+    "Delivered",
+    "Failed",
+    "Returned",
+]
+
+ALLOWED_TRANSITIONS = {
+    "Packed": {"Assigned", "Dispatched", "Failed", "Returned"},
+    "Assigned": {"Dispatched", "Out for Delivery", "Failed", "Returned"},
+    "Dispatched": {"Out for Delivery", "Failed", "Returned"},
+    "Out for Delivery": {"Delivered", "Failed", "Returned"},
+    "Failed": {"Assigned", "Out for Delivery", "Returned"},
+    "Delivered": set(),
+    "Returned": set(),
+}
+
+
+def _sale_requires_cold_chain(sale: Sale) -> bool:
+    for item in sale.items or []:
+        med = item.medicine
+        instr = f"{(med.storage_instructions or '') if med else ''} {item.medicine_name}".lower()
+        if any(k in instr for k in ("refrigerat", "2-8", "2°c", "cold", "insulin", "vaccine", "biologic")):
+            return True
+    return False
+
+
+class DeliveryService:
+    def __init__(self, db: Session):
+        self.db = db
+        self.audit = AuditRepository(db)
+
+    def _emit_notification(
+        self,
+        pharmacy_id: uuid.UUID,
+        title: str,
+        message: str,
+        *,
+        level: str = "info",
+        recipient_role: Optional[str] = None,
+    ) -> None:
+        self.db.add(
+            Notification(
+                pharmacy_id=pharmacy_id,
+                recipient_role=recipient_role,
+                title=title[:150],
+                message=message,
+                is_read=False,
+            )
+        )
+
+    def _serialize(self, d: Delivery, include_events: bool = True) -> Dict[str, Any]:
+        courier = self.db.get(User, d.courier_id) if d.courier_id else None
+        sale = self.db.get(Sale, d.sale_id)
+        payload = {
+            "id": str(d.id),
+            "pharmacy_id": str(d.pharmacy_id),
+            "sale_id": str(d.sale_id),
+            "invoice_number": sale.invoice_number if sale else "",
+            "customer_id": str(d.customer_id) if d.customer_id else None,
+            "courier_id": str(d.courier_id) if d.courier_id else None,
+            "courier_name": courier.full_name if courier else "Unassigned",
+            "courier_username": courier.username if courier else "",
+            "tracking_number": d.tracking_number,
+            "status": d.status,
+            "recipient_name": d.recipient_name,
+            "contact_phone": d.contact_phone,
+            "delivery_address": d.delivery_address,
+            "requires_cold_chain": bool(d.requires_cold_chain),
+            "cold_chain_dispatch_checked": bool(d.cold_chain_dispatch_checked),
+            "cold_chain_handover_checked": bool(d.cold_chain_handover_checked),
+            "payment_mode": d.payment_mode,
+            "cod_amount": float(d.cod_amount or 0),
+            "cod_collected_amount": float(d.cod_collected_amount or 0),
+            "cod_reconciled": bool(d.cod_reconciled),
+            "otp_verified": d.otp_verified_at is not None,
+            "otp_attempts": int(d.otp_attempts or 0),
+            "proof_of_delivery_notes": d.proof_of_delivery_notes or "",
+            "delivered_to_name": d.delivered_to_name or "",
+            "failure_reason": d.failure_reason or "",
+            "return_quarantine_id": str(d.return_quarantine_id) if d.return_quarantine_id else None,
+            "assigned_at": d.assigned_at.isoformat() if d.assigned_at else None,
+            "dispatched_at": d.dispatched_at.isoformat() if d.dispatched_at else None,
+            "out_for_delivery_at": d.out_for_delivery_at.isoformat() if d.out_for_delivery_at else None,
+            "delivered_at": d.delivered_at.isoformat() if d.delivered_at else None,
+            "failed_at": d.failed_at.isoformat() if d.failed_at else None,
+            "returned_at": d.returned_at.isoformat() if d.returned_at else None,
+            "created_at": d.created_at.strftime("%Y-%m-%d %H:%M") if d.created_at else "",
+        }
+        if include_events:
+            ordered = sorted(d.events or [], key=lambda ev: ev.created_at)
+            payload["events"] = [
+                {
+                    "status": ev.status,
+                    "actor": ev.actor_username,
+                    "notes": ev.notes or "",
+                    "timestamp": ev.created_at.strftime("%Y-%m-%d %H:%M:%S") if ev.created_at else "",
+                }
+                for ev in ordered
+            ]
+        return payload
+
+    def list_couriers(self, pharmacy_id: Optional[uuid.UUID] = None) -> List[Dict[str, Any]]:
+        q = self.db.query(User).filter(User.role == "delivery_personnel", User.is_active == True)
+        if pharmacy_id is not None:
+            q = q.filter(User.pharmacy_id == pharmacy_id)
+        return [
+            {
+                "id": str(u.id),
+                "username": u.username,
+                "full_name": u.full_name,
+                "phone": u.phone or "",
+            }
+            for u in q.order_by(User.full_name.asc()).all()
+        ]
+
+    def list_deliveries(
+        self,
+        *,
+        pharmacy_id: Optional[uuid.UUID] = None,
+        courier_id: Optional[uuid.UUID] = None,
+        status: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        q = self.db.query(Delivery)
+        if pharmacy_id is not None:
+            q = q.filter(Delivery.pharmacy_id == pharmacy_id)
+        if courier_id is not None:
+            q = q.filter(Delivery.courier_id == courier_id)
+        if status and status != "All":
+            q = q.filter(Delivery.status == status)
+        rows = q.order_by(Delivery.created_at.desc()).all()
+        return [self._serialize(d, include_events=True) for d in rows]
+
+    def get_delivery(
+        self,
+        delivery_id: str,
+        *,
+        pharmacy_id: Optional[uuid.UUID] = None,
+        actor_user: Optional[User] = None,
+    ) -> Dict[str, Any]:
+        d = self.db.get(Delivery, uuid.UUID(str(delivery_id)))
+        if not d:
+            raise ValueError("Delivery order not found.")
+        if pharmacy_id is not None and d.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied: delivery belongs to another pharmacy.")
+        if actor_user:
+            role = normalize_role(actor_user.role)
+            if role == "delivery_personnel" and d.courier_id != actor_user.id:
+                raise PermissionError("Access denied: delivery is not assigned to you.")
+            if role == "customer" and d.customer_id != actor_user.customer_id:
+                raise PermissionError("Access denied: cannot view another patient's delivery.")
+        return self._serialize(d, include_events=True)
+
+    def create_delivery_order(
+        self,
+        *,
+        sale_id: str,
+        delivery_address: str,
+        contact_phone: Optional[str] = None,
+        recipient_name: Optional[str] = None,
+        courier_id: Optional[str] = None,
+        requires_cold_chain: Optional[bool] = None,
+        payment_mode: Optional[str] = None,
+        pharmacy_id: Optional[uuid.UUID] = None,
+        actor_username: str = "staff",
+    ) -> Dict[str, Any]:
+        sale = self.db.get(Sale, uuid.UUID(str(sale_id)))
+        if not sale:
+            raise ValueError("Sale invoice not found.")
+        if pharmacy_id is not None and sale.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied: cannot dispatch an invoice from another pharmacy.")
+        if sale.payment_status in ("Cancelled", "Refunded"):
+            raise ValueError(f"Cannot mark {sale.payment_status} invoice {sale.invoice_number} for home delivery.")
+
+        existing = self.db.query(Delivery).filter(Delivery.sale_id == sale.id).first()
+        if existing:
+            raise ValueError(f"Invoice {sale.invoice_number} is already registered for delivery ({existing.tracking_number}).")
+
+        clean_addr = (delivery_address or "").strip()
+        if not clean_addr and sale.customer_id:
+            cust = self.db.get(Customer, sale.customer_id)
+            if cust and cust.address:
+                clean_addr = cust.address.strip()
+        if len(clean_addr) < 5:
+            raise ValueError("A complete delivery address (min 5 chars) is required.")
+
+        raw_phone = contact_phone or sale.customer_phone
+        if not raw_phone and sale.customer_id:
+            cust = self.db.get(Customer, sale.customer_id)
+            raw_phone = cust.phone if cust else None
+        clean_phone = validate_indian_mobile(raw_phone, required=True, field_label="Delivery contact phone")
+
+        resolved_p_id = pharmacy_id or sale.pharmacy_id
+        cold_flag = bool(requires_cold_chain) if requires_cold_chain is not None else _sale_requires_cold_chain(sale)
+        balance_due = Decimal(str(sale.balance_due or 0)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        mode = (payment_mode or ("COD" if balance_due > Decimal("0.00") else "Prepaid")).strip()
+        if mode not in ("COD", "Prepaid"):
+            mode = "COD" if balance_due > Decimal("0.00") else "Prepaid"
+        cod_amt = balance_due if mode == "COD" and balance_due > Decimal("0.00") else (
+            Decimal(str(sale.total_amount)) if mode == "COD" and sale.payment_status == "Pending" else Decimal("0.00")
+        )
+
+        assigned_courier_uuid: Optional[uuid.UUID] = None
+        init_status = "Packed"
+        assigned_ts = None
+        if courier_id:
+            c_uuid = uuid.UUID(str(courier_id))
+            courier = self.db.get(User, c_uuid)
+            if not courier or normalize_role(courier.role) != "delivery_personnel" or not courier.is_active:
+                raise ValueError("Selected courier must be an active Delivery Personnel account.")
+            if resolved_p_id is not None and courier.pharmacy_id != resolved_p_id:
+                raise PermissionError("Access denied: courier belongs to a different pharmacy.")
+            assigned_courier_uuid = courier.id
+            init_status = "Assigned"
+            assigned_ts = datetime.now(timezone.utc)
+
+        raw_otp = f"{secrets.randbelow(10000):04d}"
+        tracking_no = f"DLV-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+
+        delivery = Delivery(
+            pharmacy_id=resolved_p_id,
+            sale_id=sale.id,
+            customer_id=sale.customer_id,
+            courier_id=assigned_courier_uuid,
+            tracking_number=tracking_no,
+            status=init_status,
+            recipient_name=(recipient_name or sale.customer_name or "Patient").strip(),
+            contact_phone=clean_phone,
+            delivery_address=clean_addr,
+            requires_cold_chain=cold_flag,
+            payment_mode=mode,
+            cod_amount=cod_amt,
+            cod_reconciled=(mode == "Prepaid" and balance_due == Decimal("0.00")),
+            otp_hash=hash_password(raw_otp),
+            otp_expires_at=datetime.now(timezone.utc) + timedelta(hours=24),
+            assigned_at=assigned_ts,
+        )
+        self.db.add(delivery)
+        self.db.flush()
+
+        self.db.add(
+            DeliveryEvent(
+                delivery_id=delivery.id,
+                status=init_status,
+                actor_username=actor_username,
+                notes=f"Order packed for {delivery.recipient_name}. Cold-chain={'YES' if cold_flag else 'NO'}. Payment={mode}.",
+            )
+        )
+        self._emit_notification(
+            resolved_p_id,
+            f"Delivery Scheduled: {tracking_no}",
+            f"Order {sale.invoice_number} for {delivery.recipient_name} is {init_status}. Customer Handover OTP: {raw_otp}",
+            level="info",
+        )
+        self.db.commit()
+        self.db.refresh(delivery)
+
+        self.audit.log_action(
+            actor_username,
+            "CREATE_DELIVERY",
+            "Delivery",
+            str(delivery.id),
+            f"Scheduled delivery {tracking_no} for invoice {sale.invoice_number} ({init_status})",
+            pharmacy_id=resolved_p_id,
+        )
+        res = self._serialize(delivery, include_events=True)
+        res["delivery_otp_for_customer"] = raw_otp
+        return res
+
+    def assign_courier(
+        self,
+        delivery_id: str,
+        courier_id: str,
+        *,
+        pharmacy_id: Optional[uuid.UUID] = None,
+        actor_username: str = "staff",
+    ) -> Dict[str, Any]:
+        d = self.db.get(Delivery, uuid.UUID(str(delivery_id)))
+        if not d:
+            raise ValueError("Delivery order not found.")
+        if pharmacy_id is not None and d.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied: delivery belongs to another pharmacy.")
+        if d.status in ("Delivered", "Returned"):
+            raise ValueError(f"Cannot reassign a completed ({d.status}) delivery.")
+
+        courier = self.db.get(User, uuid.UUID(str(courier_id)))
+        if not courier or normalize_role(courier.role) != "delivery_personnel" or not courier.is_active:
+            raise ValueError("Selected user is not an active Delivery Personnel courier.")
+        if courier.pharmacy_id != d.pharmacy_id:
+            raise PermissionError("Access denied: courier belongs to a different pharmacy.")
+
+        d.courier_id = courier.id
+        if d.status in ("Packed", "Failed"):
+            d.status = "Assigned"
+        d.assigned_at = datetime.now(timezone.utc)
+        self.db.add(
+            DeliveryEvent(
+                delivery_id=d.id,
+                status="Assigned",
+                actor_username=actor_username,
+                notes=f"Assigned to courier {courier.full_name} ({courier.username}).",
+            )
+        )
+        self._emit_notification(
+            d.pharmacy_id,
+            f"Courier Assigned: {d.tracking_number}",
+            f"Assigned to {courier.full_name} for {d.recipient_name} ({d.delivery_address}).",
+        )
+        self.db.commit()
+        self.db.refresh(d)
+        self.audit.log_action(
+            actor_username, "ASSIGN_COURIER", "Delivery", str(d.id), f"Assigned {courier.username} to {d.tracking_number}", pharmacy_id=d.pharmacy_id
+        )
+        return self._serialize(d)
+
+    def update_status(
+        self,
+        delivery_id: str,
+        new_status: str,
+        *,
+        actor_user: User,
+        pharmacy_id: Optional[uuid.UUID] = None,
+        cold_chain_checked: bool = False,
+        failure_reason: Optional[str] = None,
+        notes: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        d = self.db.get(Delivery, uuid.UUID(str(delivery_id)))
+        if not d:
+            raise ValueError("Delivery order not found.")
+        if pharmacy_id is not None and d.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied: delivery belongs to another pharmacy.")
+
+        role = normalize_role(actor_user.role)
+        if role == "delivery_personnel" and d.courier_id != actor_user.id:
+            raise PermissionError("Access denied: this delivery is not assigned to you.")
+
+        target = (new_status or "").strip()
+        if target == "Delivered":
+            raise ValueError("Use OTP verification (/verify-otp) to mark a delivery as Delivered.")
+        if target not in ALLOWED_TRANSITIONS.get(d.status, set()):
+            raise ValueError(f"Invalid delivery status transition: {d.status} -> {target}.")
+
+        now = datetime.now(timezone.utc)
+        if target in ("Dispatched", "Out for Delivery"):
+            if target == "Dispatched" and not d.courier_id:
+                raise ValueError("Assign a courier before marking Dispatched.")
+            if d.requires_cold_chain and not (cold_chain_checked or d.cold_chain_dispatch_checked):
+                raise ValueError("COLD-CHAIN SAFETY CHECK REQUIRED: Confirm insulated gel-pack & 2–8°C packaging before dispatch.")
+            if cold_chain_checked:
+                d.cold_chain_dispatch_checked = True
+            if target == "Dispatched":
+                d.dispatched_at = now
+            else:
+                d.out_for_delivery_at = now
+
+        if target == "Failed":
+            reason_txt = (failure_reason or notes or "").strip()
+            if len(reason_txt) < 4:
+                raise ValueError("Failure reason is required when marking delivery as Failed.")
+            d.failure_reason = reason_txt
+            d.failed_at = now
+
+        if target == "Returned":
+            reason_txt = (failure_reason or notes or "Undelivered customer order returned to pharmacy").strip()
+            d.failure_reason = reason_txt
+            d.returned_at = now
+            # Automatically place returned items into Quarantine (never directly restock saleable shelf)
+            from app.services.billing_service import BillingService
+            sale = self.db.get(Sale, d.sale_id)
+            if sale and sale.payment_status not in ("Refunded", "Cancelled"):
+                ret = BillingService.process_return(
+                    self.db,
+                    sale.id,
+                    reason=f"Undelivered Home Delivery Return ({d.tracking_number}): {reason_txt}",
+                    actor=actor_user.username,
+                    pharmacy_id=d.pharmacy_id,
+                    refund_method="Cash" if d.payment_mode == "COD" else sale.payment_method,
+                )
+                d.return_quarantine_id = uuid.UUID(ret["return_id"])
+
+        d.status = target
+        self.db.add(
+            DeliveryEvent(
+                delivery_id=d.id,
+                status=target,
+                actor_username=actor_user.username,
+                notes=notes or failure_reason or f"Delivery status updated to {target}.",
+            )
+        )
+        self._emit_notification(
+            d.pharmacy_id,
+            f"Delivery {target}: {d.tracking_number}",
+            f"Order for {d.recipient_name} is now {target}.",
+            level="warning" if target in ("Failed", "Returned") else "info",
+        )
+        self.db.commit()
+        self.db.refresh(d)
+        self.audit.log_action(
+            actor_user.username, "UPDATE_DELIVERY_STATUS", "Delivery", str(d.id), f"{d.tracking_number}: -> {target}", pharmacy_id=d.pharmacy_id
+        )
+        return self._serialize(d)
+
+    def regenerate_otp(
+        self,
+        delivery_id: str,
+        *,
+        pharmacy_id: Optional[uuid.UUID] = None,
+        actor_username: str = "staff",
+    ) -> Dict[str, Any]:
+        d = self.db.get(Delivery, uuid.UUID(str(delivery_id)))
+        if not d:
+            raise ValueError("Delivery order not found.")
+        if pharmacy_id is not None and d.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied.")
+        if d.status in ("Delivered", "Returned"):
+            raise ValueError(f"Cannot regenerate OTP for finalized ({d.status}) delivery.")
+        raw_otp = f"{secrets.randbelow(10000):04d}"
+        d.otp_hash = hash_password(raw_otp)
+        d.otp_expires_at = datetime.now(timezone.utc) + timedelta(hours=24)
+        d.otp_attempts = 0
+        self.db.add(
+            DeliveryEvent(
+                delivery_id=d.id,
+                status=d.status,
+                actor_username=actor_username,
+                notes="New 4-digit delivery confirmation OTP generated and queued for customer.",
+            )
+        )
+        self._emit_notification(
+            d.pharmacy_id,
+            f"Delivery OTP Reset: {d.tracking_number}",
+            f"New customer handover OTP for {d.recipient_name}: {raw_otp}",
+        )
+        self.db.commit()
+        return {"delivery_id": str(d.id), "tracking_number": d.tracking_number, "delivery_otp_for_customer": raw_otp}
+
+    def verify_otp_and_deliver(
+        self,
+        delivery_id: str,
+        otp_code: str,
+        *,
+        actor_user: User,
+        pharmacy_id: Optional[uuid.UUID] = None,
+        delivered_to_name: Optional[str] = None,
+        cold_chain_handover_checked: bool = False,
+        cod_collected_amount: Optional[Decimal] = None,
+        proof_notes: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        d = self.db.get(Delivery, uuid.UUID(str(delivery_id)))
+        if not d:
+            raise ValueError("Delivery order not found.")
+        if pharmacy_id is not None and d.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied.")
+
+        role = normalize_role(actor_user.role)
+        if role == "delivery_personnel" and d.courier_id != actor_user.id:
+            raise PermissionError("Access denied: delivery is not assigned to you.")
+        if d.status in ("Delivered", "Returned"):
+            raise ValueError(f"Delivery {d.tracking_number} is already finalized ({d.status}).")
+        if d.status not in ("Assigned", "Dispatched", "Out for Delivery", "Failed"):
+            raise ValueError(f"Delivery must be Assigned/Out for Delivery before handover (currently {d.status}).")
+
+        if d.requires_cold_chain and not cold_chain_handover_checked:
+            raise ValueError("COLD-CHAIN HANDOVER CHECK REQUIRED: Confirm intact cold-chain delivery before finalizing OTP.")
+
+        now = datetime.now(timezone.utc)
+        if not d.otp_hash or (d.otp_expires_at and d.otp_expires_at < now):
+            raise ValueError("Delivery OTP has expired; ask pharmacy staff to regenerate OTP.")
+        if int(d.otp_attempts or 0) >= 5:
+            raise ValueError("Maximum OTP attempts (5) exceeded. Staff must reset delivery OTP.")
+
+        clean_otp = (otp_code or "").strip()
+        if not verify_password(clean_otp, d.otp_hash):
+            d.otp_attempts = int(d.otp_attempts or 0) + 1
+            self.db.commit()
+            raise ValueError(f"Invalid 4-digit customer delivery OTP (attempt {d.otp_attempts}/5).")
+
+        # COD Payment Reconciliation
+        sale = self.db.get(Sale, d.sale_id)
+        if d.payment_mode == "COD" and Decimal(str(d.cod_amount or 0)) > Decimal("0.00"):
+            collected = Decimal(str(cod_collected_amount if cod_collected_amount is not None else "0.00")).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            if collected < Decimal(str(d.cod_amount)):
+                raise ValueError(f"COD amount collected (₹{collected:.2f}) is less than COD due (₹{float(d.cod_amount):.2f}).")
+            d.cod_collected_amount = collected
+            if sale:
+                sale.amount_paid = (Decimal(str(sale.amount_paid or 0)) + collected).quantize(Decimal("0.01"))
+                sale.balance_due = max(Decimal("0.00"), Decimal(str(sale.total_amount)) - sale.amount_paid)
+                sale.payment_status = "Paid" if sale.balance_due == Decimal("0.00") else "Partial"
+
+        d.status = "Delivered"
+        d.otp_verified_at = now
+        d.delivered_at = now
+        d.cold_chain_handover_checked = bool(cold_chain_handover_checked)
+        d.delivered_to_name = (delivered_to_name or d.recipient_name).strip()
+        d.proof_of_delivery_notes = (proof_notes or "Verified via 4-digit customer OTP").strip()
+        self.db.add(
+            DeliveryEvent(
+                delivery_id=d.id,
+                status="Delivered",
+                actor_username=actor_user.username,
+                notes=f"OTP Verified. Received by {d.delivered_to_name}. {d.proof_of_delivery_notes}",
+            )
+        )
+        self._emit_notification(
+            d.pharmacy_id,
+            f"Delivered: {d.tracking_number}",
+            f"Customer {d.recipient_name} OTP-confirmed handover of {sale.invoice_number if sale else ''}.",
+            level="success",
+        )
+        self.db.commit()
+        self.db.refresh(d)
+        self.audit.log_action(
+            actor_user.username,
+            "DELIVERY_OTP_CONFIRMED",
+            "Delivery",
+            str(d.id),
+            f"{d.tracking_number} delivered & OTP verified by {d.delivered_to_name}",
+            pharmacy_id=d.pharmacy_id,
+        )
+        return self._serialize(d)
+
+    def reconcile_cod(
+        self,
+        delivery_id: str,
+        *,
+        pharmacy_id: Optional[uuid.UUID] = None,
+        actor_username: str = "cashier",
+    ) -> Dict[str, Any]:
+        d = self.db.get(Delivery, uuid.UUID(str(delivery_id)))
+        if not d:
+            raise ValueError("Delivery order not found.")
+        if pharmacy_id is not None and d.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied.")
+        if d.status != "Delivered":
+            raise ValueError("Only Completed ('Delivered') orders can undergo COD cash reconciliation.")
+        d.cod_reconciled = True
+        self.db.add(
+            DeliveryEvent(
+                delivery_id=d.id,
+                status=d.status,
+                actor_username=actor_username,
+                notes=f"COD cash ₹{float(d.cod_collected_amount or 0):.2f} reconciled by {actor_username}.",
+            )
+        )
+        self.db.commit()
+        self.db.refresh(d)
+        self.audit.log_action(
+            actor_username, "RECONCILE_DELIVERY_COD", "Delivery", str(d.id), f"Reconciled COD ₹{float(d.cod_collected_amount or 0):.2f}", pharmacy_id=d.pharmacy_id
+        )
+        return self._serialize(d)
+
+    def get_customer_tracking(self, customer_id: uuid.UUID, sale_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        q = self.db.query(Delivery).filter(Delivery.customer_id == customer_id)
+        if sale_id:
+            q = q.filter(Delivery.sale_id == uuid.UUID(str(sale_id)))
+        rows = q.order_by(Delivery.created_at.desc()).all()
+        return [self._serialize(d, include_events=True) for d in rows]

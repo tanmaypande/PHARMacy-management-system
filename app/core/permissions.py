@@ -58,6 +58,8 @@ ROLE_PERMISSIONS: Dict[str, Set[str]] = {
         "tqm:write",
         "policies:read",
         "policies:write",
+        "deliveries:read",
+        "deliveries:manage",
     },
     "pharmacist": {
         "dashboard:view",
@@ -80,6 +82,8 @@ ROLE_PERMISSIONS: Dict[str, Set[str]] = {
         "tqm:read",
         "tqm:write",
         "policies:read",
+        "deliveries:read",
+        "deliveries:manage",
     },
     "inventory_manager": {
         "dashboard:view",
@@ -110,6 +114,13 @@ ROLE_PERMISSIONS: Dict[str, Set[str]] = {
         "sales:read_own",
         "sales:create",
         "sales:return",
+        "deliveries:read",
+        "deliveries:manage",
+    },
+    "delivery_personnel": {
+        "dashboard:view",
+        "deliveries:read",
+        "deliveries:deliver",
     },
     "customer": {
         "customer:portal",

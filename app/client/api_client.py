@@ -992,4 +992,90 @@ class APIClient:
         res = self._session().post(url, json=payload, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
+    def list_my_deliveries(self) -> List[Dict[str, Any]]:
+        url = f"{self.base_url}/api/v1/customer-portal/deliveries"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def track_my_order_delivery(self, sale_id: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/customer-portal/orders/{sale_id}/delivery"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    # ================= 8. Outbound Patient Delivery =================
+    def list_deliveries(self, status: Optional[str] = None) -> List[Dict[str, Any]]:
+        url = f"{self.base_url}/api/v1/deliveries"
+        if status and status != "All":
+            url += f"?status={requests.utils.quote(status)}"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def list_delivery_couriers(self) -> List[Dict[str, Any]]:
+        url = f"{self.base_url}/api/v1/deliveries/couriers"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def create_delivery_order(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/deliveries"
+        res = self._session().post(url, json=payload, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def assign_delivery_courier(self, delivery_id: str, courier_id: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/deliveries/{delivery_id}/assign"
+        res = self._session().post(url, json={"courier_id": courier_id}, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def update_delivery_status(
+        self,
+        delivery_id: str,
+        *,
+        status: str,
+        cold_chain_checked: bool = False,
+        failure_reason: Optional[str] = None,
+        notes: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/deliveries/{delivery_id}/status"
+        res = self._session().post(
+            url,
+            json={
+                "status": status,
+                "cold_chain_checked": cold_chain_checked,
+                "failure_reason": failure_reason,
+                "notes": notes,
+            },
+            headers=self._headers(),
+            timeout=self.timeout,
+        )
+        return self._handle_response(res)
+
+    def verify_delivery_otp(
+        self,
+        delivery_id: str,
+        *,
+        otp_code: str,
+        delivered_to_name: Optional[str] = None,
+        cold_chain_handover_checked: bool = False,
+        cod_collected_amount: Optional[float] = None,
+        proof_of_delivery_notes: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/deliveries/{delivery_id}/verify-otp"
+        res = self._session().post(
+            url,
+            json={
+                "otp_code": otp_code,
+                "delivered_to_name": delivered_to_name,
+                "cold_chain_handover_checked": cold_chain_handover_checked,
+                "cod_collected_amount": cod_collected_amount,
+                "proof_of_delivery_notes": proof_of_delivery_notes,
+            },
+            headers=self._headers(),
+            timeout=self.timeout,
+        )
+        return self._handle_response(res)
+
+    def reconcile_delivery_cod(self, delivery_id: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/deliveries/{delivery_id}/reconcile-cod"
+        res = self._session().post(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
 

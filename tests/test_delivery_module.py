@@ -1,0 +1,355 @@
+"""
+End-to-End Test Suite for Outbound Patient Home Delivery Module:
+- Marking eligible retail sale for delivery (auto cold-chain detection & 4-digit OTP issuance)
+- Courier RBAC & tenant/courier isolation
+- Status lifecycle (Packed -> Assigned -> Dispatched -> Out for Delivery -> Delivered)
+- Cold-chain dispatch & handover gates
+- Wrong OTP brute-force counter & OTP verification
+- COD collection & Sale payment settlement + cashier COD reconciliation
+- Failed / Returned delivery -> automatic SalesReturn Quarantine entry
+- Customer portal live delivery tracking & cross-patient isolation
+"""
+import uuid
+from datetime import date, timedelta
+from decimal import Decimal
+import pytest
+
+from app.main_api import app
+from app.core.database import SessionLocal
+from app.models.batch import MedicineBatch
+from app.models.customer import Customer
+from app.models.delivery import Delivery
+from app.models.medicine import Category, Medicine
+from app.models.pharmacy import Pharmacy, Notification
+from app.models.sale import SalesReturn
+from app.models.user import User
+from app.core.security import hash_password
+from tests.auth_helpers import make_authed_client
+
+
+@pytest.fixture
+def delivery_env():
+    db = SessionLocal()
+    try:
+        owner = db.query(User).filter(User.username == "owner").first()
+        pid = owner.pharmacy_id if owner and owner.pharmacy_id else db.query(Pharmacy).first().id
+        courier = db.query(User).filter(User.username == "delivery", User.pharmacy_id == pid).first()
+        if not courier:
+            courier = User(
+                username="delivery",
+                hashed_password=hash_password("delivery123"),
+                full_name="Arjun Verma (Home Delivery Courier)",
+                role="delivery_personnel",
+                pharmacy_id=pid,
+                email="delivery@medicare.com",
+                phone="9876543214",
+                is_active=True,
+            )
+            db.add(courier)
+            db.flush()
+        customer_user = db.query(User).filter(User.username == "customer", User.pharmacy_id == pid).first()
+        if not customer_user:
+            customer_user = db.query(User).filter(User.role == "customer", User.pharmacy_id == pid).first()
+        customer = db.query(Customer).filter(Customer.id == customer_user.customer_id).first()
+
+        # Other pharmacy & courier for tenant/courier isolation
+        other_pharm = db.query(Pharmacy).filter(Pharmacy.id != pid).first()
+        if not other_pharm:
+            other_pharm = Pharmacy(
+                name=f"Delivery Isolation Pharm {uuid.uuid4().hex[:5]}",
+                license_number=f"DLV-ISO-{uuid.uuid4().hex[:5]}",
+                owner_name="Iso Owner",
+                email=f"iso_{uuid.uuid4().hex[:5]}@pharm.test",
+                phone="9876543210",
+                status="active",
+            )
+            db.add(other_pharm)
+            db.flush()
+
+        # Secondary courier in SAME pharmacy to verify unassigned courier isolation
+        second_uname = f"courier2_{uuid.uuid4().hex[:5]}"
+        second_courier = User(
+            username=second_uname,
+            hashed_password=hash_password("courier2pw"),
+            full_name="Second Courier",
+            role="delivery_personnel",
+            pharmacy_id=pid,
+            phone="9876543219",
+            is_active=True,
+        )
+        db.add(second_courier)
+
+        cat = db.query(Category).filter(Category.pharmacy_id == pid).first()
+        if not cat:
+            cat = Category(name=f"ColdChain {uuid.uuid4().hex[:4]}", pharmacy_id=pid)
+            db.add(cat)
+            db.flush()
+
+        # Refrigerated cold-chain OTC medicine & normal OTC medicine
+        cold_med = Medicine(
+            name=f"Insulin Glargine Cold {uuid.uuid4().hex[:4]}",
+            medicine_code=f"INS-{uuid.uuid4().hex[:5].upper()}",
+            generic_name="Insulin Glargine",
+            category_id=cat.id,
+            pharmacy_id=pid,
+            prescription_required=False,
+            storage_instructions="Store refrigerated at 2-8°C",
+            reorder_level=5,
+        )
+        normal_med = Medicine(
+            name=f"Vitamin C Tabs {uuid.uuid4().hex[:4]}",
+            medicine_code=f"VIT-{uuid.uuid4().hex[:5].upper()}",
+            generic_name="Ascorbic Acid",
+            category_id=cat.id,
+            pharmacy_id=pid,
+            prescription_required=False,
+            storage_instructions="Cool dry place",
+            reorder_level=5,
+        )
+        db.add_all([cold_med, normal_med])
+        db.flush()
+
+        exp = date.today() + timedelta(days=240)
+        cold_batch = MedicineBatch(
+            medicine_id=cold_med.id,
+            pharmacy_id=pid,
+            batch_number=f"LOT-INS-{uuid.uuid4().hex[:4].upper()}",
+            expiry_date=exp,
+            cost_price=Decimal("100.00"),
+            selling_price=Decimal("250.00"),
+            quantity=30,
+            is_active=True,
+        )
+        normal_batch = MedicineBatch(
+            medicine_id=normal_med.id,
+            pharmacy_id=pid,
+            batch_number=f"LOT-VIT-{uuid.uuid4().hex[:4].upper()}",
+            expiry_date=exp,
+            cost_price=Decimal("20.00"),
+            selling_price=Decimal("60.00"),
+            quantity=30,
+            is_active=True,
+        )
+        db.add_all([cold_batch, normal_batch])
+        db.commit()
+
+        return {
+            "pharmacy_id": str(pid),
+            "courier_id": str(courier.id),
+            "second_courier_username": second_uname,
+            "customer_id": str(customer.id),
+            "customer_name": customer.name,
+            "customer_phone": customer.phone or "9876543210",
+            "cold_batch_id": str(cold_batch.id),
+            "normal_batch_id": str(normal_batch.id),
+            "normal_med_id": str(normal_med.id),
+        }
+    finally:
+        db.close()
+
+
+def test_delivery_cold_chain_otp_cod_and_customer_tracking(delivery_env):
+    owner_client = make_authed_client(app, "owner", "owner123")
+    courier_client = make_authed_client(app, "delivery", "delivery123")
+    other_courier_client = make_authed_client(app, delivery_env["second_courier_username"], "courier2pw")
+    customer_client = make_authed_client(app, "customer", "patient123")
+
+    # Delivery courier must NOT access billing / sales creation (strict RBAC)
+    r_rbac = courier_client.post("/api/v1/sales", json={"items": []})
+    assert r_rbac.status_code == 403
+
+    # 1. Create a COD pending-balance sale containing refrigerated cold-chain item
+    r_sale = owner_client.post(
+        "/api/v1/sales",
+        json={
+            "customer_id": delivery_env["customer_id"],
+            "customer_name": delivery_env["customer_name"],
+            "customer_phone": delivery_env["customer_phone"],
+            "payment_method": "Cash",
+            "amount_paid": 0,
+            "discount_percent": 0,
+            "tax_percent": 0,
+            "items": [{"batch_id": delivery_env["cold_batch_id"], "quantity": 2}],
+        },
+    )
+    assert r_sale.status_code == 201, r_sale.text
+    sale = r_sale.json()
+    sale_id = sale["id"]
+    assert float(sale["balance_due"]) == pytest.approx(500.00, rel=1e-3)
+
+    # 2. Schedule home delivery without courier first
+    r_dlv = owner_client.post(
+        "/api/v1/deliveries",
+        json={
+            "sale_id": sale_id,
+            "delivery_address": "Flat 402, Lotus Residency, Pune 411001",
+            "contact_phone": delivery_env["customer_phone"],
+            "payment_mode": "COD",
+        },
+    )
+    assert r_dlv.status_code == 201, r_dlv.text
+    dlv = r_dlv.json()
+    dlv_id = dlv["id"]
+    otp_code = dlv["delivery_otp_for_customer"]
+    assert len(otp_code) == 4 and otp_code.isdigit()
+    assert dlv["status"] == "Packed"
+    assert dlv["requires_cold_chain"] is True
+    assert dlv["payment_mode"] == "COD"
+    assert float(dlv["cod_amount"]) == pytest.approx(500.00, rel=1e-3)
+
+    # Duplicate delivery for same invoice is blocked
+    r_dup = owner_client.post(
+        "/api/v1/deliveries",
+        json={"sale_id": sale_id, "delivery_address": "Dup Addr 123"},
+    )
+    assert r_dup.status_code == 400
+
+    # 3. Assign courier
+    r_assign = owner_client.post(
+        f"/api/v1/deliveries/{dlv_id}/assign",
+        json={"courier_id": delivery_env["courier_id"]},
+    )
+    assert r_assign.status_code == 200
+    assert r_assign.json()["status"] == "Assigned"
+
+    # Second unassigned courier CANNOT view or update this delivery
+    assert other_courier_client.get(f"/api/v1/deliveries/{dlv_id}").status_code == 403
+    assert (
+        other_courier_client.post(
+            f"/api/v1/deliveries/{dlv_id}/status",
+            json={"status": "Dispatched", "cold_chain_checked": True},
+        ).status_code
+        == 403
+    )
+
+    # 4. Dispatch without cold-chain check must FAIL for Insulin
+    r_bad_disp = courier_client.post(
+        f"/api/v1/deliveries/{dlv_id}/status",
+        json={"status": "Dispatched", "cold_chain_checked": False},
+    )
+    assert r_bad_disp.status_code == 400
+    assert "COLD-CHAIN" in r_bad_disp.text.upper()
+
+    # Dispatch WITH cold-chain check succeeds, then Out for Delivery
+    r_disp = courier_client.post(
+        f"/api/v1/deliveries/{dlv_id}/status",
+        json={"status": "Dispatched", "cold_chain_checked": True},
+    )
+    assert r_disp.status_code == 200
+    assert r_disp.json()["cold_chain_dispatch_checked"] is True
+
+    r_ofd = courier_client.post(
+        f"/api/v1/deliveries/{dlv_id}/status",
+        json={"status": "Out for Delivery", "cold_chain_checked": True},
+    )
+    assert r_ofd.status_code == 200
+    assert r_ofd.json()["status"] == "Out for Delivery"
+
+    # 5. Customer Portal live tracking sees Out for Delivery & full event timeline
+    r_track = customer_client.get(f"/api/v1/customer-portal/orders/{sale_id}/delivery")
+    assert r_track.status_code == 200, r_track.text
+    tr = r_track.json()
+    assert tr["status"] == "Out for Delivery"
+    assert len(tr["events"]) >= 4
+
+    # 6. Handover OTP checks: missing cold-chain handover check fails, wrong OTP increments attempt
+    r_no_handover = courier_client.post(
+        f"/api/v1/deliveries/{dlv_id}/verify-otp",
+        json={"otp_code": otp_code, "cold_chain_handover_checked": False, "cod_collected_amount": 500},
+    )
+    assert r_no_handover.status_code == 400
+
+    wrong_otp = "0000" if otp_code != "0000" else "9999"
+    r_wrong = courier_client.post(
+        f"/api/v1/deliveries/{dlv_id}/verify-otp",
+        json={"otp_code": wrong_otp, "cold_chain_handover_checked": True, "cod_collected_amount": 500},
+    )
+    assert r_wrong.status_code == 400
+    assert "attempt 1/5" in r_wrong.text
+
+    # 7. Correct OTP + cold-chain handover + COD collected succeeds & settles Sale
+    r_ok = courier_client.post(
+        f"/api/v1/deliveries/{dlv_id}/verify-otp",
+        json={
+            "otp_code": otp_code,
+            "delivered_to_name": "John Patient",
+            "cold_chain_handover_checked": True,
+            "cod_collected_amount": 500,
+            "proof_of_delivery_notes": "Handed at door with ice pack",
+        },
+    )
+    assert r_ok.status_code == 200, r_ok.text
+    done_dlv = r_ok.json()
+    assert done_dlv["status"] == "Delivered"
+    assert done_dlv["otp_verified"] is True
+    assert float(done_dlv["cod_collected_amount"]) == pytest.approx(500.00, rel=1e-3)
+
+    # Reconcile COD by cashier/owner
+    r_rec = owner_client.post(f"/api/v1/deliveries/{dlv_id}/reconcile-cod")
+    assert r_rec.status_code == 200
+    assert r_rec.json()["cod_reconciled"] is True
+
+    # Sale is now Paid with balance_due == 0
+    r_sale_after = owner_client.get(f"/api/v1/sales/{sale_id}")
+    assert r_sale_after.status_code == 200
+    assert r_sale_after.json()["payment_status"] == "Paid"
+    assert float(r_sale_after.json()["balance_due"]) == pytest.approx(0.0, abs=1e-3)
+
+
+def test_returned_delivery_quarantines_medicine(delivery_env):
+    owner_client = make_authed_client(app, "owner", "owner123")
+    courier_client = make_authed_client(app, "delivery", "delivery123")
+
+    r_sale = owner_client.post(
+        "/api/v1/sales",
+        json={
+            "customer_id": delivery_env["customer_id"],
+            "customer_name": delivery_env["customer_name"],
+            "customer_phone": delivery_env["customer_phone"],
+            "payment_method": "Cash",
+            "items": [{"batch_id": delivery_env["normal_batch_id"], "quantity": 1}],
+        },
+    )
+    assert r_sale.status_code == 201
+    sale_id = r_sale.json()["id"]
+
+    r_dlv = owner_client.post(
+        "/api/v1/deliveries",
+        json={
+            "sale_id": sale_id,
+            "delivery_address": "12 MG Road, Pune",
+            "courier_id": delivery_env["courier_id"],
+            "payment_mode": "Prepaid",
+        },
+    )
+    assert r_dlv.status_code == 201
+    dlv_id = r_dlv.json()["id"]
+
+    # Mark Failed then Returned -> auto-creates SalesReturn into Quarantine
+    assert (
+        courier_client.post(
+            f"/api/v1/deliveries/{dlv_id}/status",
+            json={"status": "Failed", "failure_reason": "Patient unavailable at door"},
+        ).status_code
+        == 200
+    )
+    r_ret = owner_client.post(
+        f"/api/v1/deliveries/{dlv_id}/status",
+        json={"status": "Returned", "notes": "Sealed bottle returned to dispensary"},
+    )
+    assert r_ret.status_code == 200, r_ret.text
+    ret_dlv = r_ret.json()
+    assert ret_dlv["status"] == "Returned"
+    assert ret_dlv["return_quarantine_id"] is not None
+
+    # Stock is NOT automatically re-added until Pharmacist inspects Quarantine!
+    db = SessionLocal()
+    try:
+        sr = db.query(SalesReturn).filter(SalesReturn.id == ret_dlv["return_quarantine_id"]).first()
+        assert sr is not None
+        assert len(sr.items) == 1
+        assert sr.items[0].inspection_status == "Quarantined"
+        batch_now = db.query(MedicineBatch).filter(MedicineBatch.id == delivery_env["normal_batch_id"]).first()
+        assert int(batch_now.quantity) == 29  # Not restocked until quarantine inspection passes
+    finally:
+        db.close()

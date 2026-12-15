@@ -20,6 +20,7 @@ from app.models.batch import MedicineBatch
 from app.models.sale import Sale, SaleItem, SalesReturn, SalesReturnItem
 from app.models.purchase_order import PurchaseOrder, PurchaseOrderItem
 from app.models.clinical import DrugInteraction, ClinicalSafetyLog
+from app.models.delivery import Delivery, DeliveryEvent
 from app.models.store_setting import PharmacySetting
 from app.core.security import hash_password
 
@@ -279,6 +280,7 @@ def seed_multi_stakeholder_data(force_demo: bool = False):
             ("cashier", "Cashier / POS Executive", "Counter sales billing, payment collection, receipts & returns"),
             ("inventory_manager", "Inventory Manager", "Stock batch management, physical adjustments & purchase orders"),
             ("supplier", "Supplier / Distributor", "Wholesale vendor portal to confirm POs, quotations & delivery"),
+            ("delivery_personnel", "Delivery Personnel / Courier", "Assigned outbound home deliveries, cold-chain checks, COD & OTP proof"),
             ("customer", "Patient / Customer", "Patient portal to browse catalog, upload Rx, view invoices & orders"),
         ]
         for role_name, disp_name, desc in roles_spec:
@@ -605,10 +607,34 @@ def backfill_subscription_platform_fees() -> int:
 
 
 def seed_clinical_and_pharmacy_defaults() -> None:
-    """Seed validated DrugInteraction dataset and default hashed security/GRN settings per pharmacy."""
+    """Seed validated DrugInteraction dataset and default hashed security/GRN/courier settings."""
     from app.services.clinical_service import seed_drug_interactions
+    from app.models.role import Role
     with SessionLocal() as db:
         seed_drug_interactions(db)
+        if not db.query(Role).filter(Role.name == "delivery_personnel").first():
+            db.add(Role(
+                name="delivery_personnel",
+                display_name="Delivery Personnel / Courier",
+                description="Assigned outbound home deliveries, cold-chain checks, COD & OTP proof",
+            ))
+        owner_u = db.query(User).filter(User.username == "owner").first()
+        medicare = (
+            db.query(Pharmacy).filter(Pharmacy.license_number == "DL-2026-MEDICARE-01").first()
+            or (db.get(Pharmacy, owner_u.pharmacy_id) if owner_u and owner_u.pharmacy_id else None)
+            or db.query(Pharmacy).first()
+        )
+        if medicare and not db.query(User).filter(User.username == "delivery").first():
+            db.add(User(
+                username="delivery",
+                hashed_password=hash_password("delivery123"),
+                full_name="Arjun Verma (Home Delivery Courier)",
+                role="delivery_personnel",
+                pharmacy_id=medicare.id,
+                email="delivery@medicare.com",
+                phone="9876543214",
+                is_active=True,
+            ))
         pharms = db.query(Pharmacy).all()
         added = 0
         for p in pharms:

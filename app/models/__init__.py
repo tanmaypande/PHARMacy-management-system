@@ -8,6 +8,7 @@ from app.models.batch import MedicineBatch
 from app.models.customer import Customer
 from app.models.sale import Sale, SaleItem, SalesReturn, SalesReturnItem
 from app.models.clinical import DrugInteraction, ClinicalSafetyLog
+from app.models.delivery import Delivery, DeliveryEvent
 from app.models.user import User, AuditLog, UserSession
 from app.models.purchase import Purchase, PurchaseItem
 from app.models.prescription import Prescription
@@ -38,6 +39,8 @@ __all__ = [
     "SalesReturnItem",
     "DrugInteraction",
     "ClinicalSafetyLog",
+    "Delivery",
+    "DeliveryEvent",
     "User",
     "AuditLog",
     "UserSession",

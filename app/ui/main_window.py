@@ -46,6 +46,7 @@ from app.ui.cashier.cashier_view import CashierView
 from app.ui.inventory_manager.inventory_manager_view import InventoryManagerView
 from app.ui.supplier.supplier_portal_view import SupplierPortalView
 from app.ui.customer.customer_portal_view import CustomerPortalView
+from app.ui.delivery.delivery_view import DeliveryView
 
 
 class MainWindow(ctk.CTk):
@@ -58,6 +59,7 @@ class MainWindow(ctk.CTk):
         "inventory_manager": "📦",
         "supplier": "🚚",
         "customer": "👤",
+        "delivery_personnel": "🛵",
     }
 
     ROLE_NAV_CONFIGS = {
@@ -79,6 +81,7 @@ class MainWindow(ctk.CTk):
             ("suppliers", "🏢", "Suppliers", "Wholesale Suppliers", "Pharmaceutical distributor registry"),
             ("customers", "👥", "Customers", "Patient Records", "Patient directory and medication profiles"),
             ("sales", "🧾", "Sales", "Point of Sale & Dispensing", "Prescription fulfillment and counter billing"),
+            ("deliveries", "🚚", "Deliveries", "Patient Home Delivery", "Outbound dispatch, courier assignment & OTP handover"),
             ("purchases", "🛒", "Purchases", "Inbound Purchases", "Wholesale purchase orders and receiving"),
             ("prescriptions", "📋", "Prescriptions", "Clinical Prescriptions", "Prescriber registry and Rx profile links"),
             ("users", "👤", "Employees", "Employees & Permissions", "Manage pharmacy staff, roles & audit log"),
@@ -96,6 +99,7 @@ class MainWindow(ctk.CTk):
             ("suppliers", "🏢", "Suppliers", "Wholesale Suppliers", "Pharmaceutical distributor registry"),
             ("customers", "👥", "Customers", "Patient Records", "Patient directory and medication profiles"),
             ("sales", "🧾", "Sales", "Point of Sale & Dispensing", "Prescription fulfillment and counter billing"),
+            ("deliveries", "🚚", "Deliveries", "Patient Home Delivery", "Outbound dispatch, courier assignment & OTP handover"),
             ("purchases", "🛒", "Purchases", "Inbound Purchases", "Wholesale purchase orders and receiving"),
             ("prescriptions", "📋", "Prescriptions", "Clinical Prescriptions", "Prescriber registry and Rx profile links"),
             ("users", "👤", "Employees", "Employees & Permissions", "Manage pharmacy staff, roles & audit log"),
@@ -111,6 +115,7 @@ class MainWindow(ctk.CTk):
             ("customers", "👥", "Patients", "Patient Directory", "Patient medication history and profiles"),
             ("prescriptions", "📋", "Prescriptions", "Clinical Prescriptions", "Prescription archive and formulary links"),
             ("sales", "🧾", "Dispensing", "Sales & Dispensing", "Dispense verified prescriptions & billing"),
+            ("deliveries", "🚚", "Deliveries", "Patient Home Delivery", "Outbound dispatch, courier assignment & OTP handover"),
             ("tqm", "🛡️", "TQM Quality", "Total Quality Management", "Quality audits, CAPA actions, and compliance KPIs"),
             ("policies", "📜", "Policies & SOP", "Pharmacy Governance", "Standard Operating Procedures and storage rules"),
             ("settings", "⚙", "Settings", "System Settings", "System preferences and accessibility"),
@@ -131,6 +136,7 @@ class MainWindow(ctk.CTk):
             ("sales", "📑", "Sales", "Invoices & Receipts", "Print receipts and manage counter sales"),
             ("customers", "👥", "Customers", "Customer Lookup", "Customer directory & loyalty points"),
             ("transactions", "📜", "Transactions", "My Transaction History", "Your processed bills and collection total"),
+            ("deliveries", "🚚", "Deliveries", "Patient Home Delivery", "Outbound dispatch, courier assignment & OTP handover"),
             ("settings", "⚙", "Settings", "System Settings", "System preferences"),
         ],
         "supplier": [
@@ -142,6 +148,10 @@ class MainWindow(ctk.CTk):
             ("my_profile", "🪪", "My Profile", "Personal Profile", "Manage your contact details & address"),
             ("my_prescriptions", "📋", "My Prescriptions", "My Prescriptions", "Upload and track verified pharmacy prescriptions"),
             ("my_orders", "🛍️", "My Orders", "My Orders & Bills", "Track orders and view your digital receipts"),
+            ("settings", "⚙", "Settings", "System Settings", "System preferences"),
+        ],
+        "delivery_personnel": [
+            ("delivery_personnel", "🚚", "My Deliveries", "Delivery Courier Console", "Assigned home deliveries, cold-chain checks & 4-digit OTP handover"),
             ("settings", "⚙", "Settings", "System Settings", "System preferences"),
         ],
     }
@@ -199,6 +209,7 @@ class MainWindow(ctk.CTk):
         "cashier": "OVERVIEW",
         "supplier": "OVERVIEW",
         "customer": "OVERVIEW",
+        "delivery_personnel": "OVERVIEW",
         "pharmacies": "PLATFORM",
         "licenses": "PLATFORM",
         "audit_logs": "GOVERNANCE",
@@ -210,6 +221,7 @@ class MainWindow(ctk.CTk):
         "customers": "CLINICAL & SALES",
         "prescriptions": "CLINICAL & SALES",
         "sales": "CLINICAL & SALES",
+        "deliveries": "CLINICAL & SALES",
         "billing": "CLINICAL & SALES",
         "transactions": "CLINICAL & SALES",
         "my_profile": "ACCOUNT",
@@ -1001,6 +1013,8 @@ class MainWindow(ctk.CTk):
             return InventoryManagerView(self.view_container, self.api_client, on_navigate=self.navigate)
         elif key == "supplier":
             return SupplierPortalView(self.view_container, self.api_client)
+        elif key in ("delivery_personnel", "deliveries"):
+            return DeliveryView(self.view_container, self.api_client)
         elif key == "customer":
             return CustomerPortalView(self.view_container, self.api_client, initial_tab="Dashboard & Catalog")
         elif key == "my_profile":

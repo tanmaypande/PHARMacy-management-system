@@ -982,6 +982,7 @@ class BillingView(ctk.CTkFrame):
 
         actions = [
             {"icon": "👁 Bill", "width": 58, "command": self._show_receipt_dialog},
+            {"icon": "🚚 Deliver", "width": 72, "command": self._schedule_delivery},
             {"icon": "📄 PDF", "width": 56, "command": self._download_row_pdf},
             {"icon": "↩ Return", "width": 68, "command": self._prompt_return},
         ]
@@ -1178,6 +1179,25 @@ class BillingView(ctk.CTkFrame):
 
     def _show_receipt_dialog(self, sale_dict: Dict[str, Any]):
         CustomerReceiptModal(self.winfo_toplevel(), sale_dict)
+
+    def _schedule_delivery(self, sale_dict: Dict[str, Any]):
+        from app.ui.delivery.delivery_view import CreateDeliveryModal
+        if str(sale_dict.get("payment_status", "")).lower() == "refunded":
+            import tkinter.messagebox as msg
+            msg.showwarning("Refunded Invoice", "Cannot schedule home delivery for a refunded invoice.")
+            return
+        CreateDeliveryModal(
+            self.winfo_toplevel(),
+            self.api_client,
+            sale_dict=sale_dict,
+            on_success=lambda res: (
+                self.lbl_count.configure(
+                    text=f"✓ Delivery {res.get('tracking_number')} scheduled (Customer OTP: {res.get('delivery_otp_for_customer') or 'issued'})",
+                    text_color=Theme.SUCCESS_TEXT,
+                ),
+                self._load_data(),
+            ),
+        )
 
     def _prompt_return(self, sale_dict: Dict[str, Any]):
         from app.ui.components.dialogs import ConfirmDialog

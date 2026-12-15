@@ -27,6 +27,7 @@ from app.ui.cashier.cashier_view import CashierView
 from app.ui.inventory_manager.inventory_manager_view import InventoryManagerView
 from app.ui.supplier.supplier_portal_view import SupplierPortalView
 from app.ui.customer.customer_portal_view import CustomerPortalView
+from app.ui.delivery.delivery_view import DeliveryView
 
 
 @pytest.fixture(scope="module")
@@ -200,6 +201,22 @@ def test_mainwindow_customer_panel(app_instance):
 
     assert isinstance(app_instance.current_view_widget, CustomerPortalView)
     assert "customer" in app_instance.nav_buttons
+
+
+def test_mainwindow_delivery_personnel_panel(app_instance):
+    """Verify login and navigation for Delivery Personnel Courier Console."""
+    demo_courier = {
+        "id": 8,
+        "username": "delivery",
+        "full_name": "Raju Courier",
+        "role": "delivery_personnel",
+        "email": "delivery@medicare.com",
+    }
+    app_instance._on_login_success(demo_courier)
+    app_instance.update_idletasks()
+
+    assert isinstance(app_instance.current_view_widget, DeliveryView)
+    assert "delivery_personnel" in app_instance.nav_buttons
 
 
 def test_mainwindow_logout(app_instance):

@@ -203,6 +203,32 @@ def get_my_invoice_detail(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
+@router.get("/deliveries")
+def list_my_deliveries(
+    customer_id: Optional[str] = None,
+    current_user: User = Depends(require_roles("super_admin", "customer")),
+    db: Session = Depends(get_db),
+):
+    c_id = _resolve_customer_id(current_user, customer_id, db=db)
+    from app.services.delivery_service import DeliveryService
+    return DeliveryService(db).get_customer_tracking(c_id)
+
+
+@router.get("/orders/{sale_id}/delivery")
+def track_my_order_delivery(
+    sale_id: str,
+    customer_id: Optional[str] = None,
+    current_user: User = Depends(require_roles("super_admin", "customer")),
+    db: Session = Depends(get_db),
+):
+    c_id = _resolve_customer_id(current_user, customer_id, db=db)
+    from app.services.delivery_service import DeliveryService
+    tracks = DeliveryService(db).get_customer_tracking(c_id, sale_id=sale_id)
+    if not tracks:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No home delivery scheduled for this order.")
+    return tracks[0]
+
+
 @router.post("/support", status_code=status.HTTP_201_CREATED)
 def submit_support_ticket(
     req: CustomerTicketRequest,
