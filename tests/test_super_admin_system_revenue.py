@@ -29,14 +29,17 @@ def test_pharmacy_sale_does_not_increase_system_revenue():
     # Find an active non-expired batch in Pharmacy A
     with SessionLocal() as db:
         from datetime import date
+        from app.models.medicine import Medicine
         pharm_a = db.query(Pharmacy).filter(Pharmacy.license_number == "DL-2026-MEDICARE-01").first()
         batch = (
             db.query(MedicineBatch)
+            .join(Medicine, MedicineBatch.medicine_id == Medicine.id)
             .filter(
                 MedicineBatch.pharmacy_id == pharm_a.id,
                 MedicineBatch.is_active == True,
                 MedicineBatch.quantity >= 2,
                 MedicineBatch.expiry_date > date.today(),
+                Medicine.prescription_required == False,
             )
             .first()
         )

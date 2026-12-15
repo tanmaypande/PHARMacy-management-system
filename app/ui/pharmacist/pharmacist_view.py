@@ -96,12 +96,14 @@ class PharmacistView(ctk.CTkFrame):
         self.tab_availability = self.tabview.add("Medicine Availability & Expiry")
         self.tab_history = self.tabview.add("Patient Medication Profiles")
         self.tab_recent_sales = self.tabview.add("Recent Sales")
+        self.tab_clinical_cdss = self.tabview.add("CDSS & Clinical Audit")
 
         self._build_queue_tab()
         self._build_activity_tab()
         self._build_availability_tab()
         self._build_history_tab()
         self._build_recent_sales_tab()
+        self._build_clinical_cdss_tab()
 
     def on_viewport_resize(self, width: int):
         if self._kpi_grid:
@@ -226,6 +228,37 @@ class PharmacistView(ctk.CTkFrame):
         self.tbl_recent_sales = DataTable(tab, columns=cols, show_search=True, search_placeholder="Search recent invoices...")
         self.tbl_recent_sales.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
 
+    def _build_clinical_cdss_tab(self):
+        tab = self.tab_clinical_cdss
+        tab.grid_columnconfigure((0, 1), weight=1)
+        tab.grid_rowconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            tab,
+            text="Validated Drug-Drug Interaction Reference (CDSS) & Clinical Safety Audit Trail",
+            font=accessibility_manager.get_font(12, weight="bold"),
+            text_color=Theme.TEXT_MAIN,
+        ).grid(row=0, column=0, columnspan=2, sticky="w", padx=12, pady=(8, 6))
+
+        ddi_cols = [
+            {"key": "ingredient_a", "title": "Drug A", "weight": 2, "align": "w"},
+            {"key": "ingredient_b", "title": "Drug B", "weight": 2, "align": "w"},
+            {"key": "severity", "title": "Severity", "weight": 1, "align": "center", "badge": True},
+            {"key": "clinical_effect", "title": "Clinical Effect", "weight": 4, "align": "w"},
+        ]
+        self.tbl_ddi_ref = DataTable(tab, columns=ddi_cols, show_search=True, search_placeholder="Filter interactions...")
+        self.tbl_ddi_ref.grid(row=1, column=0, sticky="nsew", padx=(10, 6), pady=(0, 10))
+
+        log_cols = [
+            {"key": "created_at", "title": "Timestamp", "weight": 2, "align": "center"},
+            {"key": "alert_type", "title": "Alert", "weight": 1, "align": "center"},
+            {"key": "action_taken", "title": "Action", "weight": 1, "align": "center", "badge": True},
+            {"key": "summary", "title": "Clinical Safety Summary", "weight": 4, "align": "w"},
+            {"key": "authorizing_pharmacist", "title": "Pharmacist", "weight": 2, "align": "w"},
+        ]
+        self.tbl_clin_logs = DataTable(tab, columns=log_cols, show_search=True, search_placeholder="Filter safety audit logs...")
+        self.tbl_clin_logs.grid(row=1, column=1, sticky="nsew", padx=(6, 10), pady=(0, 10))
+
     def load_data(self):
         if getattr(self, "_is_loading", False):
             return
@@ -238,6 +271,8 @@ class PharmacistView(ctk.CTkFrame):
             return {
                 "metrics": self.api_client.get_pharmacist_dashboard(),
                 "rxs": self.api_client.list_pharmacist_prescriptions(status=status_f),
+                "ddis": self.api_client.list_drug_interactions(),
+                "clin_logs": self.api_client.list_clinical_safety_logs(limit=80),
             }
 
         run_in_background(_fetch, on_success=self._on_data_loaded, on_error=self._on_data_error, widget=self)
@@ -296,6 +331,10 @@ class PharmacistView(ctk.CTkFrame):
                 StatusBadge(r, text=f"Exp {b['expiry_date']}", variant="warning").pack(side="right", padx=8, pady=4)
 
         self.tbl_queue.set_data(payload.get("rxs") or [])
+        if hasattr(self, "tbl_ddi_ref"):
+            self.tbl_ddi_ref.set_data(payload.get("ddis") or [])
+        if hasattr(self, "tbl_clin_logs"):
+            self.tbl_clin_logs.set_data(payload.get("clin_logs") or [])
 
     def _on_select_rx(self, row: Dict[str, Any]):
         self.selected_rx = row
@@ -320,9 +359,10 @@ class PharmacistView(ctk.CTkFrame):
             return
         try:
             self.api_client.dispense_prescription(rx_id)
+            self.page_header.lbl_sub.configure(text=f"✓ Prescription {row.get('rx_number')} dispensed cleanly.", text_color=Theme.SUCCESS_TEXT)
             self.load_data()
-        except Exception:
-            pass
+        except Exception as exc:
+            self.page_header.lbl_sub.configure(text=f"⚠ Dispense blocked: {str(exc).replace('RuntimeError: ', '')}", text_color=Theme.DANGER_TEXT)
 
     def _search_patient_history(self):
         cust_query = self.txt_patient_search.get().strip()
@@ -351,8 +391,8 @@ class VerifyPrescriptionModal(ctk.CTkToplevel):
         self.rx_data = rx_data
         self.on_done = on_done
 
-        self.title("Verify Clinical Prescription")
-        self.geometry("460x390")
+        self.title("Verify Clinical Prescription & CDSS Review")
+        self.geometry("540x520")
         self.resizable(False, False)
         self.configure(fg_color=Theme.BG_APP)
         self.transient(parent)
@@ -360,23 +400,45 @@ class VerifyPrescriptionModal(ctk.CTkToplevel):
         self.bind("<Escape>", lambda _e: self.destroy())
 
         self._build_ui()
+        self._load_clinical_preview()
 
     def _build_ui(self):
         container = ctk.CTkFrame(self, fg_color=Theme.BG_CARD, corner_radius=12, border_width=1, border_color=Theme.BORDER)
-        container.pack(fill="both", expand=True, padx=20, pady=20)
+        container.pack(fill="both", expand=True, padx=18, pady=18)
 
-        ctk.CTkLabel(container, text=f"Verify Rx: {self.rx_data.get('rx_number')}", font=accessibility_manager.get_font(15, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=20, pady=(16, 6))
+        ctk.CTkLabel(container, text=f"Verify Rx: {self.rx_data.get('rx_number')}", font=accessibility_manager.get_font(15, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=18, pady=(14, 6))
 
-        info_text = f"Patient: {self.rx_data.get('patient_name')}\nDoctor: {self.rx_data.get('doctor_name')} ({self.rx_data.get('doctor_registration') or 'Reg N/A'})\nPrescribed: {self.rx_data.get('notes')}"
-        info_box = ctk.CTkTextbox(container, height=84, font=accessibility_manager.get_font(12), fg_color=Theme.BG_MUTED)
-        info_box.pack(fill="x", padx=20, pady=(0, 10))
+        info_text = (
+            f"Patient: {self.rx_data.get('patient_name')}\n"
+            f"Doctor: {self.rx_data.get('doctor_name')} ({self.rx_data.get('doctor_registration') or 'Reg N/A'})\n"
+            f"Medicine: {self.rx_data.get('medicine_name') or 'See notes'} | Strength: {self.rx_data.get('strength') or '—'}\n"
+            f"Notes: {self.rx_data.get('notes')}"
+        )
+        info_box = ctk.CTkTextbox(container, height=74, font=accessibility_manager.get_font(11), fg_color=Theme.BG_MUTED)
+        info_box.pack(fill="x", padx=18, pady=(0, 8))
         info_box.insert("1.0", info_text)
         info_box.configure(state="disabled")
 
-        ctk.CTkLabel(container, text="Pharmacist Verification & Dispensing Instructions *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=20, pady=(4, 2))
-        self.txt_notes = ctk.CTkTextbox(container, height=74, font=accessibility_manager.get_font(12))
-        self.txt_notes.pack(fill="x", padx=20, pady=(0, 12))
+        ctk.CTkLabel(container, text="CDSS Clinical Check (Allergies, DDI & LASA):", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=18)
+        self.cdss_box = ctk.CTkTextbox(container, height=78, font=accessibility_manager.get_font(11), fg_color=Theme.BG_MUTED)
+        self.cdss_box.pack(fill="x", padx=18, pady=(2, 8))
+        self.cdss_box.insert("1.0", "Running clinical safety screening...")
+        self.cdss_box.configure(state="disabled")
+
+        self.var_override = ctk.BooleanVar(value=False)
+        self.chk_override = ctk.CTkCheckBox(container, text="Pharmacist Clinical Override (required if allergy/DDI warning exists)", variable=self.var_override, font=accessibility_manager.get_font(11, weight="bold"))
+        self.chk_override.pack(anchor="w", padx=18, pady=(0, 4))
+
+        self.entry_override_reason = ctk.CTkEntry(container, placeholder_text="Clinical override reason (e.g. Confirmed tolerance with prescriber)", height=32, font=accessibility_manager.get_font(11))
+        self.entry_override_reason.pack(fill="x", padx=18, pady=(0, 8))
+
+        ctk.CTkLabel(container, text="Pharmacist Verification & Dispensing Instructions *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=18, pady=(2, 2))
+        self.txt_notes = ctk.CTkTextbox(container, height=62, font=accessibility_manager.get_font(11))
+        self.txt_notes.pack(fill="x", padx=18, pady=(0, 6))
         self.txt_notes.insert("1.0", "Verified for therapeutic dosage and lack of contraindications.")
+
+        self.lbl_err = ctk.CTkLabel(container, text="", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.DANGER_TEXT)
+        self.lbl_err.pack(anchor="w", padx=18, pady=(0, 4))
 
         ctk.CTkButton(
             container,
@@ -387,17 +449,44 @@ class VerifyPrescriptionModal(ctk.CTkToplevel):
             fg_color=Theme.PRIMARY,
             hover_color=Theme.PRIMARY_HOVER,
             command=self._submit
-        ).pack(fill="x", padx=20, pady=(4, 16))
+        ).pack(fill="x", padx=18, pady=(2, 12))
+
+    def _load_clinical_preview(self):
+        rx_id = self.rx_data.get("id")
+        if not rx_id:
+            return
+        try:
+            res = self.api_client.check_prescription_clinical_safety(rx_id)
+            lines = []
+            for a in res.get("allergy_alerts", []):
+                lines.append(f"⛔ ALLERGY: {a['message']}")
+            for d in res.get("ddi_alerts", []):
+                lines.append(f"⚠ DDI [{d['severity']}]: {d['ingredient_pair']} — {d['clinical_effect']}")
+            for l in res.get("lasa_warnings", []):
+                lines.append(f"ℹ LASA: {l['message']}")
+            if not lines:
+                lines.append("✓ No allergy, DDI, or LASA hazards detected for this patient profile.")
+            self.cdss_box.configure(state="normal")
+            self.cdss_box.delete("1.0", "end")
+            self.cdss_box.insert("1.0", "\n".join(lines))
+            self.cdss_box.configure(state="disabled")
+        except Exception as exc:
+            self.lbl_err.configure(text=f"Clinical pre-check note: {exc}")
 
     def _submit(self):
         notes = self.txt_notes.get("1.0", "end").strip()
         rx_id = self.rx_data.get("id")
         try:
-            self.api_client.verify_prescription(rx_id, notes)
+            self.api_client.verify_prescription(
+                rx_id,
+                notes,
+                override_clinical=bool(self.var_override.get()),
+                override_reason=self.entry_override_reason.get().strip() or None,
+            )
             self.destroy()
             self.on_done()
-        except Exception:
-            pass
+        except Exception as exc:
+            self.lbl_err.configure(text=f"⚠ {str(exc).replace('RuntimeError: ', '')}")
 
 
 class RejectPrescriptionModal(ctk.CTkToplevel):
@@ -428,6 +517,9 @@ class RejectPrescriptionModal(ctk.CTkToplevel):
         self.txt_reason.pack(fill="x", padx=20, pady=(0, 12))
         self.txt_reason.insert("1.0", "Illegible dosage instructions / suspected contraindication.")
 
+        self.lbl_rej_err = ctk.CTkLabel(container, text="", font=accessibility_manager.get_font(11), text_color=Theme.DANGER_TEXT)
+        self.lbl_rej_err.pack(anchor="w", padx=20, pady=(0, 4))
+
         ctk.CTkButton(
             container,
             text="Confirm Rejection",
@@ -446,5 +538,5 @@ class RejectPrescriptionModal(ctk.CTkToplevel):
             self.api_client.reject_prescription(rx_id, reason)
             self.destroy()
             self.on_done()
-        except Exception:
-            pass
+        except Exception as exc:
+            self.lbl_rej_err.configure(text=f"⚠ {str(exc).replace('RuntimeError: ', '')}")

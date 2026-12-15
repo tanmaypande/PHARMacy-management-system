@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime, timezone, date
+from datetime import datetime, timezone, date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional, List, Dict, Any
 from sqlalchemy import select, func, desc, or_
@@ -89,6 +89,7 @@ class BillingService:
 
         today = date.today()
         sale_items_to_create = []
+        cart_medicines: List[Medicine] = []
         running_subtotal = Decimal("0.00")
         inferred_pharmacy_id = pharmacy_id
 
@@ -130,6 +131,8 @@ class BillingService:
 
             med_name = medicine.name if medicine else "Unknown Pharmaceutical"
             med_code = medicine.medicine_code if medicine else "MED-UNKNOWN"
+            if medicine and all(str(m.id) != str(medicine.id) for m in cart_medicines):
+                cart_medicines.append(medicine)
 
             if batch.expiry_date < today:
                 raise ValueError(
@@ -273,26 +276,132 @@ class BillingService:
 
         from app.repositories.stock_movement_repository import StockMovementRepository
         from app.repositories.audit_repository import AuditRepository
+        from app.services.clinical_service import ClinicalSafetyService
         stock_repo = StockMovementRepository(db)
         audit_repo = AuditRepository(db)
+        clinical_svc = ClinicalSafetyService(db)
 
-        # Optional prescription linking & Rx audit check
+        # Strict prescription verification gate + CDSS safety evaluation BEFORE commit
+        rx_obj = None
         rx_id_raw = sale_data.get("prescription_id")
+        rx_items = [it["medicine_name"] for it in sale_items_to_create if it.get("prescription_required")]
         if rx_id_raw:
             from app.models.prescription import Prescription
             rx_obj = db.get(Prescription, uuid.UUID(str(rx_id_raw)))
             if not rx_obj:
+                db.rollback()
                 raise ValueError("Linked prescription not found.")
             if inferred_pharmacy_id is not None and rx_obj.pharmacy_id != inferred_pharmacy_id:
+                db.rollback()
                 raise ValueError("Access denied: prescription belongs to a different pharmacy.")
             if rx_obj.status == "Rejected":
-                raise ValueError(f"Prescription {rx_obj.prescription_number} was Rejected and cannot be dispensed.")
+                clinical_svc.record_safety_event(
+                    pharmacy_id=inferred_pharmacy_id,
+                    check_context="pos_checkout",
+                    alert_type="RX_BLOCK",
+                    severity="Critical",
+                    summary=f"Blocked attempt to dispense Rejected prescription {rx_obj.prescription_number}",
+                    action_taken="BLOCKED",
+                    actor_username=cashier_name,
+                    customer_id=customer_id,
+                    prescription_id=rx_obj.id,
+                    commit=True,
+                )
+                raise ValueError(f"CLINICAL SAFETY BLOCK: Prescription {rx_obj.prescription_number} was Rejected and cannot be dispensed.")
+            exp_dt = getattr(rx_obj, "expiry_date", None) or (rx_obj.prescription_date + timedelta(days=180))
+            if exp_dt < today:
+                db.rollback()
+                raise ValueError(f"CLINICAL SAFETY BLOCK: Prescription {rx_obj.prescription_number} expired on {exp_dt}.")
+            if rx_obj.status != "Verified" and not (rx_obj.status == "Dispensed" and (rx_obj.refills_allowed or 0) > 0):
+                db.rollback()
+                raise ValueError(
+                    f"CLINICAL SAFETY BLOCK: Prescription {rx_obj.prescription_number} status is '{rx_obj.status}' and must be Verified by a pharmacist before dispensing."
+                )
             new_sale.notes = f"{new_sale.notes or ''} [Rx:{rx_obj.prescription_number}]".strip()
+        elif rx_items:
+            db.rollback()
+            clinical_svc.record_safety_event(
+                pharmacy_id=inferred_pharmacy_id,
+                check_context="pos_checkout",
+                alert_type="RX_BLOCK",
+                severity="Critical",
+                summary=f"Blocked unlinked prescription-required dispensing for: {', '.join(rx_items)}",
+                action_taken="BLOCKED",
+                actor_username=cashier_name,
+                customer_id=customer_id,
+                commit=True,
+            )
+            raise ValueError(
+                f"CLINICAL SAFETY BLOCK: Prescription-required medicine(s) ({', '.join(rx_items)}) require a Verified linked prescription."
+            )
 
-        rx_items = [it["medicine_name"] for it in sale_items_to_create if it.get("prescription_required")]
+        # CDSS Allergy, Drug-Drug Interaction, and LASA Check
+        safety = clinical_svc.evaluate_clinical_safety(
+            pharmacy_id=inferred_pharmacy_id,
+            customer_id=customer_id,
+            medicines=cart_medicines,
+            prescription=rx_obj,
+        )
+        if safety.get("contraindicated_hard_stop"):
+            ddi_msgs = "; ".join(f"{d['ingredient_pair']} ({d['severity']})" for d in safety["ddi_alerts"])
+            db.rollback()
+            clinical_svc.record_safety_event(
+                pharmacy_id=inferred_pharmacy_id,
+                check_context="pos_checkout",
+                alert_type="DDI",
+                severity="Contraindicated",
+                summary=f"POS contraindicated DDI block: {ddi_msgs}",
+                action_taken="BLOCKED",
+                actor_username=cashier_name,
+                customer_id=customer_id,
+                prescription_id=rx_obj.id if rx_obj else None,
+                details=safety,
+                commit=True,
+            )
+            raise ValueError(f"CLINICAL SAFETY BLOCK: Contraindicated Drug-Drug Interaction: {ddi_msgs}")
+
+        clinical_override_auth: Optional[str] = None
+        clean_clin_reason = (sale_data.get("clinical_override_reason") or "").strip()
+        if safety.get("requires_pharmacist_override"):
+            alerts_txt = "; ".join(
+                [a["message"] for a in safety.get("allergy_alerts", [])]
+                + [f"{d['ingredient_pair']} ({d['severity']}: {d['clinical_effect']})" for d in safety.get("ddi_alerts", [])]
+            )
+            if len(clean_clin_reason) < 5:
+                db.rollback()
+                clinical_svc.record_safety_event(
+                    pharmacy_id=inferred_pharmacy_id,
+                    check_context="pos_checkout",
+                    alert_type="ALLERGY" if safety.get("allergy_alerts") else "DDI",
+                    severity="Critical",
+                    summary=f"POS clinical safety block: {alerts_txt}",
+                    action_taken="BLOCKED",
+                    actor_username=cashier_name,
+                    customer_id=customer_id,
+                    prescription_id=rx_obj.id if rx_obj else None,
+                    details=safety,
+                    commit=True,
+                )
+                raise ValueError(
+                    f"CLINICAL SAFETY BLOCK: {alerts_txt}. Pharmacist authorization & override reason required."
+                )
+            try:
+                clinical_override_auth = clinical_svc.verify_pharmacist_authorization(
+                    pharmacy_id=inferred_pharmacy_id,
+                    actor_user=sale_data.get("_actor_user"),
+                    pharmacist_username=sale_data.get("pharmacist_username"),
+                    pharmacist_pin=sale_data.get("pharmacist_pin"),
+                )
+            except ValueError as auth_exc:
+                db.rollback()
+                raise ValueError(str(auth_exc))
+            new_sale.notes = f"{new_sale.notes or ''} [CLINICAL_OVERRIDE by {clinical_override_auth}: {clean_clin_reason}]".strip()
+
         fefo_overrides = [it["fefo_note"] for it in sale_items_to_create if it.get("fefo_note")]
         if fefo_overrides:
             new_sale.notes = f"{new_sale.notes or ''} [{' | '.join(fefo_overrides)}]".strip()
+        if safety.get("lasa_warnings"):
+            new_sale.notes = f"{new_sale.notes or ''} [LASA_WARN:{len(safety['lasa_warnings'])}]".strip()
 
         for item_dict in sale_items_to_create:
             sale_item = SaleItem(
@@ -333,14 +442,44 @@ class BillingService:
                 f"{invoice_number}: {'; '.join(fefo_overrides)}",
                 pharmacy_id=inferred_pharmacy_id,
             )
-        if rx_items and not rx_id_raw:
+        if clinical_override_auth:
+            clinical_svc.record_safety_event(
+                pharmacy_id=inferred_pharmacy_id,
+                check_context="pos_checkout",
+                alert_type="ALLERGY" if safety.get("allergy_alerts") else "DDI",
+                severity="Critical",
+                summary=f"{invoice_number}: Clinical override authorized by {clinical_override_auth}",
+                action_taken="OVERRIDDEN",
+                actor_username=cashier_name,
+                authorizing_pharmacist=clinical_override_auth,
+                override_reason=clean_clin_reason,
+                customer_id=customer_id,
+                sale_id=new_sale.id,
+                prescription_id=rx_obj.id if rx_obj else None,
+                details=safety,
+                commit=True,
+            )
             audit_repo.log_action(
-                cashier_name,
-                "RX_UNLINKED_WARNING",
+                clinical_override_auth,
+                "CLINICAL_OVERRIDE",
                 "Sale",
                 str(new_sale.id),
-                f"{invoice_number}: Rx-only medicines ({', '.join(rx_items)}) billed without linked prescription_id",
+                f"{invoice_number} override by {clinical_override_auth}: {clean_clin_reason}",
                 pharmacy_id=inferred_pharmacy_id,
+            )
+        if safety.get("lasa_warnings"):
+            clinical_svc.record_safety_event(
+                pharmacy_id=inferred_pharmacy_id,
+                check_context="pos_checkout",
+                alert_type="LASA",
+                severity="Moderate",
+                summary=f"{invoice_number}: " + "; ".join(w["message"] for w in safety["lasa_warnings"]),
+                action_taken="WARNED",
+                actor_username=cashier_name,
+                customer_id=customer_id,
+                sale_id=new_sale.id,
+                details={"lasa_warnings": safety["lasa_warnings"]},
+                commit=True,
             )
         return new_sale
 

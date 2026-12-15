@@ -232,6 +232,35 @@ class POSCheckoutPanel(ctk.CTkFrame):
         self.entry_paid.insert(0, "0.00")
         self.entry_paid.bind("<KeyRelease>", self._on_paid_edited)
 
+        # Row 1: Prescription Link, UTR / Payment Ref, Clinical Check Button
+        f_rx = ctk.CTkFrame(calc_frame, fg_color="transparent")
+        f_rx.grid(row=1, column=0, columnspan=2, sticky="ew", padx=8, pady=(0, 6))
+        ctk.CTkLabel(f_rx, text="Verified Rx UUID (Required if Rx Drug)", font=accessibility_manager.get_font(10, weight="bold"), text_color=Theme.TEXT_MUTED).pack(anchor="w")
+        self.entry_rx_id = ctk.CTkEntry(f_rx, placeholder_text="Paste/select verified Rx UUID (for Rx drugs)", height=28, **Theme.input_style(), font=accessibility_manager.get_font(10))
+        self.entry_rx_id.pack(fill="x")
+
+        f_utr = ctk.CTkFrame(calc_frame, fg_color="transparent")
+        f_utr.grid(row=1, column=2, sticky="ew", padx=6, pady=(0, 6))
+        ctk.CTkLabel(f_utr, text="UPI / Card Txn Ref (UTR)", font=accessibility_manager.get_font(10, weight="bold"), text_color=Theme.TEXT_MUTED).pack(anchor="w")
+        self.entry_payment_ref = ctk.CTkEntry(f_utr, placeholder_text="Optional for Cash; UTR for UPI/Card", height=28, **Theme.input_style(), font=accessibility_manager.get_font(10))
+        self.entry_payment_ref.pack(fill="x")
+
+        f_cdss = ctk.CTkFrame(calc_frame, fg_color="transparent")
+        f_cdss.grid(row=1, column=3, sticky="ew", padx=(6, 8), pady=(0, 6))
+        ctk.CTkLabel(f_cdss, text="Clinical Safety", font=accessibility_manager.get_font(10, weight="bold"), text_color=Theme.TEXT_MUTED).pack(anchor="w")
+        self.btn_cdss_check = ctk.CTkButton(
+            f_cdss,
+            text="🛡 CDSS Check",
+            height=28,
+            corner_radius=6,
+            fg_color=Theme.INFO_BG,
+            hover_color="#BFDBFE",
+            text_color=Theme.INFO_TEXT,
+            font=accessibility_manager.get_font(10, weight="bold"),
+            command=self._run_clinical_check_ui,
+        )
+        self.btn_cdss_check.pack(fill="x")
+
         # Totals Summary Ribbon
         tot_box = ctk.CTkFrame(right_card.body, fg_color="transparent")
         tot_box.grid(row=2, column=0, sticky="ew", pady=(0, 4))
@@ -768,8 +797,45 @@ class POSCheckoutPanel(ctk.CTkFrame):
         if self.can_discount:
             self.entry_disc.delete(0, "end")
             self.entry_disc.insert(0, "0")
+        if hasattr(self, "entry_rx_id"):
+            self.entry_rx_id.delete(0, "end")
+        if hasattr(self, "entry_payment_ref"):
+            self.entry_payment_ref.delete(0, "end")
+        self._pending_clinical_override = None
         self.lbl_pos_status.configure(text="")
         self._render_cart()
+
+    def _run_clinical_check_ui(self):
+        if not self.cart_items:
+            self.lbl_pos_status.configure(text="Add medicines to cart before running CDSS safety screening.", text_color=Theme.TEXT_MUTED)
+            return
+        selected_cust = self.customers_map.get(self.cust_select_var.get())
+        cust_id = selected_cust.get("id") if selected_cust else None
+        med_ids = [str(it.get("medicine_id")) for it in self.cart_items if it.get("medicine_id")]
+        med_names = [str(it.get("medicine_name")) for it in self.cart_items if it.get("medicine_name")]
+        rx_txt = self.entry_rx_id.get().strip() if hasattr(self, "entry_rx_id") else ""
+        try:
+            res = self.api_client.run_clinical_check(
+                customer_id=cust_id,
+                medicine_ids=med_ids,
+                medicine_names=med_names,
+                prescription_id=rx_txt or None,
+            )
+            alerts = []
+            for a in res.get("allergy_alerts", []):
+                alerts.append(a["message"])
+            for d in res.get("ddi_alerts", []):
+                alerts.append(f"DDI [{d['severity']}]: {d['ingredient_pair']}")
+            for l in res.get("lasa_warnings", []):
+                alerts.append(l["message"])
+            if not alerts and not res.get("rx_warnings"):
+                self.lbl_pos_status.configure(text="✓ CDSS Check Clean: No allergies, interactions, or LASA warnings.", text_color=Theme.SUCCESS_TEXT)
+            elif res.get("contraindicated_hard_stop") or res.get("requires_pharmacist_override"):
+                self.lbl_pos_status.configure(text="⛔ CLINICAL ALERT: " + " | ".join(alerts[:2]), text_color=Theme.DANGER_TEXT)
+            else:
+                self.lbl_pos_status.configure(text="⚠ CDSS Advisory: " + " | ".join(alerts[:2]), text_color=Theme.WARNING_TEXT)
+        except Exception as exc:
+            self.lbl_pos_status.configure(text=f"CDSS error: {str(exc).replace('RuntimeError: ', '')}", text_color=Theme.DANGER_TEXT)
 
     def _confirm_cancel_bill(self):
         if not self.cart_items:
@@ -888,6 +954,8 @@ class POSCheckoutPanel(ctk.CTkFrame):
 
         selected_cust = self.customers_map.get(self.cust_select_var.get())
         user = self.api_client.current_user or {}
+        rx_val = self.entry_rx_id.get().strip() if hasattr(self, "entry_rx_id") else ""
+        ovr = getattr(self, "_pending_clinical_override", None) or {}
         payload = {
             "customer_id": selected_cust.get("id") if selected_cust else None,
             "customer_name": self.entry_cust_name.get().strip() or "Walk-in Patient",
@@ -896,6 +964,10 @@ class POSCheckoutPanel(ctk.CTkFrame):
             "discount_percent": disc_pct,
             "tax_percent": tax_pct,
             "amount_paid": paid_amt,
+            "prescription_id": rx_val or None,
+            "clinical_override_reason": ovr.get("reason"),
+            "pharmacist_username": ovr.get("pharmacist_username"),
+            "pharmacist_pin": ovr.get("pharmacist_pin"),
             "idempotency_key": self._draft_idempotency_key,
             "cashier_name": user.get("full_name") or user.get("username") or "Pharmacist",
             "items": [

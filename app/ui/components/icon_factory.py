@@ -4,10 +4,11 @@ Renders anti-aliased stroke icons at 2x supersampling into cached dual-theme
 CTkImage instances (light & dark color pairs) with zero external icon-pack deps.
 """
 from typing import Dict, Tuple, Optional
+import tkinter as tk
 from PIL import Image, ImageDraw
 import customtkinter as ctk
 
-_IMAGE_CACHE: Dict[Tuple[str, str, str, int], ctk.CTkImage] = {}
+_IMAGE_CACHE: Dict[Tuple[int, str, str, str, int], ctk.CTkImage] = {}
 
 
 def _draw_lucide_glyph(name: str, color: str, scale: int = 36) -> Image.Image:
@@ -122,8 +123,9 @@ def get_lucide_icon(
     dark_color: str = "#94A3B8",
     size: int = 16,
 ) -> Optional[ctk.CTkImage]:
-    """Return a cached dual-theme CTkImage for crisp Lucide-style icons."""
-    key = (name, light_color, dark_color, size)
+    """Return a cached dual-theme CTkImage scoped cleanly to the active Tk root."""
+    root_id = id(tk._default_root) if tk._default_root is not None else 0
+    key = (root_id, name, light_color, dark_color, size)
     if key in _IMAGE_CACHE:
         return _IMAGE_CACHE[key]
     try:

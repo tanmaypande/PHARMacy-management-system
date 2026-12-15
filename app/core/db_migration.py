@@ -19,6 +19,8 @@ from app.models.medicine import Medicine, Category
 from app.models.batch import MedicineBatch
 from app.models.sale import Sale, SaleItem, SalesReturn, SalesReturnItem
 from app.models.purchase_order import PurchaseOrder, PurchaseOrderItem
+from app.models.clinical import DrugInteraction, ClinicalSafetyLog
+from app.models.store_setting import PharmacySetting
 from app.core.security import hash_password
 
 
@@ -602,6 +604,30 @@ def backfill_subscription_platform_fees() -> int:
     return created
 
 
+def seed_clinical_and_pharmacy_defaults() -> None:
+    """Seed validated DrugInteraction dataset and default hashed security/GRN settings per pharmacy."""
+    from app.services.clinical_service import seed_drug_interactions
+    with SessionLocal() as db:
+        seed_drug_interactions(db)
+        pharms = db.query(Pharmacy).all()
+        added = 0
+        for p in pharms:
+            defaults = {
+                "supervisor_pin_hash": hash_password("1234"),
+                "min_shelf_life_days": "60",
+            }
+            for k, v in defaults.items():
+                exists = db.query(PharmacySetting).filter(
+                    PharmacySetting.pharmacy_id == p.id,
+                    PharmacySetting.key == k,
+                ).first()
+                if not exists:
+                    db.add(PharmacySetting(pharmacy_id=p.id, key=k, value=v))
+                    added += 1
+        if added:
+            db.commit()
+
+
 def init_db_and_seed(seed_demo: Optional[bool] = None):
     """Entry point for full database setup, schema migration, and safe seeding."""
     Base.metadata.create_all(bind=engine)
@@ -609,3 +635,4 @@ def init_db_and_seed(seed_demo: Optional[bool] = None):
     seed_multi_stakeholder_data(force_demo=bool(seed_demo))
     backfill_subscription_platform_fees()
     repair_unlinked_customer_accounts()
+    seed_clinical_and_pharmacy_defaults()

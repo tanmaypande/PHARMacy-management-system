@@ -770,9 +770,55 @@ class APIClient:
         res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
-    def verify_prescription(self, prescription_id: str, dispensing_notes: str) -> Dict[str, Any]:
+    def verify_prescription(
+        self,
+        prescription_id: str,
+        dispensing_notes: str,
+        override_clinical: bool = False,
+        override_reason: Optional[str] = None,
+    ) -> Dict[str, Any]:
         url = f"{self.base_url}/api/v1/pharmacist/prescriptions/{prescription_id}/verify"
-        res = self._session().post(url, json={"dispensing_notes": dispensing_notes}, headers=self._headers(), timeout=self.timeout)
+        payload = {
+            "dispensing_notes": dispensing_notes,
+            "override_clinical": override_clinical,
+            "override_reason": override_reason,
+        }
+        res = self._session().post(url, json=payload, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def check_prescription_clinical_safety(self, prescription_id: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/pharmacist/prescriptions/{prescription_id}/clinical-check"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def run_clinical_check(
+        self,
+        *,
+        customer_id: Optional[str] = None,
+        medicine_ids: Optional[List[str]] = None,
+        medicine_names: Optional[List[str]] = None,
+        prescription_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/pharmacist/clinical-check"
+        payload = {
+            "customer_id": customer_id,
+            "medicine_ids": medicine_ids or [],
+            "medicine_names": medicine_names or [],
+            "prescription_id": prescription_id,
+        }
+        res = self._session().post(url, json=payload, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def list_drug_interactions(self) -> List[Dict[str, Any]]:
+        url = f"{self.base_url}/api/v1/pharmacist/interactions"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def list_clinical_safety_logs(self, customer_id: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
+        url = f"{self.base_url}/api/v1/pharmacist/clinical-logs?limit={limit}"
+        if customer_id:
+            url += f"&customer_id={customer_id}"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
     def reject_prescription(self, prescription_id: str, reason: str) -> Dict[str, Any]:

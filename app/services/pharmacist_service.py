@@ -8,6 +8,7 @@ from app.models.medicine import Medicine
 from app.models.batch import MedicineBatch
 from app.models.sale import Sale
 from app.repositories.audit_repository import AuditRepository
+from app.services.clinical_service import ClinicalSafetyService
 
 
 class PharmacistService:
@@ -151,12 +152,42 @@ class PharmacistService:
             })
         return result
 
+    def run_clinical_check_for_rx(
+        self,
+        prescription_id: str,
+        pharmacy_id: Optional[uuid.UUID] = None,
+    ) -> Dict[str, Any]:
+        rx = self.db.query(Prescription).filter(Prescription.id == uuid.UUID(prescription_id)).first()
+        if not rx:
+            raise ValueError("Prescription not found.")
+        if pharmacy_id is not None and rx.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied: prescription belongs to a different pharmacy.")
+        matched_meds: List[Medicine] = []
+        extra_names: List[str] = []
+        if getattr(rx, "medicine_name", None):
+            med_q = self.db.query(Medicine).filter(Medicine.pharmacy_id == rx.pharmacy_id)
+            m_hit = med_q.filter(Medicine.name.ilike(f"%{rx.medicine_name.strip()}%")).all()
+            if m_hit:
+                matched_meds.extend(m_hit)
+            else:
+                extra_names.append(rx.medicine_name)
+        clinical = ClinicalSafetyService(self.db)
+        return clinical.evaluate_clinical_safety(
+            pharmacy_id=rx.pharmacy_id,
+            customer_id=rx.customer_id,
+            medicines=matched_meds,
+            extra_medicine_names=extra_names,
+            prescription=rx,
+        )
+
     def verify_prescription(
         self,
         prescription_id: str,
         dispensing_notes: str,
         pharmacist_username: str = "pharmacist",
-        pharmacy_id: Optional[uuid.UUID] = None
+        pharmacy_id: Optional[uuid.UUID] = None,
+        override_clinical: bool = False,
+        override_reason: Optional[str] = None,
     ) -> Dict[str, Any]:
         rx = self.db.query(Prescription).filter(Prescription.id == uuid.UUID(prescription_id)).first()
         if not rx:
@@ -170,9 +201,87 @@ class PharmacistService:
         if rx.status == "Dispensed":
             raise ValueError(f"Prescription {rx.prescription_number} has already been dispensed.")
 
+        # Automated Clinical Decision Support screening before verification approval
+        safety = self.run_clinical_check_for_rx(prescription_id, pharmacy_id=rx.pharmacy_id)
+        clinical = ClinicalSafetyService(self.db)
+        if safety.get("contraindicated_hard_stop"):
+            ddi_msgs = "; ".join(f"{d['ingredient_pair']} ({d['severity']})" for d in safety["ddi_alerts"])
+            clinical.record_safety_event(
+                pharmacy_id=rx.pharmacy_id,
+                check_context="rx_verify",
+                alert_type="DDI",
+                severity="Contraindicated",
+                summary=f"Rx {rx.prescription_number} blocked due to contraindicated DDI: {ddi_msgs}",
+                action_taken="BLOCKED",
+                actor_username=pharmacist_username,
+                customer_id=rx.customer_id,
+                prescription_id=rx.id,
+                details=safety,
+                commit=True,
+            )
+            raise ValueError(f"CLINICAL CONTRAINDICATION BLOCK: {ddi_msgs}")
+
+        if safety.get("requires_pharmacist_override"):
+            alerts_txt = "; ".join(
+                [a["message"] for a in safety.get("allergy_alerts", [])]
+                + [f"{d['ingredient_pair']} ({d['severity']}: {d['clinical_effect']})" for d in safety.get("ddi_alerts", [])]
+            )
+            if not override_clinical:
+                clinical.record_safety_event(
+                    pharmacy_id=rx.pharmacy_id,
+                    check_context="rx_verify",
+                    alert_type="ALLERGY" if safety.get("allergy_alerts") else "DDI",
+                    severity="Critical",
+                    summary=f"Rx {rx.prescription_number} flagged clinical warning: {alerts_txt}",
+                    action_taken="BLOCKED",
+                    actor_username=pharmacist_username,
+                    customer_id=rx.customer_id,
+                    prescription_id=rx.id,
+                    details=safety,
+                    commit=True,
+                )
+                raise ValueError(
+                    f"CLINICAL SAFETY ALERT (Override Confirmation Required): {alerts_txt}"
+                )
+            clean_reason = (override_reason or "").strip()
+            if len(clean_reason) < 5:
+                raise ValueError("A detailed clinical override reason (min 5 characters) is mandatory.")
+            clinical.record_safety_event(
+                pharmacy_id=rx.pharmacy_id,
+                check_context="rx_verify",
+                alert_type="ALLERGY" if safety.get("allergy_alerts") else "DDI",
+                severity="Critical",
+                summary=f"Pharmacist overrode alert on Rx {rx.prescription_number}: {alerts_txt}",
+                action_taken="OVERRIDDEN",
+                actor_username=pharmacist_username,
+                authorizing_pharmacist=pharmacist_username,
+                override_reason=clean_reason,
+                customer_id=rx.customer_id,
+                prescription_id=rx.id,
+                details=safety,
+                commit=False,
+            )
+        elif safety.get("lasa_warnings"):
+            clinical.record_safety_event(
+                pharmacy_id=rx.pharmacy_id,
+                check_context="rx_verify",
+                alert_type="LASA",
+                severity="Moderate",
+                summary="; ".join(w["message"] for w in safety["lasa_warnings"]),
+                action_taken="WARNED",
+                actor_username=pharmacist_username,
+                customer_id=rx.customer_id,
+                prescription_id=rx.id,
+                details=safety,
+                commit=False,
+            )
+
         rx.status = "Verified"
         rx.verified_by = pharmacist_username
-        rx.dispensing_notes = dispensing_notes.strip()
+        notes_final = dispensing_notes.strip()
+        if override_clinical and override_reason:
+            notes_final = f"{notes_final} [CLINICAL OVERRIDE by {pharmacist_username}: {override_reason.strip()}]"
+        rx.dispensing_notes = notes_final
         rx.verified_at = datetime.now(timezone.utc)
         self.db.commit()
 
@@ -181,7 +290,7 @@ class PharmacistService:
             "VERIFY_PRESCRIPTION",
             "Prescription",
             str(rx.id),
-            f"Pharmacist verified Rx {rx.prescription_number}. Notes: {dispensing_notes}",
+            f"Pharmacist verified Rx {rx.prescription_number}. Notes: {notes_final}",
             pharmacy_id=rx.pharmacy_id
         )
         return {
@@ -189,7 +298,8 @@ class PharmacistService:
             "rx_number": rx.prescription_number,
             "status": rx.status,
             "verified_by": rx.verified_by,
-            "dispensing_notes": rx.dispensing_notes
+            "dispensing_notes": rx.dispensing_notes,
+            "clinical_safety": safety,
         }
 
     def reject_prescription(

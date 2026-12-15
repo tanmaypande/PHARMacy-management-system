@@ -172,9 +172,30 @@ def test_scenario_02_03_04_05_billing_mrp_fefo_expired_and_insufficient_stock():
     assert res_mrp.status_code == 400
     assert "mrp" in res_mrp.json()["detail"].lower()
 
-    # Scenario 2: Standard FEFO dispense -5 units (20 -> 15)
+    # Scenario 2: Standard FEFO dispense -5 units (20 -> 15) requires Verified Rx because med is prescription_required=True
+    pharmacist = make_authed_client(app, "pharmacist", "pharma123")
+    cust_res = owner.post("/api/v1/customers", json={
+        "name": f"FEFO Rx Patient {tag}",
+        "phone": f"98{abs(hash(tag)) % 100000000:08d}",
+    })
+    assert cust_res.status_code in (200, 201), cust_res.text
+    med_name = f"Augmentin-{tag}"
+    rx_res = pharmacist.post("/api/v1/prescriptions", json={
+        "customer_id": cust_res.json()["id"],
+        "doctor_name": "Dr. Audit",
+        "medicine_name": med_name,
+        "dosage_instructions": "1 tab BD",
+        "refills_allowed": 2,
+    })
+    assert rx_res.status_code in (200, 201), rx_res.text
+    rx_id = rx_res.json()["id"]
+    ver_res = pharmacist.post(f"/api/v1/pharmacist/prescriptions/{rx_id}/verify", json={"dispensing_notes": "Verified for scenario"})
+    assert ver_res.status_code == 200, ver_res.text
+
     res_sale = owner.post("/api/v1/sales", json={
+        "customer_id": cust_res.json()["id"],
         "customer_name": "FEFO Patient",
+        "prescription_id": rx_id,
         "items": [{"batch_id": early_id, "quantity": 5}],
     })
     assert res_sale.status_code == 201, res_sale.text
@@ -183,11 +204,14 @@ def test_scenario_02_03_04_05_billing_mrp_fefo_expired_and_insufficient_stock():
 
     # Scenario 3: Selecting later batch records FEFO_OVERRIDE in AuditLog
     res_override = owner.post("/api/v1/sales", json={
+        "customer_id": cust_res.json()["id"],
         "customer_name": "Override Patient",
+        "prescription_id": rx_id,
         "fefo_override_reason": "Patient requested fresh seal box",
+        "supervisor_pin": "1234",
         "items": [{"batch_id": late_id, "quantity": 2}],
     })
-    assert res_override.status_code == 201
+    assert res_override.status_code == 201, res_override.text
     assert "FEFO_OVERRIDE" in (res_override.json().get("notes") or "")
 
 
