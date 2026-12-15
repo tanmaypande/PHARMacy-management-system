@@ -43,22 +43,40 @@ class GlobalSettingsRequest(BaseModel):
     settings: dict
 
 
+class RecordPlatformFeeRequest(BaseModel):
+    pharmacy_id: str
+    fee_type: str = "subscription"
+    amount: float
+    payment_status: str = "paid"
+    payment_method: Optional[str] = "Bank Transfer"
+    description: str = ""
+    subscription_id: Optional[str] = None
+
+
+class UpdatePlatformFeeStatusRequest(BaseModel):
+    payment_status: Optional[str] = None
+    refund_amount: Optional[float] = None
+    reason: str = ""
+
+
 @router.get("/dashboard")
 def get_dashboard(
+    date_range: str = "all_time",
     current_user: User = Depends(require_roles("super_admin")),
     db: Session = Depends(get_db)
 ):
     svc = SuperAdminService(db)
-    return svc.get_dashboard_metrics()
+    return svc.get_dashboard_metrics(date_range=date_range)
 
 
 @router.get("/analytics")
 def get_system_analytics(
+    date_range: str = "all_time",
     current_user: User = Depends(require_roles("super_admin")),
     db: Session = Depends(get_db)
 ):
     svc = SuperAdminService(db)
-    return svc.get_system_analytics()
+    return svc.get_system_analytics(date_range=date_range)
 
 
 @router.get("/pharmacies")
@@ -209,3 +227,90 @@ def update_global_settings(
     for k, v in req.settings.items():
         repo.set_value(k, str(v), pharmacy_id=None)
     return {"status": "success", "settings": repo.get_all(pharmacy_id=None)}
+
+
+@router.get("/platform-fees")
+def list_platform_fees(
+    date_range: str = "all_time",
+    status: Optional[str] = None,
+    fee_type: Optional[str] = None,
+    pharmacy_id: Optional[str] = None,
+    current_user: User = Depends(require_roles("super_admin")),
+    db: Session = Depends(get_db)
+):
+    svc = SuperAdminService(db)
+    try:
+        return svc.list_platform_fees(
+            date_range=date_range,
+            status=status,
+            fee_type=fee_type,
+            pharmacy_id=pharmacy_id,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/platform-fees", status_code=status.HTTP_201_CREATED)
+def record_platform_fee(
+    req: RecordPlatformFeeRequest,
+    current_user: User = Depends(require_roles("super_admin")),
+    db: Session = Depends(get_db)
+):
+    svc = SuperAdminService(db)
+    try:
+        return svc.record_platform_fee(
+            pharmacy_id=req.pharmacy_id,
+            fee_type=req.fee_type,
+            amount=req.amount,
+            payment_status=req.payment_status,
+            payment_method=req.payment_method,
+            description=req.description,
+            subscription_id=req.subscription_id,
+            actor_username=current_user.username,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.put("/platform-fees/{fee_id}/status")
+def update_platform_fee_status(
+    fee_id: str,
+    req: UpdatePlatformFeeStatusRequest,
+    current_user: User = Depends(require_roles("super_admin")),
+    db: Session = Depends(get_db)
+):
+    svc = SuperAdminService(db)
+    try:
+        return svc.update_platform_fee_status(
+            fee_id=fee_id,
+            payment_status=req.payment_status,
+            refund_amount=req.refund_amount,
+            reason=req.reason,
+            actor_username=current_user.username,
+        )
+    except ValueError as e:
+        msg = str(e)
+        code = status.HTTP_404_NOT_FOUND if "not found" in msg.lower() else status.HTTP_400_BAD_REQUEST
+        raise HTTPException(status_code=code, detail=msg)
+
+
+@router.post("/platform-fees/{fee_id}/refund")
+def refund_platform_fee(
+    fee_id: str,
+    req: UpdatePlatformFeeStatusRequest,
+    current_user: User = Depends(require_roles("super_admin")),
+    db: Session = Depends(get_db)
+):
+    svc = SuperAdminService(db)
+    try:
+        return svc.update_platform_fee_status(
+            fee_id=fee_id,
+            payment_status="refunded" if req.refund_amount is None else None,
+            refund_amount=req.refund_amount,
+            reason=req.reason,
+            actor_username=current_user.username,
+        )
+    except ValueError as e:
+        msg = str(e)
+        code = status.HTTP_404_NOT_FOUND if "not found" in msg.lower() else status.HTTP_400_BAD_REQUEST
+        raise HTTPException(status_code=code, detail=msg)

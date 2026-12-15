@@ -86,6 +86,11 @@ class Pharmacy(Base):
         back_populates="pharmacy",
         cascade="all, delete-orphan"
     )
+    platform_fee_transactions: Mapped[List["PlatformFeeTransaction"]] = relationship(
+        "PlatformFeeTransaction",
+        back_populates="pharmacy",
+        cascade="all, delete-orphan"
+    )
 
 
 class Subscription(Base):
@@ -136,6 +141,92 @@ class Subscription(Base):
     pharmacy: Mapped["Pharmacy"] = relationship(
         "Pharmacy",
         back_populates="subscriptions"
+    )
+
+
+class PlatformFeeTransaction(Base):
+    """
+    Authoritative ledger of TQM platform fee transactions collected from registered pharmacies.
+    Tracks subscription fees, registration fees, platform usage fees, and other platform charges
+    along with confirmed payment status and partial/full refunds — strictly separate from
+    pharmacy retail medicine sales.
+    """
+    __tablename__ = "platform_fee_transactions"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        primary_key=True,
+        default=uuid.uuid4
+    )
+    pharmacy_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("pharmacies.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True
+    )
+    subscription_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey("subscriptions.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True
+    )
+    transaction_reference: Mapped[str] = mapped_column(
+        String(60),
+        unique=True,
+        nullable=False,
+        index=True
+    )
+    fee_type: Mapped[str] = mapped_column(
+        String(40),
+        nullable=False,
+        default="subscription",
+        index=True,
+        doc="subscription, registration, platform_usage, other"
+    )
+    amount: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2),
+        nullable=False,
+        doc="Gross platform fee amount billed"
+    )
+    refunded_amount: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2),
+        nullable=False,
+        default=Decimal("0.00"),
+        doc="Cumulative amount refunded (partial or full)"
+    )
+    payment_status: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+        default="paid",
+        index=True,
+        doc="paid, partially_refunded, pending, failed, cancelled, refunded, reversed"
+    )
+    payment_method: Mapped[Optional[str]] = mapped_column(
+        String(40),
+        nullable=True,
+        doc="UPI, Bank Transfer, Card, NetBanking, Manual"
+    )
+    description: Mapped[Optional[str]] = mapped_column(
+        Text,
+        nullable=True
+    )
+    paid_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+        index=True
+    )
+    recorded_by: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False,
+        default="system"
+    )
+
+    pharmacy: Mapped["Pharmacy"] = relationship(
+        "Pharmacy",
+        back_populates="platform_fee_transactions"
     )
 
 

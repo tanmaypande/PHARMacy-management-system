@@ -16,6 +16,7 @@ from app.models.policy import Policy
 from app.models.pharmacy import (
     Pharmacy,
     Subscription,
+    PlatformFeeTransaction,
     Expense,
     StockMovement,
     SupportTicket,
@@ -44,6 +45,7 @@ __all__ = [
     "Policy",
     "Pharmacy",
     "Subscription",
+    "PlatformFeeTransaction",
     "Expense",
     "StockMovement",
     "SupportTicket",

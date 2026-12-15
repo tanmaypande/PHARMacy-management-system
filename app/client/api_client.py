@@ -600,14 +600,42 @@ class APIClient:
         return self._handle_response(res)
 
     # ================= 1. Super Admin Panel Client =================
-    def get_super_admin_dashboard(self) -> Dict[str, Any]:
-        url = f"{self.base_url}/api/v1/super-admin/dashboard"
+    def get_super_admin_dashboard(self, date_range: str = "all_time") -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/super-admin/dashboard?date_range={requests.utils.quote(date_range)}"
         res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
-    def get_super_admin_analytics(self) -> Dict[str, Any]:
-        url = f"{self.base_url}/api/v1/super-admin/analytics"
+    def get_super_admin_analytics(self, date_range: str = "all_time") -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/super-admin/analytics?date_range={requests.utils.quote(date_range)}"
         res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def list_platform_fees(
+        self,
+        date_range: str = "all_time",
+        status: Optional[str] = None,
+        fee_type: Optional[str] = None,
+        pharmacy_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        params = [f"date_range={requests.utils.quote(date_range)}"]
+        if status and status != "All":
+            params.append(f"status={requests.utils.quote(status)}")
+        if fee_type and fee_type != "All":
+            params.append(f"fee_type={requests.utils.quote(fee_type)}")
+        if pharmacy_id:
+            params.append(f"pharmacy_id={requests.utils.quote(pharmacy_id)}")
+        url = f"{self.base_url}/api/v1/super-admin/platform-fees?{'&'.join(params)}"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def record_platform_fee(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/super-admin/platform-fees"
+        res = self._session().post(url, json=payload, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def update_platform_fee_status(self, fee_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/super-admin/platform-fees/{fee_id}/status"
+        res = self._session().put(url, json=payload, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
     def list_pharmacies(self) -> List[Dict[str, Any]]:

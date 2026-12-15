@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import Optional
 from sqlalchemy import text
 from app.core.database import engine, SessionLocal, Base
-from app.models.pharmacy import Pharmacy, Subscription, Expense, SupportTicket
+from app.models.pharmacy import Pharmacy, Subscription, PlatformFeeTransaction, Expense, SupportTicket
 from app.models.role import Role, Permission, RolePermission
 from app.models.user import User, AuditLog, UserSession
 from app.models.supplier import Supplier
@@ -562,9 +562,50 @@ def seed_multi_stakeholder_data(force_demo: bool = False):
         db.commit()
 
 
+def backfill_subscription_platform_fees() -> int:
+    """
+    Idempotently create confirmed PlatformFeeTransaction records for any existing active
+    Subscription that has no platform fee ledger entry yet.
+    """
+    created = 0
+    with SessionLocal() as db:
+        active_subs = db.query(Subscription).filter(Subscription.status == "active").all()
+        for sub in active_subs:
+            if not sub.price or Decimal(str(sub.price)) <= Decimal("0.00"):
+                continue
+            exists = (
+                db.query(PlatformFeeTransaction.id)
+                .filter(PlatformFeeTransaction.subscription_id == sub.id)
+                .first()
+            )
+            if exists:
+                continue
+            ts = sub.start_date or datetime.now(timezone.utc)
+            tx = PlatformFeeTransaction(
+                pharmacy_id=sub.pharmacy_id,
+                subscription_id=sub.id,
+                transaction_reference=f"PLT-SUB-{str(sub.id).replace('-', '')[:10].upper()}",
+                fee_type="subscription",
+                amount=Decimal(str(sub.price)),
+                refunded_amount=Decimal("0.00"),
+                payment_status="paid",
+                payment_method="Bank Transfer",
+                description=f"{sub.plan_name} ({sub.billing_cycle}) subscription fee",
+                paid_at=ts,
+                created_at=ts,
+                recorded_by="system_backfill",
+            )
+            db.add(tx)
+            created += 1
+        if created:
+            db.commit()
+    return created
+
+
 def init_db_and_seed(seed_demo: Optional[bool] = None):
     """Entry point for full database setup, schema migration, and safe seeding."""
     Base.metadata.create_all(bind=engine)
     run_migrations()
     seed_multi_stakeholder_data(force_demo=bool(seed_demo))
+    backfill_subscription_platform_fees()
     repair_unlinked_customer_accounts()
