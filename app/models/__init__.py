@@ -11,6 +11,7 @@ from app.models.clinical import DrugInteraction, ClinicalSafetyLog
 from app.models.delivery import Delivery, DeliveryEvent
 from app.models.procurement import CycleCount, CycleCountItem, PurchaseReturn, PurchaseReturnItem, SupplierDebitNote
 from app.models.finance import CustomerCreditPayment, ShiftClosing
+from app.models.feedback import CustomerFeedback
 from app.models.user import User, AuditLog, UserSession
 from app.models.purchase import Purchase, PurchaseItem
 from app.models.prescription import Prescription
@@ -50,6 +51,7 @@ __all__ = [
     "SupplierDebitNote",
     "CustomerCreditPayment",
     "ShiftClosing",
+    "CustomerFeedback",
     "User",
     "AuditLog",
     "UserSession",

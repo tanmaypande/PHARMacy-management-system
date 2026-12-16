@@ -272,6 +272,54 @@ def pay_my_credit_balance(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
+class CustomerFeedbackRequest(BaseModel):
+    sale_id: Optional[str] = None
+    overall_rating: int
+    billing_rating: Optional[int] = None
+    dispensing_rating: Optional[int] = None
+    delivery_rating: Optional[int] = None
+    category: str = "Service"
+    comment: Optional[str] = None
+    customer_id: Optional[str] = None
+
+
+@router.get("/feedback")
+def list_my_feedback(
+    customer_id: Optional[str] = None,
+    current_user: User = Depends(require_roles("super_admin", "customer")),
+    db: Session = Depends(get_db),
+):
+    from app.services.feedback_service import FeedbackService
+    c_id = _resolve_customer_id(current_user, customer_id, db=db)
+    return FeedbackService(db).list_feedback(customer_id=c_id)
+
+
+@router.post("/feedback", status_code=status.HTTP_201_CREATED)
+def submit_my_feedback(
+    req: CustomerFeedbackRequest,
+    current_user: User = Depends(require_roles("super_admin", "customer")),
+    db: Session = Depends(get_db),
+):
+    from app.services.feedback_service import FeedbackService
+    c_id = _resolve_customer_id(current_user, req.customer_id, db=db)
+    try:
+        return FeedbackService(db).submit_feedback(
+            customer_id=c_id,
+            overall_rating=req.overall_rating,
+            billing_rating=req.billing_rating,
+            dispensing_rating=req.dispensing_rating,
+            delivery_rating=req.delivery_rating,
+            category=req.category,
+            comment=req.comment,
+            sale_id=req.sale_id,
+            actor_username=current_user.username,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
 @router.post("/support", status_code=status.HTTP_201_CREATED)
 def submit_support_ticket(
     req: CustomerTicketRequest,

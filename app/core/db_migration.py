@@ -81,6 +81,7 @@ def run_migrations():
         "ALTER TABLE purchases ADD COLUMN IF NOT EXISTS payment_reference VARCHAR(80);",
         "ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS payment_status VARCHAR(20) NOT NULL DEFAULT 'Unpaid';",
         "ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS amount_paid NUMERIC(12, 2) NOT NULL DEFAULT 0.00;",
+        "ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS actual_received_date TIMESTAMPTZ;",
         "ALTER TABLE sales ADD COLUMN IF NOT EXISTS pharmacy_id UUID REFERENCES pharmacies(id) ON DELETE CASCADE;",
         "ALTER TABLE sales ADD COLUMN IF NOT EXISTS cashier_id UUID REFERENCES users(id) ON DELETE SET NULL;",
         "ALTER TABLE sales ADD COLUMN IF NOT EXISTS amount_paid NUMERIC(10, 2) NOT NULL DEFAULT 0.00;",

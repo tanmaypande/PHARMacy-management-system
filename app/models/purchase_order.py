@@ -50,6 +50,10 @@ class PurchaseOrder(Base):
         DateTime(timezone=True),
         nullable=True
     )
+    actual_received_date: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
     total_amount: Mapped[Decimal] = mapped_column(
         Numeric(12, 2),
         default=Decimal("0.00"),

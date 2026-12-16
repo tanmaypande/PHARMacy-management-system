@@ -508,6 +508,7 @@ class PurchaseOrderService:
             )
 
         po.status = "Received"
+        po.actual_received_date = datetime.now(timezone.utc)
         self.db.add(po)
         self.db.commit()
 

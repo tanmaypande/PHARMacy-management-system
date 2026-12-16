@@ -91,3 +91,16 @@ def get_payment_ledger(
     s_id = _resolve_supplier_id(current_user, supplier_id)
     svc = SupplierPortalService(db)
     return svc.get_payment_ledger(s_id)
+
+
+@router.get("/scorecard")
+def get_my_supplier_scorecard(
+    supplier_id: Optional[str] = None,
+    current_user: User = Depends(require_roles("super_admin", "supplier")),
+    db: Session = Depends(get_db),
+):
+    from app.services.supplier_service import SupplierService
+    s_id = _resolve_supplier_id(current_user, supplier_id)
+    if not s_id:
+        raise HTTPException(status_code=400, detail="Supplier ID required.")
+    return SupplierService(db).get_supplier_scorecard(s_id)

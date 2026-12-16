@@ -94,3 +94,19 @@ def get_supplier_ledger(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.get("/{supplier_id}/scorecard")
+def get_supplier_scorecard(
+    supplier_id: str,
+    current_user: User = Depends(require_permission("suppliers:read")),
+    db: Session = Depends(get_db),
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    svc = SupplierService(db)
+    try:
+        return svc.get_supplier_scorecard(supplier_id, pharmacy_id=p_id)
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))

@@ -240,6 +240,7 @@ class SupplierView(ctk.CTkFrame):
         actions = [
             {"icon": "View", "width": 52, "command": lambda r: self._view_supplier(r["_raw"])},
             {"icon": "Ledger", "width": 62, "command": lambda r: self._view_ledger(r["_raw"])},
+            {"icon": "OTIF", "width": 56, "fg_color": Theme.PRIMARY, "text_color": "#FFFFFF", "command": lambda r: self._view_scorecard(r["_raw"])},
             {"icon": "Edit", "width": 50, "command": lambda r: self._open_edit_modal(r["_raw"])},
             {"icon": "Delete", "width": 58, "fg_color": Theme.DANGER_BG, "hover_color": "#FCA5A5", "text_color": Theme.DANGER_TEXT, "command": lambda r: self._delete_supplier(r["_raw"])},
         ]
@@ -338,6 +339,35 @@ class SupplierView(ctk.CTkFrame):
             _fetch,
             on_success=_show,
             on_error=lambda err: self.lbl_count.configure(text=f"Ledger error: {err}", text_color=Theme.DANGER_TEXT),
+            widget=self,
+        )
+
+    def _view_scorecard(self, supplier):
+        def _fetch():
+            return self.api_client.get_supplier_scorecard(supplier["id"])
+
+        def _show(sc):
+            data = {
+                "Supplier": sc.get("supplier_name"),
+                "Performance Grade": sc.get("overall_grade", "N/A"),
+                "Total POs / Received": f"{sc.get('total_orders', 0)} / {sc.get('received_orders', 0)}",
+                "OTIF Composite Rate": f"{sc.get('otif_score_pct', 0)}% ({sc.get('otif_orders', 0)} POs)",
+                "On-Time Delivery Rate": f"{sc.get('on_time_rate_pct', 0)}% (Avg Delay: {sc.get('avg_delay_days', 0)}d)",
+                "In-Full Fill Rate": f"{sc.get('in_full_rate_pct', 0)}% (Short Qty: {sc.get('short_quantity_units', 0)}u)",
+                "Quality Return Incidents": f"{sc.get('quality_returns_count', 0)} ({sc.get('quality_returned_units', 0)}u / ₹{float(sc.get('quality_defect_value', 0)):,.2f})",
+                "Quality Acceptance Score": f"{sc.get('quality_score_pct', 100.0)}%",
+            }
+            DetailModal(
+                self.winfo_toplevel(),
+                title=f"Supplier OTIF Performance Scorecard — {supplier.get('name')}",
+                subtitle="On-Time In-Full delivery reliability, short shipments & quality returns",
+                data_dict=data,
+            )
+
+        run_in_background(
+            _fetch,
+            on_success=_show,
+            on_error=lambda err: self.lbl_count.configure(text=f"Scorecard error: {err}", text_color=Theme.DANGER_TEXT),
             widget=self,
         )
 

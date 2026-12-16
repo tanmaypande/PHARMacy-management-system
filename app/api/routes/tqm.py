@@ -88,3 +88,44 @@ def get_kpis(
     p_id = resolve_tenant_pharmacy_id(current_user)
     svc = TQMService(db)
     return svc.get_quality_dashboard_kpis(pharmacy_id=p_id)
+
+
+class FeedbackResponsePayload(BaseModel):
+    staff_response: str
+
+
+@router.get("/feedback")
+def list_tqm_feedback(
+    escalated_only: bool = False,
+    current_user: User = Depends(require_permission("tqm:read")),
+    db: Session = Depends(get_db),
+):
+    from app.services.feedback_service import FeedbackService
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    svc = FeedbackService(db)
+    return {
+        "summary": svc.get_csat_summary(pharmacy_id=p_id),
+        "items": svc.list_feedback(pharmacy_id=p_id, escalated_only=escalated_only),
+    }
+
+
+@router.post("/feedback/{feedback_id}/respond")
+def respond_tqm_feedback(
+    feedback_id: str,
+    req: FeedbackResponsePayload,
+    current_user: User = Depends(require_permission("tqm:write")),
+    db: Session = Depends(get_db),
+):
+    from app.services.feedback_service import FeedbackService
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    try:
+        return FeedbackService(db).respond_feedback(
+            feedback_id,
+            req.staff_response,
+            pharmacy_id=p_id,
+            actor_username=current_user.username,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))

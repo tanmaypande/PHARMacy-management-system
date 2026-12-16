@@ -225,6 +225,98 @@ class SupplierService:
             ],
         }
 
+    def get_supplier_scorecard(
+        self,
+        supplier_id: str,
+        pharmacy_id: Optional[uuid.UUID] = None,
+    ) -> Dict[str, Any]:
+        """Calculates real OTIF (On-Time In-Full), delays, short quantities, and quality defect metrics."""
+        from datetime import datetime, timezone
+        from app.models.purchase_order import PurchaseOrder
+        from app.models.procurement import PurchaseReturn
+
+        s = self.repo.get_by_id(uuid.UUID(supplier_id))
+        if not s:
+            raise ValueError("Supplier not found.")
+        if pharmacy_id is not None and s.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied: supplier belongs to a different pharmacy.")
+
+        pos = self.db.query(PurchaseOrder).filter(PurchaseOrder.supplier_id == s.id).all()
+        returns = self.db.query(PurchaseReturn).filter(PurchaseReturn.supplier_id == s.id).all()
+
+        received_pos = [po for po in pos if po.status == "Received"]
+        on_time_cnt = 0
+        in_full_cnt = 0
+        otif_cnt = 0
+        delay_days_list = []
+        short_qty_units = 0
+        total_ordered_units = 0
+
+        for po in received_pos:
+            ordered = sum(int(it.quantity_ordered or 0) for it in (po.items or []))
+            received = sum(int(it.quantity_received or 0) for it in (po.items or []))
+            total_ordered_units += ordered
+            short = max(0, ordered - received)
+            short_qty_units += short
+            is_in_full = received >= ordered if ordered > 0 else True
+
+            actual_dt = getattr(po, "actual_received_date", None)
+            exp_dt = po.expected_delivery_date
+            if exp_dt and actual_dt:
+                delay = max(0, (actual_dt.date() - exp_dt.date()).days)
+                delay_days_list.append(delay)
+                is_on_time = actual_dt.date() <= exp_dt.date()
+            else:
+                delay_days_list.append(0)
+                is_on_time = True
+
+            if is_on_time:
+                on_time_cnt += 1
+            if is_in_full:
+                in_full_cnt += 1
+            if is_on_time and is_in_full:
+                otif_cnt += 1
+
+        n_rec = len(received_pos)
+        on_time_pct = round((on_time_cnt / n_rec) * 100.0, 1) if n_rec else 0.0
+        in_full_pct = round((in_full_cnt / n_rec) * 100.0, 1) if n_rec else 0.0
+        otif_pct = round((otif_cnt / n_rec) * 100.0, 1) if n_rec else 0.0
+        avg_delay = round(sum(delay_days_list) / len(delay_days_list), 2) if delay_days_list else 0.0
+
+        defect_units = sum(int(it.quantity or 0) for pr in returns for it in (pr.items or []))
+        defect_value = round(sum(float(pr.total_return_amount or 0) for pr in returns), 2)
+        if total_ordered_units > 0:
+            quality_pct = round(max(0.0, (1.0 - min(1.0, defect_units / total_ordered_units)) * 100.0), 1)
+        else:
+            quality_pct = 100.0 if not returns else 0.0
+
+        if n_rec == 0:
+            grade = "N/A"
+        else:
+            composite = (otif_pct * 0.7) + (quality_pct * 0.3)
+            grade = "A" if composite >= 90 else ("B" if composite >= 75 else ("C" if composite >= 60 else "D"))
+
+        return {
+            "supplier_id": str(s.id),
+            "supplier_name": s.name,
+            "total_orders": len(pos),
+            "received_orders": n_rec,
+            "rejected_orders": sum(1 for po in pos if po.status == "Rejected"),
+            "on_time_orders": on_time_cnt,
+            "in_full_orders": in_full_cnt,
+            "otif_orders": otif_cnt,
+            "on_time_rate_pct": on_time_pct,
+            "in_full_rate_pct": in_full_pct,
+            "otif_score_pct": otif_pct,
+            "avg_delay_days": avg_delay,
+            "short_quantity_units": short_qty_units,
+            "quality_returns_count": len(returns),
+            "quality_returned_units": defect_units,
+            "quality_defect_value": defect_value,
+            "quality_score_pct": quality_pct,
+            "overall_grade": grade,
+        }
+
     def delete_supplier(
         self,
         supplier_id: str,

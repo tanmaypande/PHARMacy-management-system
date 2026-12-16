@@ -254,6 +254,7 @@ class CustomerPortalView(ctk.CTkFrame):
         actions = [
             {"icon": "View Bill", "width": 74, "fg_color": Theme.PRIMARY, "text_color": "#FFFFFF", "command": self._view_invoice},
             {"icon": "Track Delivery", "width": 98, "fg_color": Theme.BG_MUTED, "text_color": Theme.TEXT_MAIN, "command": self._track_delivery},
+            {"icon": "⭐ Rate Order", "width": 90, "fg_color": Theme.WARNING_BG, "text_color": Theme.WARNING_TEXT, "command": self._open_csat_modal},
             {"icon": "PDF", "width": 52, "fg_color": Theme.SECONDARY, "text_color": Theme.SECONDARY_TEXT, "command": self._download_invoice_pdf},
         ]
         self.tbl_invoices = DataTable(tab, columns=cols, actions=actions, show_search=True, search_placeholder="Search invoice # or date...")
@@ -458,6 +459,67 @@ class CustomerPortalView(ctk.CTkFrame):
 
     def _open_upload_modal(self):
         UploadPrescriptionModal(self.winfo_toplevel(), self.api_client, on_uploaded=self.load_data)
+
+    def _open_csat_modal(self, row: Dict[str, Any]):
+        sale_id = row.get("id")
+        inv_no = row.get("invoice_number", "")
+        win = ctk.CTkToplevel(self.winfo_toplevel())
+        win.title(f"Post-Billing CSAT Feedback — {inv_no}")
+        win.geometry("450x440")
+        Theme.style_modal(win)
+        win.grab_set()
+
+        box = ctk.CTkFrame(win, fg_color="transparent")
+        box.pack(fill="both", expand=True, padx=18, pady=14)
+        ctk.CTkLabel(box, text=f"Rate Your Experience ({inv_no})", font=accessibility_manager.get_font(15, weight="bold"), text_color=Theme.PRIMARY).pack(anchor="w", pady=(0, 8))
+
+        def _rating_row(label: str, default: str = "5"):
+            rf = ctk.CTkFrame(box, fg_color="transparent")
+            rf.pack(fill="x", pady=4)
+            ctk.CTkLabel(rf, text=label, font=accessibility_manager.get_font(11, weight="bold")).pack(side="left")
+            opt = ctk.CTkOptionMenu(rf, values=["5", "4", "3", "2", "1"], width=90, height=28)
+            opt.set(default)
+            opt.pack(side="right")
+            return opt
+
+        r_ov = _rating_row("Overall Satisfaction (1–5) *:")
+        r_bl = _rating_row("Billing Speed & Accuracy:")
+        r_ds = _rating_row("Pharmacist Dispensing & Safety:")
+        r_dl = _rating_row("Home Delivery Experience:")
+
+        ctk.CTkLabel(box, text="Category:", font=accessibility_manager.get_font(11, weight="bold")).pack(anchor="w", pady=(6, 2))
+        cmb_cat = ctk.CTkOptionMenu(box, values=["Service", "Billing", "Dispensing", "Delivery", "Complaint"], height=30)
+        cmb_cat.pack(fill="x", pady=(0, 6))
+
+        ctk.CTkLabel(box, text="Comments / Suggestions (ratings ≤ 2 auto-log TQM CAPA):", font=accessibility_manager.get_font(11)).pack(anchor="w", pady=(4, 2))
+        txt_com = ctk.CTkTextbox(box, height=70)
+        txt_com.pack(fill="x", pady=(0, 6))
+
+        lbl_e = ctk.CTkLabel(box, text="", text_color=Theme.DANGER_TEXT, font=accessibility_manager.get_font(10))
+        lbl_e.pack(anchor="w")
+
+        def _submit():
+            try:
+                res = self.api_client.submit_my_feedback({
+                    "sale_id": sale_id,
+                    "overall_rating": int(r_ov.get()),
+                    "billing_rating": int(r_bl.get()),
+                    "dispensing_rating": int(r_ds.get()),
+                    "delivery_rating": int(r_dl.get()),
+                    "category": cmb_cat.get(),
+                    "comment": txt_com.get("1.0", "end").strip(),
+                })
+                win.destroy()
+                msg = (
+                    "✓ CSAT recorded & escalated to TQM CAPA for quality follow-up."
+                    if res.get("escalated_to_capa")
+                    else "✓ Thank you! CSAT feedback submitted."
+                )
+                self.lbl_invoice_msg.configure(text=msg, text_color=Theme.SUCCESS_TEXT)
+            except Exception as exc:
+                lbl_e.configure(text=str(exc).replace("RuntimeError: ", "")[:85])
+
+        ctk.CTkButton(box, text="Submit CSAT Feedback", height=36, fg_color=Theme.PRIMARY, command=_submit).pack(fill="x", pady=(6, 0))
 
     def _open_khata_repay_modal(self):
         try:

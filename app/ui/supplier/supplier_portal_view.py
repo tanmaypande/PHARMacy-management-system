@@ -98,6 +98,16 @@ class SupplierPortalView(ctk.CTkFrame):
             command=self._on_respond_po,
         ).pack(side="right")
 
+        ctk.CTkButton(
+            toolbar,
+            text="📊 My OTIF Scorecard",
+            font=accessibility_manager.get_font(11, weight="bold"),
+            fg_color=Theme.SECONDARY,
+            text_color=Theme.SECONDARY_TEXT,
+            hover_color=Theme.SECONDARY_HOVER,
+            command=self._view_my_scorecard,
+        ).pack(side="right", padx=(0, 8))
+
         cols = [
             {"key": "po_number", "title": "PO Number", "width": 110, "anchor": "w"},
             {"key": "order_date", "title": "Date Issued", "width": 110, "anchor": "center"},
@@ -200,6 +210,25 @@ class SupplierPortalView(ctk.CTkFrame):
         if not self.selected_order:
             return
         RespondPOModal(self.winfo_toplevel(), self.api_client, self.selected_order, on_responded=self.load_data)
+
+    def _view_my_scorecard(self):
+        from app.ui.components.dialogs import DetailModal
+        try:
+            sc = self.api_client.get_my_supplier_scorecard()
+            DetailModal(
+                self.winfo_toplevel(),
+                title="Distributor OTIF Performance Scorecard",
+                subtitle="On-Time In-Full delivery accuracy & quality metrics",
+                data_dict={
+                    "Overall Grade": sc.get("overall_grade", "N/A"),
+                    "OTIF Composite": f"{sc.get('otif_score_pct', 0)}%",
+                    "On-Time Delivery": f"{sc.get('on_time_rate_pct', 0)}% (Avg Delay {sc.get('avg_delay_days', 0)}d)",
+                    "In-Full Rate": f"{sc.get('in_full_rate_pct', 0)}% (Short Qty {sc.get('short_quantity_units', 0)}u)",
+                    "Quality Returns": f"{sc.get('quality_returns_count', 0)} ({sc.get('quality_score_pct', 100)}%)",
+                },
+            )
+        except Exception as exc:
+            self.page_header.lbl_sub.configure(text=str(exc).replace("RuntimeError: ", ""), text_color=Theme.DANGER_TEXT)
 
 
 class RespondPOModal(ctk.CTkToplevel):

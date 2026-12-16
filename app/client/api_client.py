@@ -1214,6 +1214,37 @@ class APIClient:
         res = self._session().post(url, json={}, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
+    # ---- Supplier OTIF Scorecard & Customer CSAT Feedback ----
+    def get_supplier_scorecard(self, supplier_id: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/suppliers/{supplier_id}/scorecard"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def get_my_supplier_scorecard(self) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/supplier-portal/scorecard"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def list_my_feedback(self) -> List[Dict[str, Any]]:
+        url = f"{self.base_url}/api/v1/customer-portal/feedback"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def submit_my_feedback(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/customer-portal/feedback"
+        res = self._session().post(url, json=payload, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def list_tqm_feedback(self, escalated_only: bool = False) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/tqm/feedback"
+        res = self._session().get(url, params={"escalated_only": escalated_only}, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def respond_tqm_feedback(self, feedback_id: str, staff_response: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/tqm/feedback/{feedback_id}/respond"
+        res = self._session().post(url, json={"staff_response": staff_response}, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
     def reconcile_delivery_cod(self, delivery_id: str) -> Dict[str, Any]:
         url = f"{self.base_url}/api/v1/deliveries/{delivery_id}/reconcile-cod"
         res = self._session().post(url, headers=self._headers(), timeout=self.timeout)
