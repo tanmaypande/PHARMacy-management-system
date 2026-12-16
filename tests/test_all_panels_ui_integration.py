@@ -438,5 +438,42 @@ def test_pos_inventory_patient_users_ui_widgets(app_instance):
     cash_v.tabview.set("My Transaction History")
     cash_v._create_new_bill()
     assert cash_v.tabview.get() == "Point of Sale Register"
+    assert hasattr(cash_v, "tbl_zreports")
+    assert cash_v.ent_z_open.winfo_exists()
+    assert cash_v.ent_z_counted.winfo_exists()
+
+    # 7. Owner governance & procurement new tabs/widgets verification
+    app_instance._on_login_success({
+        "id": 2,
+        "username": "owner",
+        "role": "owner",
+        "full_name": "Pharmacy Owner",
+        "pharmacy_name": "MediCare Central Pharmacy",
+    })
+    assert app_instance.navigate("purchases") is True
+    pv = app_instance.current_view_widget
+    assert hasattr(pv, "ret_table")
+    assert app_instance.navigate("tqm") is True
+    tv = app_instance.current_view_widget
+    assert hasattr(tv, "tbl_fmea") and hasattr(tv, "tbl_csat") and hasattr(tv, "chart_spc")
+    assert app_instance.navigate("policies") is True
+    pol_v = app_instance.current_view_widget
+    assert pol_v.table.winfo_exists()
+    assert app_instance.navigate("deliveries") is True
+    assert isinstance(app_instance.current_view_widget, DeliveryView)
+    assert app_instance.navigate("settings") is True
+    sv = app_instance.current_view_widget
+    assert sv.entry_min_shelf_life.winfo_exists() and sv.entry_supervisor_pin.winfo_exists()
+
+    # 8. Inventory Manager Cycle Counts tab check
+    app_instance._on_login_success({
+        "id": 5,
+        "username": "inventory",
+        "role": "inventory_manager",
+        "full_name": "Inventory Manager",
+        "pharmacy_name": "MediCare Central Pharmacy",
+    })
+    imv = app_instance.current_view_widget
+    assert hasattr(imv, "tbl_cycle_counts")
 
     app_instance._handle_logout()
