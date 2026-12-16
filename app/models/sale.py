@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone, date
 from decimal import Decimal
 from typing import Optional, List, TYPE_CHECKING
-from sqlalchemy import String, Integer, Numeric, Date, DateTime, ForeignKey, Text, CheckConstraint, UniqueConstraint
+from sqlalchemy import String, Integer, Numeric, Boolean, Date, DateTime, ForeignKey, Text, CheckConstraint, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 
@@ -137,6 +137,20 @@ class Sale(Base):
         index=True,
         doc="Client draft key preventing duplicate bill submission and double stock deduction"
     )
+    payment_reference: Mapped[Optional[str]] = mapped_column(
+        String(80),
+        nullable=True,
+        index=True,
+        doc="UPI / Card / Bank UTR transaction reference number"
+    )
+    payment_verified: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        doc="Whether non-cash UTR/card authorization has been verified"
+    )
+    payment_verified_by: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)
+    payment_verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     cashier_name: Mapped[str] = mapped_column(
         String(100),
         nullable=False,

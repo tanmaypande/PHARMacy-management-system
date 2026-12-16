@@ -36,6 +36,7 @@ class PurchaseService:
                 "payment_status": getattr(p, "payment_status", "Paid"),
                 "amount_paid": float(getattr(p, "amount_paid", p.total_amount) or 0),
                 "balance_due": float(max(Decimal("0.00"), p.total_amount - (getattr(p, "amount_paid", Decimal("0.00")) or Decimal("0.00")))),
+                "payment_reference": getattr(p, "payment_reference", None) or "",
                 "status": p.status,
                 "items_count": len(p.items)
             }
@@ -247,6 +248,7 @@ class PurchaseService:
         payment_amount: float,
         actor: str = "system",
         pharmacy_id: Optional[uuid.UUID] = None,
+        payment_reference: Optional[str] = None,
     ) -> Dict[str, Any]:
         purchase = self.db.execute(
             select(Purchase).where(Purchase.id == uuid.UUID(purchase_id)).with_for_update(of=Purchase)
@@ -255,6 +257,9 @@ class PurchaseService:
             raise ValueError("Purchase invoice not found.")
         if pharmacy_id is not None and purchase.pharmacy_id != pharmacy_id:
             raise PermissionError("Access denied: purchase belongs to a different pharmacy.")
+
+        from app.services.finance_service import validate_utr_reference
+        clean_ref = validate_utr_reference(payment_reference, required=False)
 
         amt = Decimal(str(payment_amount))
         if amt <= Decimal("0.00"):
@@ -266,6 +271,8 @@ class PurchaseService:
             )
         purchase.amount_paid = new_paid
         purchase.payment_status = "Paid" if new_paid >= purchase.total_amount else "Partial"
+        if clean_ref:
+            purchase.payment_reference = clean_ref
         self.db.add(purchase)
         self.db.commit()
 
@@ -274,7 +281,7 @@ class PurchaseService:
             "SUPPLIER_PAYMENT",
             "Purchase",
             str(purchase.id),
-            f"Recorded supplier payment ₹{float(amt):.2f} against {purchase.invoice_number} -> {purchase.payment_status}",
+            f"Recorded supplier payment ₹{float(amt):.2f} against {purchase.invoice_number} -> {purchase.payment_status}" + (f" (UTR: {clean_ref})" if clean_ref else ""),
             pharmacy_id=purchase.pharmacy_id,
         )
         return {
@@ -284,4 +291,5 @@ class PurchaseService:
             "amount_paid": float(purchase.amount_paid),
             "balance_due": float(purchase.total_amount - purchase.amount_paid),
             "payment_status": purchase.payment_status,
+            "payment_reference": getattr(purchase, "payment_reference", None) or "",
         }

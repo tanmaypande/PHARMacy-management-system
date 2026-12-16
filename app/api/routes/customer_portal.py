@@ -229,6 +229,49 @@ def track_my_order_delivery(
     return tracks[0]
 
 
+class CustomerSelfCreditPayRequest(BaseModel):
+    amount: float
+    payment_method: str = "UPI"
+    payment_reference: Optional[str] = None
+    sale_id: Optional[str] = None
+    notes: Optional[str] = None
+    customer_id: Optional[str] = None
+
+
+@router.get("/credit-ledger")
+def get_my_credit_ledger(
+    customer_id: Optional[str] = None,
+    current_user: User = Depends(require_roles("super_admin", "customer")),
+    db: Session = Depends(get_db),
+):
+    from app.services.finance_service import KhataService
+    c_id = _resolve_customer_id(current_user, customer_id, db=db)
+    return KhataService(db).get_customer_credit_ledger(c_id)
+
+
+@router.post("/credit-payments", status_code=status.HTTP_201_CREATED)
+def pay_my_credit_balance(
+    req: CustomerSelfCreditPayRequest,
+    current_user: User = Depends(require_roles("super_admin", "customer")),
+    db: Session = Depends(get_db),
+):
+    from app.services.finance_service import KhataService
+    c_id = _resolve_customer_id(current_user, req.customer_id, db=db)
+    try:
+        return KhataService(db).record_credit_payment(
+            customer_id=c_id,
+            amount=req.amount,
+            payment_method=req.payment_method,
+            payment_reference=req.payment_reference,
+            sale_id=req.sale_id,
+            notes=req.notes,
+            actor_username=current_user.username,
+            require_utr_on_digital=True,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
 @router.post("/support", status_code=status.HTTP_201_CREATED)
 def submit_support_ticket(
     req: CustomerTicketRequest,

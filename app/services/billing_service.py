@@ -76,6 +76,22 @@ class BillingService:
         raw_phone = sale_data.get("customer_phone")
         customer_phone = validate_indian_mobile(raw_phone, required=False, field_label="Customer phone number")
         payment_method = sale_data.get("payment_method", "Cash")
+        from app.services.finance_service import validate_utr_reference, DIGITAL_TENDERS
+        clean_utr = validate_utr_reference(sale_data.get("payment_reference"), required=False)
+        if clean_utr:
+            dup_utr = (
+                db.query(Sale.id)
+                .filter(
+                    Sale.pharmacy_id == pharmacy_id,
+                    Sale.payment_reference == clean_utr,
+                    ~Sale.payment_status.in_(["Refunded", "Cancelled"]),
+                )
+                .first()
+            )
+            if dup_utr:
+                raise ValueError(f"Duplicate UTR / transaction reference '{clean_utr}' already used on another invoice.")
+        is_cash_like = payment_method.strip().lower() in ("cash", "insurance", "other")
+        payment_verified = True if (is_cash_like or clean_utr is not None) else False
         cashier_name = sale_data.get("cashier_name", "Pharmacist")
         notes = sale_data.get("notes")
 
@@ -277,6 +293,10 @@ class BillingService:
             payment_method=payment_method,
             payment_status=payment_status,
             idempotency_key=idempotency_key,
+            payment_reference=clean_utr,
+            payment_verified=payment_verified,
+            payment_verified_by=cashier_name if (clean_utr and payment_verified) else None,
+            payment_verified_at=datetime.now(timezone.utc) if (clean_utr and payment_verified) else None,
             cashier_name=cashier_name,
             notes=notes,
         )
@@ -601,11 +621,68 @@ class BillingService:
         rev, count_sales = db.execute(sales_stmt).one()
         units_sold = db.execute(items_stmt).scalar() or 0
 
+        ret_stmt = select(func.coalesce(func.sum(SalesReturn.refund_amount), Decimal("0.00"))).where(
+            SalesReturn.created_at >= today_start
+        )
+        if pharmacy_id is not None:
+            ret_stmt = ret_stmt.where(SalesReturn.pharmacy_id == pharmacy_id)
+        if cashier_id is not None:
+            ret_stmt = ret_stmt.join(Sale, SalesReturn.sale_id == Sale.id).where(Sale.cashier_id == cashier_id)
+        refund_today = db.execute(ret_stmt).scalar() or Decimal("0.00")
+        net_rev = max(Decimal("0.00"), Decimal(str(rev or 0)) - Decimal(str(refund_today)))
+
         return {
-            "today_revenue": float(rev),
+            "today_revenue": float(net_rev),
+            "gross_today_revenue": float(rev or 0),
+            "today_refunds": float(refund_today),
             "today_bills_count": int(count_sales),
             "today_units_dispensed": int(units_sold),
         }
+
+    @staticmethod
+    def verify_sale_payment(
+        db: Session,
+        *,
+        sale_id: uuid.UUID,
+        payment_reference: str,
+        pharmacy_id: Optional[uuid.UUID] = None,
+        actor_username: str = "cashier",
+    ) -> Sale:
+        from app.services.finance_service import validate_utr_reference
+        from app.repositories.audit_repository import AuditRepository
+        clean_utr = validate_utr_reference(payment_reference, required=True)
+        sale = db.execute(select(Sale).options(joinedload(Sale.items)).where(Sale.id == sale_id)).unique().scalar_one_or_none()
+        if not sale:
+            raise ValueError("Invoice not found.")
+        if pharmacy_id is not None and sale.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied: invoice belongs to another pharmacy.")
+        dup = (
+            db.query(Sale.id)
+            .filter(
+                Sale.pharmacy_id == sale.pharmacy_id,
+                Sale.payment_reference == clean_utr,
+                Sale.id != sale.id,
+                ~Sale.payment_status.in_(["Refunded", "Cancelled"]),
+            )
+            .first()
+        )
+        if dup:
+            raise ValueError(f"Duplicate UTR / transaction reference '{clean_utr}' already attached to another invoice.")
+        sale.payment_reference = clean_utr
+        sale.payment_verified = True
+        sale.payment_verified_by = actor_username
+        sale.payment_verified_at = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(sale)
+        AuditRepository(db).log_action(
+            actor_username,
+            "VERIFY_PAYMENT_UTR",
+            "Sale",
+            str(sale.id),
+            f"Verified UTR '{clean_utr}' on {sale.invoice_number} ({sale.payment_method})",
+            pharmacy_id=sale.pharmacy_id,
+        )
+        return sale
 
     @staticmethod
     def get_cashier_dashboard(

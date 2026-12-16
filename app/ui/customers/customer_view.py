@@ -250,6 +250,7 @@ class PatientProfileModal(ctk.CTkToplevel):
         t_inv = self.tabs.add("Purchase Timeline & Invoices")
         t_med = self.tabs.add("Dispensed Medicine Records")
         t_rx = self.tabs.add("Prescriptions & Medical Notes")
+        t_khata = self.tabs.add("Udhar Khata & Payments")
 
         t_inv.grid_rowconfigure(0, weight=1)
         t_inv.grid_columnconfigure(0, weight=1)
@@ -311,16 +312,50 @@ class PatientProfileModal(ctk.CTkToplevel):
         )
         self.tbl_rx.grid(row=1, column=0, sticky="nsew", padx=8, pady=(4, 8))
 
+        t_khata.grid_rowconfigure(1, weight=1)
+        t_khata.grid_columnconfigure(0, weight=1)
+        k_bar = ctk.CTkFrame(t_khata, fg_color="transparent")
+        k_bar.grid(row=0, column=0, sticky="ew", padx=8, pady=(8, 4))
+        self.lbl_khata_due = ctk.CTkLabel(k_bar, text="Outstanding Credit (Khata): ₹0.00", font=accessibility_manager.get_font(13, weight="bold"), text_color=Theme.DANGER_TEXT)
+        self.lbl_khata_due.pack(side="left")
+        ctk.CTkButton(k_bar, text="💳 Collect Khata Payment", height=32, fg_color=Theme.PRIMARY, hover_color=Theme.PRIMARY_HOVER, font=accessibility_manager.get_font(11, weight="bold"), command=self._open_collect_khata_modal).pack(side="right")
+
+        self.tbl_khata = DataTable(
+            t_khata,
+            columns=[
+                {"key": "receipt_number", "title": "Receipt #", "weight": 2},
+                {"key": "paid_at", "title": "Date / Time", "weight": 2},
+                {"key": "payment_method", "title": "Tender", "weight": 1},
+                {"key": "payment_reference", "title": "UTR / Ref", "weight": 2},
+                {"key": "amount_fmt", "title": "Paid (₹)", "weight": 1, "align": "e"},
+                {"key": "collected_by", "title": "Collected By", "weight": 1},
+            ],
+            page_size=8,
+            empty_title="No Khata Repayments",
+            empty_desc="Credit settlements & partial repayments will appear here.",
+        )
+        self.tbl_khata.grid(row=1, column=0, sticky="nsew", padx=8, pady=(4, 8))
+
     def _load_profile(self):
+        def _fetch():
+            prof = self.api_client.get_patient_profile(self.customer_id)
+            try:
+                khata = self.api_client.get_customer_credit_ledger(self.customer_id)
+            except Exception:
+                khata = {}
+            return prof, khata
+
         run_in_background(
-            lambda: self.api_client.get_patient_profile(self.customer_id),
+            _fetch,
             on_success=self._populate,
             on_error=lambda e: self.lbl_status.configure(text=f"Error loading profile: {e}", text_color=Theme.DANGER_TEXT),
             widget=self,
         )
 
-    def _populate(self, data: Dict[str, Any]):
+    def _populate(self, result):
+        data, khata = result if isinstance(result, tuple) else (result, {})
         self.profile_data = data
+        self.khata_data = khata or {}
         p = data.get("patient") or {}
         s = data.get("summary") or {}
 
@@ -366,6 +401,68 @@ class PatientProfileModal(ctk.CTkToplevel):
         ]
         self.tbl_medicines.set_data(med_rows)
         self.tbl_rx.set_data(data.get("prescriptions") or [])
+        if hasattr(self, "lbl_khata_due"):
+            due_val = float((self.khata_data or {}).get("outstanding_balance", s.get("outstanding_balance", 0)) or 0)
+            self.lbl_khata_due.configure(
+                text=f"Outstanding Credit (Khata): ₹{due_val:,.2f}",
+                text_color=Theme.DANGER_TEXT if due_val > 0 else Theme.SUCCESS_TEXT,
+            )
+        if hasattr(self, "tbl_khata"):
+            self.tbl_khata.set_data([
+                {
+                    **kp,
+                    "payment_reference": kp.get("payment_reference") or "—",
+                    "amount_fmt": f"₹{float(kp.get('amount', 0) or 0):,.2f}",
+                }
+                for kp in ((self.khata_data or {}).get("payment_history") or [])
+            ])
+
+    def _open_collect_khata_modal(self):
+        due_val = float((getattr(self, "khata_data", None) or {}).get("outstanding_balance", 0) or 0)
+        if due_val <= 0:
+            self.lbl_status.configure(text="✓ Patient has zero outstanding Khata credit balance.", text_color=Theme.SUCCESS_TEXT)
+            return
+        win = ctk.CTkToplevel(self)
+        win.title("Collect Customer Khata Credit Payment")
+        win.geometry("420x350")
+        Theme.style_modal(win)
+        win.grab_set()
+
+        box = ctk.CTkFrame(win, fg_color="transparent")
+        box.pack(fill="both", expand=True, padx=18, pady=14)
+        ctk.CTkLabel(box, text=f"Outstanding Khata Balance: ₹{due_val:,.2f}", font=accessibility_manager.get_font(14, weight="bold"), text_color=Theme.PRIMARY).pack(anchor="w", pady=(0, 8))
+
+        ctk.CTkLabel(box, text="Amount Received (₹) *", font=accessibility_manager.get_font(11, weight="bold")).pack(anchor="w")
+        ent_amt = ctk.CTkEntry(box, height=32)
+        ent_amt.insert(0, f"{due_val:.2f}")
+        ent_amt.pack(fill="x", pady=(2, 8))
+
+        ctk.CTkLabel(box, text="Tender Method *", font=accessibility_manager.get_font(11, weight="bold")).pack(anchor="w")
+        cmb_m = ctk.CTkOptionMenu(box, values=["Cash", "UPI", "Card", "Bank Transfer"], height=32)
+        cmb_m.pack(fill="x", pady=(2, 8))
+
+        ctk.CTkLabel(box, text="UTR / Reference (Required for Digital)", font=accessibility_manager.get_font(11, weight="bold")).pack(anchor="w")
+        ent_ref = ctk.CTkEntry(box, placeholder_text="e.g. UPI4299018821", height=32)
+        ent_ref.pack(fill="x", pady=(2, 8))
+
+        lbl_e = ctk.CTkLabel(box, text="", text_color=Theme.DANGER_TEXT, font=accessibility_manager.get_font(10))
+        lbl_e.pack(anchor="w")
+
+        def _pay():
+            try:
+                amt = float(ent_amt.get().strip())
+                res = self.api_client.record_customer_credit_payment(self.customer_id, {
+                    "amount": amt,
+                    "payment_method": cmb_m.get(),
+                    "payment_reference": ent_ref.get().strip() or None,
+                })
+                win.destroy()
+                self.lbl_status.configure(text=f"✓ Recorded {res.get('receipt_number')} (Remaining: ₹{float(res.get('remaining_balance', 0)):.2f})", text_color=Theme.SUCCESS_TEXT)
+                self._load_profile()
+            except Exception as exc:
+                lbl_e.configure(text=str(exc).replace("RuntimeError: ", "")[:85])
+
+        ctk.CTkButton(box, text="Confirm Khata Payment (FIFO)", height=36, fg_color=Theme.PRIMARY, command=_pay).pack(fill="x", pady=(8, 0))
 
     def _preview_invoice(self, row: Dict[str, Any]):
         if self.on_receipt_preview and row.get("id"):

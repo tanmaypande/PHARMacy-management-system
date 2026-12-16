@@ -138,10 +138,13 @@ class SupplierPortalView(ctk.CTkFrame):
         tab.grid_rowconfigure(0, weight=1)
 
         cols = [
-            {"key": "purchase_date", "title": "Billing Date", "width": 120, "anchor": "center"},
-            {"key": "invoice_number", "title": "Vendor Bill Number", "width": 180, "anchor": "w"},
-            {"key": "total_amount", "title": "Invoice Amount (₹)", "width": 150, "anchor": "e"},
-            {"key": "payment_status", "title": "Settlement Status", "width": 140, "anchor": "center", "badge": True},
+            {"key": "purchase_date", "title": "Billing Date", "weight": 1, "align": "center"},
+            {"key": "invoice_number", "title": "Vendor Bill Number", "weight": 2, "align": "w"},
+            {"key": "total_amount", "title": "Invoice Total (₹)", "weight": 1, "align": "e"},
+            {"key": "amount_paid", "title": "Paid / DN Credit (₹)", "weight": 1, "align": "e"},
+            {"key": "balance_due", "title": "Balance Due (₹)", "weight": 1, "align": "e"},
+            {"key": "payment_reference", "title": "UTR / Ref", "weight": 1, "align": "w"},
+            {"key": "payment_status", "title": "Settlement Status", "weight": 1, "align": "center", "badge": True},
         ]
         self.tbl_ledger = DataTable(tab, columns=cols, show_search=True, search_placeholder="Search vendor bill #...")
         self.tbl_ledger.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
@@ -179,7 +182,16 @@ class SupplierPortalView(ctk.CTkFrame):
         self.card_business.update_value(f"₹{metrics.get('total_business_value', 0):,.2f}")
         self.tbl_orders.set_data(orders or [])
         self.tbl_catalog.set_data(catalog or [])
-        self.tbl_ledger.set_data(ledger or [])
+        self.tbl_ledger.set_data([
+            {
+                **r,
+                "total_amount": f"₹{float(r.get('total_amount', 0) or 0):,.2f}",
+                "amount_paid": f"₹{float(r.get('amount_paid', 0) or 0):,.2f}",
+                "balance_due": f"₹{float(r.get('balance_due', 0) or 0):,.2f}",
+                "payment_reference": r.get("payment_reference") or "—",
+            }
+            for r in (ledger or [])
+        ])
 
     def _on_select_order(self, row: Dict[str, Any]):
         self.selected_order = row

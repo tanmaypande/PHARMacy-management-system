@@ -61,6 +61,11 @@ class Purchase(Base):
         nullable=False,
         default=Decimal("0.00")
     )
+    payment_reference: Mapped[Optional[str]] = mapped_column(
+        String(80),
+        nullable=True,
+        doc="UTR / NEFT / RTGS supplier settlement reference"
+    )
     status: Mapped[str] = mapped_column(
         String(20),
         nullable=False,

@@ -165,9 +165,18 @@ class SupplierService:
             .order_by(PurchaseOrder.order_date.desc())
             .all()
         )
+        from app.models.procurement import SupplierDebitNote
+        debit_notes = (
+            self.db.query(SupplierDebitNote)
+            .filter(SupplierDebitNote.supplier_id == s.id)
+            .order_by(SupplierDebitNote.issued_at.desc())
+            .all()
+        )
         total_billed = sum((p.total_amount for p in purchases), Decimal("0.00"))
         total_paid = sum(((getattr(p, "amount_paid", None) or Decimal("0.00")) for p in purchases), Decimal("0.00"))
-        balance_due = max(Decimal("0.00"), total_billed - total_paid)
+        unapplied_dn = sum((Decimal(str(dn.amount or 0)) for dn in debit_notes if dn.status != "Applied"), Decimal("0.00"))
+        total_dn = sum((Decimal(str(dn.amount or 0)) for dn in debit_notes), Decimal("0.00"))
+        balance_due = max(Decimal("0.00"), total_billed - total_paid - unapplied_dn)
 
         return {
             "supplier_id": str(s.id),
@@ -178,6 +187,7 @@ class SupplierService:
             "total_pos_count": len(pos),
             "total_billed": float(total_billed),
             "total_paid": float(total_paid),
+            "total_debit_notes": float(total_dn),
             "balance_due": float(balance_due),
             "purchases": [
                 {
@@ -188,8 +198,19 @@ class SupplierService:
                     "amount_paid": float(getattr(p, "amount_paid", p.total_amount) or 0),
                     "balance_due": float(max(Decimal("0.00"), p.total_amount - (getattr(p, "amount_paid", Decimal("0.00")) or Decimal("0.00")))),
                     "payment_status": getattr(p, "payment_status", "Paid"),
+                    "payment_reference": getattr(p, "payment_reference", None) or "",
                 }
                 for p in purchases
+            ],
+            "debit_notes": [
+                {
+                    "id": str(dn.id),
+                    "debit_note_number": dn.debit_note_number,
+                    "amount": float(dn.amount),
+                    "status": dn.status,
+                    "issued_at": dn.issued_at.isoformat(),
+                }
+                for dn in debit_notes
             ],
             "purchase_orders": [
                 {

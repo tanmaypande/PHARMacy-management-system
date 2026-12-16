@@ -21,6 +21,7 @@ class SaleCreate(BaseModel):
     tax_percent: Decimal = Field(Decimal("0.00"), ge=0, le=100, description="Tax/GST percentage")
     amount_paid: Optional[Decimal] = Field(None, ge=0, description="Amount paid by customer (defaults to grand total)")
     idempotency_key: Optional[str] = Field(None, max_length=64, description="Unique client draft key to prevent duplicate submission")
+    payment_reference: Optional[str] = Field(None, max_length=80, description="UPI / Card / Bank UTR transaction reference")
     prescription_id: Optional[uuid.UUID] = Field(None, description="Linked verified prescription ID for Rx-only drugs")
     fefo_override_reason: Optional[str] = Field(None, max_length=255, description="Reason if overriding earliest-expiry FEFO batch")
     supervisor_pin: Optional[str] = Field(None, max_length=64, description="Supervisor PIN/password authorizing FEFO override")
@@ -65,6 +66,9 @@ class SaleResponse(BaseModel):
     change_returned: Decimal = Decimal("0.00")
     payment_method: str
     payment_status: str
+    payment_reference: Optional[str] = None
+    payment_verified: bool = True
+    payment_verified_by: Optional[str] = None
     cashier_name: str
     notes: Optional[str] = None
     created_at: datetime

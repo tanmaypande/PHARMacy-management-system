@@ -38,6 +38,17 @@ class ReportsView(ctk.CTkFrame):
         )
         self.page_header.pack(fill="x", padx=20, pady=(16, 10))
         self.btn_export = getattr(self.page_header, "btn_primary", None)
+        if not self.valuation_only and hasattr(self.page_header, "actions_frame"):
+            ctk.CTkButton(
+                self.page_header.actions_frame,
+                text="🏦 Shift Z-Reports",
+                height=34,
+                fg_color=Theme.SECONDARY,
+                hover_color=Theme.SECONDARY_HOVER,
+                text_color=Theme.SECONDARY_TEXT,
+                font=accessibility_manager.get_font(12, weight="bold"),
+                command=self._open_zreports_modal,
+            ).pack(side="left", padx=(0, 8))
 
         # Stat Cards Grid (4 Cards)
         cards_frame = ctk.CTkFrame(self, fg_color="transparent")
@@ -167,3 +178,45 @@ class ReportsView(ctk.CTkFrame):
             on_success=_done,
             on_error=lambda _err: self.btn_export.configure(state="normal", text="Export Sales CSV") if self.btn_export else None
         )
+
+    def _open_zreports_modal(self):
+        from app.ui.components.data_table import DataTable
+        win = ctk.CTkToplevel(self.winfo_toplevel())
+        win.title("Cashier Shift Z-Reports & Drawer Reconciliation")
+        win.geometry("780x460")
+        Theme.style_modal(win)
+        win.grab_set()
+
+        cols = [
+            {"key": "report_number", "title": "Z-Report #", "weight": 2},
+            {"key": "shift_date", "title": "Date", "weight": 1},
+            {"key": "cashier_username", "title": "Cashier", "weight": 1},
+            {"key": "expected_fmt", "title": "Expected", "weight": 1, "align": "e"},
+            {"key": "counted_fmt", "title": "Counted", "weight": 1, "align": "e"},
+            {"key": "var_fmt", "title": "Variance", "weight": 1, "align": "e"},
+            {"key": "status", "title": "Status", "weight": 1, "badge": True},
+        ]
+
+        def _verify(r):
+            try:
+                self.api_client.verify_z_report(r["id"])
+                _reload()
+            except Exception:
+                pass
+
+        tbl = DataTable(win, columns=cols, actions=[{"icon": "Verify", "width": 66, "command": _verify}], page_size=10)
+        tbl.pack(fill="both", expand=True, padx=16, pady=16)
+
+        def _reload():
+            rows = self.api_client.list_z_reports() or []
+            tbl.set_data([
+                {
+                    **z,
+                    "expected_fmt": f"₹{float(z.get('expected_closing_cash', 0)):,.2f}",
+                    "counted_fmt": f"₹{float(z.get('actual_counted_cash', 0)):,.2f}",
+                    "var_fmt": f"₹{float(z.get('cash_variance', 0)):+.2f}",
+                }
+                for z in rows
+            ])
+
+        _reload()

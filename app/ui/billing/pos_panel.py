@@ -996,6 +996,7 @@ class POSCheckoutPanel(ctk.CTkFrame):
         selected_cust = self.customers_map.get(self.cust_select_var.get())
         user = self.api_client.current_user or {}
         rx_val = self.entry_rx_id.get().strip() if hasattr(self, "entry_rx_id") else ""
+        utr_val = self.entry_payment_ref.get().strip() if hasattr(self, "entry_payment_ref") else ""
         ovr = getattr(self, "_pending_clinical_override", None) or {}
         fefo_ovr = getattr(self, "_pending_fefo_override", None) or {}
         payload = {
@@ -1003,6 +1004,7 @@ class POSCheckoutPanel(ctk.CTkFrame):
             "customer_name": self.entry_cust_name.get().strip() or "Walk-in Patient",
             "customer_phone": cust_phone,
             "payment_method": self.payment_var.get(),
+            "payment_reference": utr_val or None,
             "discount_percent": disc_pct,
             "tax_percent": tax_pct,
             "amount_paid": paid_amt,

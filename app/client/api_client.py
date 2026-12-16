@@ -1127,6 +1127,61 @@ class APIClient:
         res = self._session().get(url, params=params, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
+    # ---- Financial Management: Udhar Khata, UTR Verification & Shift Z-Report ----
+    def get_customer_credit_ledger(self, customer_id: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/customers/{customer_id}/credit-ledger"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def record_customer_credit_payment(self, customer_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/customers/{customer_id}/credit-payments"
+        res = self._session().post(url, json=payload, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def get_my_credit_ledger(self) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/customer-portal/credit-ledger"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def pay_my_credit_balance(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/customer-portal/credit-payments"
+        res = self._session().post(url, json=payload, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def verify_sale_payment(self, sale_id: str, payment_reference: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/sales/{sale_id}/verify-payment"
+        res = self._session().post(
+            url, json={"payment_reference": payment_reference}, headers=self._headers(), timeout=self.timeout
+        )
+        return self._handle_response(res)
+
+    def preview_z_report(
+        self, target_date: Optional[str] = None, opening_cash: float = 0.0, cash_expenses: Optional[float] = None, scope_to_cashier: bool = True
+    ) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/reports/z-reports/preview"
+        params: Dict[str, Any] = {"opening_cash": opening_cash, "scope_to_cashier": scope_to_cashier}
+        if target_date:
+            params["target_date"] = target_date
+        if cash_expenses is not None:
+            params["cash_expenses"] = cash_expenses
+        res = self._session().get(url, params=params, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def list_z_reports(self) -> List[Dict[str, Any]]:
+        url = f"{self.base_url}/api/v1/reports/z-reports"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def close_shift_z_report(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/reports/z-reports/close"
+        res = self._session().post(url, json=payload, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def verify_z_report(self, report_id: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/reports/z-reports/{report_id}/verify"
+        res = self._session().post(url, json={}, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
     def reconcile_delivery_cod(self, delivery_id: str) -> Dict[str, Any]:
         url = f"{self.base_url}/api/v1/deliveries/{delivery_id}/reconcile-cod"
         res = self._session().post(url, headers=self._headers(), timeout=self.timeout)

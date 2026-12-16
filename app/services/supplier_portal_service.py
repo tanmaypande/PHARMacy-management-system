@@ -92,19 +92,43 @@ class SupplierPortalService:
         if not s_id:
             return []
 
+        from decimal import Decimal
+        from app.models.procurement import SupplierDebitNote
         purchases = (
             self.db.query(Purchase)
             .filter(Purchase.supplier_id == s_id)
             .order_by(Purchase.purchase_date.desc())
             .all()
         )
-        return [
-            {
+        debit_notes = (
+            self.db.query(SupplierDebitNote)
+            .filter(SupplierDebitNote.supplier_id == s_id)
+            .order_by(SupplierDebitNote.issued_at.desc())
+            .all()
+        )
+        dn_by_purchase: Dict[str, Decimal] = {}
+        for dn in debit_notes:
+            if dn.purchase_id:
+                k = str(dn.purchase_id)
+                dn_by_purchase[k] = dn_by_purchase.get(k, Decimal("0.00")) + Decimal(str(dn.amount or 0))
+
+        rows = []
+        for p in purchases:
+            tot = Decimal(str(p.total_amount or 0))
+            paid = Decimal(str(getattr(p, "amount_paid", 0) or 0))
+            due = max(Decimal("0.00"), tot - paid)
+            actual_status = getattr(p, "payment_status", None) or (
+                "Paid" if due == Decimal("0.00") else ("Partial" if paid > Decimal("0.00") else "Unpaid")
+            )
+            rows.append({
                 "id": str(p.id),
                 "invoice_number": p.invoice_number,
                 "purchase_date": p.purchase_date.strftime("%Y-%m-%d"),
-                "total_amount": float(p.total_amount),
-                "payment_status": "Settled"
-            }
-            for p in purchases
-        ]
+                "total_amount": float(tot),
+                "amount_paid": float(paid),
+                "balance_due": float(due),
+                "debit_note_credit": float(dn_by_purchase.get(str(p.id), Decimal("0.00"))),
+                "payment_reference": getattr(p, "payment_reference", None) or "",
+                "payment_status": actual_status,
+            })
+        return rows

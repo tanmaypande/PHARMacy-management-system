@@ -98,10 +98,12 @@ class CashierView(ctk.CTkFrame):
         self.tab_pos = self.tabview.add("Point of Sale Register")
         self.tab_history = self.tabview.add("My Transaction History")
         self.tab_customers = self.tabview.add("Customers & Pending Bills")
+        self.tab_zreport = self.tabview.add("Shift Z-Report & UTR")
 
         self._build_pos_tab()
         self._build_history_tab()
         self._build_customers_tab()
+        self._build_zreport_tab()
 
     def on_viewport_resize(self, width: int):
         if self._kpi_grid:
@@ -148,6 +150,7 @@ class CashierView(ctk.CTkFrame):
         ]
         actions = [
             {"icon": "Invoice", "width": 70, "fg_color": Theme.PRIMARY, "text_color": "#FFFFFF", "command": self._view_sale_receipt},
+            {"icon": "Verify UTR", "width": 84, "fg_color": Theme.SECONDARY, "text_color": Theme.SECONDARY_TEXT, "command": self._prompt_verify_utr},
         ]
         self.tbl_tx = DataTable(tab, columns=cols, actions=actions, show_search=True, search_placeholder="Search invoice # or customer...")
         self.tbl_tx.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
@@ -171,6 +174,50 @@ class CashierView(ctk.CTkFrame):
         ]
         self.tbl_customers = DataTable(tab, columns=cols, actions=actions, show_search=True, search_placeholder="Find customer by name or phone...")
         self.tbl_customers.grid(row=1, column=0, sticky="nsew", padx=10, pady=(4, 10))
+
+    def _build_zreport_tab(self):
+        tab = self.tab_zreport
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(1, weight=1)
+
+        form = SectionCard(tab, title="Close Cashier Shift & Generate Z-Report", subtitle="Reconcile opening float, cash/digital sales, Khata cash & refunds")
+        form.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 6))
+        row = ctk.CTkFrame(form.body, fg_color="transparent")
+        row.pack(fill="x", pady=4)
+
+        ctk.CTkLabel(row, text="Opening Cash (₹):", font=accessibility_manager.get_font(11, weight="bold")).pack(side="left", padx=(0, 4))
+        self.ent_z_open = ctk.CTkEntry(row, width=90, height=30)
+        self.ent_z_open.insert(0, "1000.00")
+        self.ent_z_open.pack(side="left", padx=(0, 10))
+
+        ctk.CTkLabel(row, text="Counted Closing Cash (₹):", font=accessibility_manager.get_font(11, weight="bold")).pack(side="left", padx=(0, 4))
+        self.ent_z_counted = ctk.CTkEntry(row, width=100, height=30, placeholder_text="0.00")
+        self.ent_z_counted.insert(0, "0.00")
+        self.ent_z_counted.pack(side="left", padx=(0, 10))
+
+        ctk.CTkLabel(row, text="Cash Expenses (₹):", font=accessibility_manager.get_font(11, weight="bold")).pack(side="left", padx=(0, 4))
+        self.ent_z_exp = ctk.CTkEntry(row, width=85, height=30)
+        self.ent_z_exp.insert(0, "0.00")
+        self.ent_z_exp.pack(side="left", padx=(0, 10))
+
+        ctk.CTkButton(row, text="Preview Expected", width=115, height=30, fg_color=Theme.SECONDARY, text_color=Theme.SECONDARY_TEXT, command=self._preview_z_report).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(row, text="Close Shift Z-Report", width=140, height=30, fg_color=Theme.PRIMARY, font=accessibility_manager.get_font(11, weight="bold"), command=self._close_z_report).pack(side="right")
+
+        self.lbl_z_status = ctk.CTkLabel(form.body, text="", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MUTED)
+        self.lbl_z_status.pack(anchor="w", pady=(4, 0))
+
+        z_cols = [
+            {"key": "report_number", "title": "Z-Report #", "weight": 2, "align": "w"},
+            {"key": "shift_date", "title": "Shift Date", "weight": 1, "align": "center"},
+            {"key": "opening_fmt", "title": "Opening", "weight": 1, "align": "e"},
+            {"key": "cash_sales_fmt", "title": "Cash Sales", "weight": 1, "align": "e"},
+            {"key": "expected_fmt", "title": "Expected", "weight": 1, "align": "e"},
+            {"key": "counted_fmt", "title": "Counted", "weight": 1, "align": "e"},
+            {"key": "var_fmt", "title": "Variance", "weight": 1, "align": "e"},
+            {"key": "status", "title": "Status", "weight": 1, "align": "center", "badge": True},
+        ]
+        self.tbl_zreports = DataTable(tab, columns=z_cols, show_search=True, search_placeholder="Search Z-Report #...")
+        self.tbl_zreports.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
 
     def _create_new_bill(self):
         self.tabview.set("Point of Sale Register")
@@ -203,6 +250,66 @@ class CashierView(ctk.CTkFrame):
         self.pos_panel.set_customer(row)
         self.tabview.set("Point of Sale Register")
 
+    def _prompt_verify_utr(self, row: Dict[str, Any]):
+        sale_id = row.get("id")
+        if not sale_id:
+            return
+        win = ctk.CTkToplevel(self.winfo_toplevel())
+        win.title(f"Verify UTR — {row.get('invoice_number')}")
+        win.geometry("390x210")
+        Theme.style_modal(win)
+        win.grab_set()
+        box = ctk.CTkFrame(win, fg_color="transparent")
+        box.pack(fill="both", expand=True, padx=18, pady=14)
+        ctk.CTkLabel(box, text=f"Invoice {row.get('invoice_number')} ({row.get('payment_method')})", font=accessibility_manager.get_font(13, weight="bold")).pack(anchor="w", pady=(0, 8))
+        ent_utr = ctk.CTkEntry(box, placeholder_text="Enter 6+ char UTR / Card Auth Code", height=32)
+        ent_utr.pack(fill="x", pady=(0, 8))
+        lbl_e = ctk.CTkLabel(box, text="", text_color=Theme.DANGER_TEXT, font=accessibility_manager.get_font(10))
+        lbl_e.pack(anchor="w")
+
+        def _ok():
+            try:
+                self.api_client.verify_sale_payment(sale_id, ent_utr.get().strip())
+                win.destroy()
+                self.load_data()
+            except Exception as exc:
+                lbl_e.configure(text=str(exc).replace("RuntimeError: ", "")[:75])
+
+        ctk.CTkButton(box, text="Verify & Reconcile UTR", height=34, fg_color=Theme.PRIMARY, command=_ok).pack(fill="x", pady=(8, 0))
+
+    def _preview_z_report(self):
+        try:
+            op = float(self.ent_z_open.get().strip() or 0)
+            exp = float(self.ent_z_exp.get().strip() or 0)
+            res = self.api_client.preview_z_report(opening_cash=op, cash_expenses=exp)
+            self.lbl_z_status.configure(
+                text=f"Expected Drawer: ₹{res.get('expected_closing_cash', 0):,.2f} | Cash Sales: ₹{res.get('cash_sales', 0):,.2f} | Digital: ₹{res.get('digital_sales', 0):,.2f} | Refunds: ₹{res.get('cash_refunds', 0):,.2f}",
+                text_color=Theme.PRIMARY,
+            )
+            if float(self.ent_z_counted.get().strip() or 0) == 0.0:
+                self.ent_z_counted.delete(0, "end")
+                self.ent_z_counted.insert(0, f"{res.get('expected_closing_cash', 0):.2f}")
+        except Exception as exc:
+            self.lbl_z_status.configure(text=str(exc).replace("RuntimeError: ", ""), text_color=Theme.DANGER_TEXT)
+
+    def _close_z_report(self):
+        try:
+            op = float(self.ent_z_open.get().strip() or 0)
+            cnt = float(self.ent_z_counted.get().strip() or 0)
+            exp = float(self.ent_z_exp.get().strip() or 0)
+            res = self.api_client.close_shift_z_report({
+                "opening_cash": op,
+                "actual_counted_cash": cnt,
+                "cash_expenses": exp,
+            })
+            self.lbl_z_status.configure(
+                text=f"✓ Closed {res.get('report_number')} — Variance: ₹{float(res.get('cash_variance', 0)):+.2f}",
+                text_color=Theme.SUCCESS_TEXT,
+            )
+            self.load_data()
+        except Exception as exc:
+            self.lbl_z_status.configure(text=str(exc).replace("RuntimeError: ", ""), text_color=Theme.DANGER_TEXT)
+
     def load_data(self):
         if getattr(self, "_is_loading", False):
             return
@@ -220,6 +327,7 @@ class CashierView(ctk.CTkFrame):
                 "dash": self.api_client.get_cashier_dashboard(),
                 "batches": self.api_client.list_batches(active_only=True) or [],
                 "customers": self.api_client.list_customers() or [],
+                "zreports": self.api_client.list_z_reports() or [],
                 "next_inv": next_inv,
             }
 
@@ -265,6 +373,19 @@ class CashierView(ctk.CTkFrame):
             customers=custs,
             next_invoice=payload.get("next_inv"),
         )
+
+        if hasattr(self, "tbl_zreports"):
+            self.tbl_zreports.set_data([
+                {
+                    **z,
+                    "opening_fmt": f"₹{float(z.get('opening_cash', 0)):,.2f}",
+                    "cash_sales_fmt": f"₹{float(z.get('cash_sales', 0)):,.2f}",
+                    "expected_fmt": f"₹{float(z.get('expected_closing_cash', 0)):,.2f}",
+                    "counted_fmt": f"₹{float(z.get('actual_counted_cash', 0)):,.2f}",
+                    "var_fmt": f"₹{float(z.get('cash_variance', 0)):+.2f}",
+                }
+                for z in (payload.get("zreports") or [])
+            ])
 
         self.tbl_customers.set_data([
             {

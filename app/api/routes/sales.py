@@ -177,6 +177,36 @@ def get_sale_by_invoice(
     return sale
 
 
+class VerifyPaymentBody(BaseModel):
+    payment_reference: str
+
+
+@router.post(
+    "/{sale_id}/verify-payment",
+    response_model=SaleResponse,
+    summary="Verify UPI / Card UTR transaction reference",
+)
+def verify_sale_payment(
+    sale_id: uuid.UUID,
+    req: VerifyPaymentBody,
+    current_user: User = Depends(require_permission("sales:create")),
+    db: Session = Depends(get_db),
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    try:
+        return BillingService.verify_sale_payment(
+            db,
+            sale_id=sale_id,
+            payment_reference=req.payment_reference,
+            pharmacy_id=p_id,
+            actor_username=current_user.username,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
 class ReturnRequestBody(BaseModel):
     reason: Optional[str] = "Customer Return"
     refund_method: Optional[str] = "Cash"

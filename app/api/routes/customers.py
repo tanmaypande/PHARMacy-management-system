@@ -96,6 +96,58 @@ def create_customer(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
+class CreditPaymentRequest(BaseModel):
+    amount: float
+    payment_method: str = "Cash"
+    payment_reference: Optional[str] = None
+    sale_id: Optional[str] = None
+    notes: Optional[str] = None
+
+
+@router.get("/{customer_id}/credit-ledger")
+def get_customer_credit_ledger(
+    customer_id: str,
+    current_user: User = Depends(require_permission("customers:read")),
+    db: Session = Depends(get_db),
+):
+    import uuid
+    from app.services.finance_service import KhataService
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    try:
+        return KhataService(db).get_customer_credit_ledger(uuid.UUID(customer_id), pharmacy_id=p_id)
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.post("/{customer_id}/credit-payments", status_code=status.HTTP_201_CREATED)
+def collect_customer_credit_payment(
+    customer_id: str,
+    req: CreditPaymentRequest,
+    current_user: User = Depends(require_permission("sales:create")),
+    db: Session = Depends(get_db),
+):
+    import uuid
+    from app.services.finance_service import KhataService
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    try:
+        return KhataService(db).record_credit_payment(
+            customer_id=uuid.UUID(customer_id),
+            amount=req.amount,
+            payment_method=req.payment_method,
+            payment_reference=req.payment_reference,
+            sale_id=req.sale_id,
+            notes=req.notes,
+            pharmacy_id=p_id,
+            actor_username=current_user.username,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
 @router.put("/{customer_id}")
 def update_customer(
     customer_id: str,

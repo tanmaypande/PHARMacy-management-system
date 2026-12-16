@@ -48,6 +48,7 @@ class PurchaseReturnCreatePayload(BaseModel):
 
 class PurchasePaymentPayload(BaseModel):
     amount: float
+    payment_reference: Optional[str] = None
 
 
 @router.get("/returns")
@@ -136,7 +137,13 @@ def record_purchase_payment(
     p_id = resolve_tenant_pharmacy_id(current_user)
     svc = PurchaseService(db)
     try:
-        return svc.record_payment(purchase_id, req.amount, actor=current_user.username, pharmacy_id=p_id)
+        return svc.record_payment(
+            purchase_id,
+            req.amount,
+            actor=current_user.username,
+            pharmacy_id=p_id,
+            payment_reference=req.payment_reference,
+        )
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except ValueError as e:

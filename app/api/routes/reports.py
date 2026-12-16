@@ -142,3 +142,92 @@ def update_store_settings(
                 raise HTTPException(status_code=400, detail="Minimum shelf-life days must be an integer between 1 and 730.")
         repo.set_value(k, str(v), pharmacy_id=p_id)
     return {"status": "success", "settings": {k: val for k, val in repo.get_all(pharmacy_id=p_id).items() if k != "supervisor_pin_hash"}}
+
+
+class ZReportCloseRequest(BaseModel):
+    target_date: Optional[str] = None
+    opening_cash: float = 0.0
+    actual_counted_cash: float = 0.0
+    cash_expenses: Optional[float] = None
+    notes: Optional[str] = None
+    scope_to_cashier: bool = True
+
+
+@router.get("/z-reports/preview")
+def preview_z_report(
+    target_date: Optional[str] = Query(None),
+    opening_cash: float = Query(0.0, ge=0),
+    cash_expenses: Optional[float] = Query(None, ge=0),
+    scope_to_cashier: bool = Query(True),
+    current_user: User = Depends(require_roles("super_admin", "owner", "pharmacist", "cashier")),
+    db: Session = Depends(get_db),
+):
+    from app.services.finance_service import ShiftClosingService
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    is_cashier = normalize_role(current_user.role) == "cashier"
+    c_id = current_user.id if (is_cashier or scope_to_cashier) else None
+    parsed_date = date_type.fromisoformat(target_date) if target_date else None
+    return ShiftClosingService(db).compute_shift_totals(
+        target_date=parsed_date,
+        opening_cash=opening_cash,
+        cash_expenses_override=cash_expenses,
+        pharmacy_id=p_id,
+        cashier_id=c_id,
+    )
+
+
+@router.get("/z-reports")
+def list_z_reports(
+    current_user: User = Depends(require_roles("super_admin", "owner", "pharmacist", "cashier")),
+    db: Session = Depends(get_db),
+):
+    from app.services.finance_service import ShiftClosingService
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    c_id = current_user.id if normalize_role(current_user.role) == "cashier" else None
+    return ShiftClosingService(db).list_z_reports(pharmacy_id=p_id, cashier_id=c_id)
+
+
+@router.post("/z-reports/close", status_code=status.HTTP_201_CREATED)
+def close_shift_z_report(
+    req: ZReportCloseRequest,
+    current_user: User = Depends(require_roles("super_admin", "owner", "pharmacist", "cashier")),
+    db: Session = Depends(get_db),
+):
+    from app.services.finance_service import ShiftClosingService
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    if not p_id:
+        raise HTTPException(status_code=400, detail="Pharmacy scope is required.")
+    parsed_date = date_type.fromisoformat(req.target_date) if req.target_date else None
+    is_cashier = normalize_role(current_user.role) == "cashier"
+    try:
+        return ShiftClosingService(db).close_shift_z_report(
+            pharmacy_id=p_id,
+            cashier_id=current_user.id,
+            cashier_username=current_user.username,
+            target_date=parsed_date,
+            opening_cash=req.opening_cash,
+            actual_counted_cash=req.actual_counted_cash,
+            cash_expenses=req.cash_expenses,
+            notes=req.notes,
+            scope_to_cashier=(True if is_cashier else req.scope_to_cashier),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/z-reports/{report_id}/verify")
+def verify_z_report(
+    report_id: str,
+    current_user: User = Depends(require_roles("super_admin", "owner")),
+    db: Session = Depends(get_db),
+):
+    from app.services.finance_service import ShiftClosingService
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    try:
+        return ShiftClosingService(db).verify_z_report(
+            report_id, pharmacy_id=p_id, actor_username=current_user.username
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))

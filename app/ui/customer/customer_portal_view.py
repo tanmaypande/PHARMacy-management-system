@@ -239,6 +239,7 @@ class CustomerPortalView(ctk.CTkFrame):
         toolbar = ctk.CTkFrame(tab, fg_color="transparent")
         toolbar.grid(row=0, column=0, sticky="ew", padx=10, pady=(6, 4))
         ctk.CTkLabel(toolbar, text="My Purchase History & Digital Invoices", font=accessibility_manager.get_font(13, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left")
+        ctk.CTkButton(toolbar, text="💳 Repay Khata Credit", height=28, fg_color=Theme.PRIMARY, hover_color=Theme.PRIMARY_HOVER, font=accessibility_manager.get_font(11, weight="bold"), command=self._open_khata_repay_modal).pack(side="right", padx=(8, 0))
         self.lbl_invoice_msg = ctk.CTkLabel(toolbar, text="", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.SUCCESS_TEXT)
         self.lbl_invoice_msg.pack(side="right")
 
@@ -457,6 +458,53 @@ class CustomerPortalView(ctk.CTkFrame):
 
     def _open_upload_modal(self):
         UploadPrescriptionModal(self.winfo_toplevel(), self.api_client, on_uploaded=self.load_data)
+
+    def _open_khata_repay_modal(self):
+        try:
+            ledger = self.api_client.get_my_credit_ledger()
+        except Exception as exc:
+            self.lbl_invoice_msg.configure(text=str(exc).replace("RuntimeError: ", "")[:70], text_color=Theme.DANGER_TEXT)
+            return
+        due = float(ledger.get("outstanding_balance") or 0)
+        if due <= 0:
+            self.lbl_invoice_msg.configure(text="✓ Zero outstanding Khata balance.", text_color=Theme.SUCCESS_TEXT)
+            return
+
+        win = ctk.CTkToplevel(self.winfo_toplevel())
+        win.title("Pay Outstanding Credit (Udhar Khata)")
+        win.geometry("430x340")
+        Theme.style_modal(win)
+        win.grab_set()
+        box = ctk.CTkFrame(win, fg_color="transparent")
+        box.pack(fill="both", expand=True, padx=18, pady=14)
+        ctk.CTkLabel(box, text=f"Total Credit Balance Due: ₹{due:,.2f}", font=accessibility_manager.get_font(14, weight="bold"), text_color=Theme.PRIMARY).pack(anchor="w", pady=(0, 8))
+        ctk.CTkLabel(box, text="Amount to Pay (₹) *", font=accessibility_manager.get_font(11, weight="bold")).pack(anchor="w")
+        ent_amt = ctk.CTkEntry(box, height=32)
+        ent_amt.insert(0, f"{due:.2f}")
+        ent_amt.pack(fill="x", pady=(2, 8))
+        ctk.CTkLabel(box, text="Digital Payment Method *", font=accessibility_manager.get_font(11, weight="bold")).pack(anchor="w")
+        cmb_m = ctk.CTkOptionMenu(box, values=["UPI", "Card", "Bank Transfer"], height=32)
+        cmb_m.pack(fill="x", pady=(2, 8))
+        ctk.CTkLabel(box, text="UPI / Bank UTR Reference *", font=accessibility_manager.get_font(11, weight="bold")).pack(anchor="w")
+        ent_utr = ctk.CTkEntry(box, placeholder_text="e.g. UTR6234890123", height=32)
+        ent_utr.pack(fill="x", pady=(2, 8))
+        lbl_e = ctk.CTkLabel(box, text="", text_color=Theme.DANGER_TEXT, font=accessibility_manager.get_font(10))
+        lbl_e.pack(anchor="w")
+
+        def _submit():
+            try:
+                res = self.api_client.pay_my_credit_balance({
+                    "amount": float(ent_amt.get().strip()),
+                    "payment_method": cmb_m.get(),
+                    "payment_reference": ent_utr.get().strip(),
+                })
+                win.destroy()
+                self.lbl_invoice_msg.configure(text=f"✓ Paid {res.get('receipt_number')} (Bal: ₹{float(res.get('remaining_balance', 0)):.2f})", text_color=Theme.SUCCESS_TEXT)
+                self.load_data()
+            except Exception as exc:
+                lbl_e.configure(text=str(exc).replace("RuntimeError: ", "")[:75])
+
+        ctk.CTkButton(box, text="Submit Repayment", height=36, fg_color=Theme.PRIMARY, command=_submit).pack(fill="x", pady=(8, 0))
 
     def _submit_contact_ticket(self):
         name = self.txt_contact_name.get().strip()
