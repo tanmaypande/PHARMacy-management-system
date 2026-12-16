@@ -432,6 +432,11 @@ class AuthService:
         if user.username == actor_username:
             raise ValueError("Cannot delete your own active account.")
 
+        if normalize_role(user.role) == "delivery_personnel":
+            from app.models.delivery import Delivery
+            if self.db.query(Delivery.id).filter(Delivery.courier_id == user.id).first():
+                raise ValueError("Cannot delete courier with existing delivery history; disable account instead to preserve audit trail.")
+
         p_id = user.pharmacy_id
         uname = user.username
         self.user_repo.delete(user)

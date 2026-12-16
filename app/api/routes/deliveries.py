@@ -22,6 +22,13 @@ class DeliveryCreateRequest(BaseModel):
     payment_mode: Optional[str] = None
 
 
+class DeliveryUpdateRequest(BaseModel):
+    recipient_name: Optional[str] = None
+    contact_phone: Optional[str] = None
+    delivery_address: Optional[str] = None
+    notes: Optional[str] = None
+
+
 class AssignCourierRequest(BaseModel):
     courier_id: str
 
@@ -71,6 +78,15 @@ def list_couriers(
 ):
     p_id = resolve_tenant_pharmacy_id(current_user)
     return DeliveryService(db).list_couriers(pharmacy_id=p_id, include_inactive=include_inactive)
+
+
+@router.get("/eligible-sales")
+def list_eligible_sales_for_delivery(
+    current_user: User = Depends(require_roles("super_admin", "owner", "pharmacist", "cashier")),
+    db: Session = Depends(get_db),
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    return DeliveryService(db).list_eligible_sales(pharmacy_id=p_id)
 
 
 @router.get("/reports/summary")
@@ -123,6 +139,31 @@ def get_delivery(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.put("/{delivery_id}")
+def update_delivery_details(
+    delivery_id: str,
+    req: DeliveryUpdateRequest,
+    current_user: User = Depends(require_roles("super_admin", "owner", "pharmacist", "cashier")),
+    db: Session = Depends(get_db),
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    svc = DeliveryService(db)
+    try:
+        return svc.update_delivery_details(
+            delivery_id,
+            recipient_name=req.recipient_name,
+            contact_phone=req.contact_phone,
+            delivery_address=req.delivery_address,
+            notes=req.notes,
+            pharmacy_id=p_id,
+            actor_username=current_user.username,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.post("/{delivery_id}/assign")

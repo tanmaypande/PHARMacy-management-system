@@ -154,10 +154,5 @@ class Theme:
 
     @classmethod
     def style_modal(cls, win: ctk.CTkToplevel):
-        """Apply unified Light/Dark background surface cleanly without taskbar flicker."""
+        """Apply unified Light/Dark background surface cleanly."""
         win.configure(fg_color=cls.BG_APP)
-        try:
-            if win.master is not None:
-                win.transient(win.master.winfo_toplevel())
-        except Exception:
-            pass

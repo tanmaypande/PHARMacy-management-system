@@ -32,13 +32,19 @@ from app.ui.delivery.delivery_view import DeliveryView
 
 @pytest.fixture(scope="module")
 def app_instance():
+    import gc
     init_db_and_seed()
     app = MainWindow()
     yield app
     try:
+        app.grab_release()
+    except Exception:
+        pass
+    try:
         app.destroy()
     except Exception:
         pass
+    gc.collect()
 
 
 def test_mainwindow_unauthenticated_shows_login(app_instance):
@@ -591,5 +597,84 @@ def test_performance_in_place_sidebar_theme_and_delivery_navigation(app_instance
     assert app_instance.navigate("delivery_reports") is True
     assert app_instance.current_view_widget is courier_dv
     assert courier_dv.active_section == "reports"
+
+    # Verify Delivery Modals compatibility (BillingView sale_dict contract, EditDeliveryModal, StatusModal, OTP validation, Reset Filters)
+    from app.ui.delivery.delivery_view import (
+        CreateDeliveryModal,
+        EditDeliveryModal,
+        DeliveryStatusModal,
+        VerifyOtpModal,
+    )
+    sample_sale = {
+        "id": "sale-uuid-1",
+        "invoice_number": "INV-2026-0001",
+        "customer_name": "Asha Patient",
+        "customer_phone": "9876543210",
+        "customer_address": "123 Station Road, Pune",
+        "total_amount": 450.0,
+        "balance_due": 450.0,
+    }
+    cdm = CreateDeliveryModal(app_instance, app_instance.api_client, sale_dict=sample_sale)
+    try:
+        assert cdm.ent_sale.get() == "sale-uuid-1"
+        assert cdm.ent_recipient.get() == "Asha Patient"
+        assert cdm.ent_phone.get() == "9876543210"
+        assert cdm.ent_addr.get() == "123 Station Road, Pune"
+        assert cdm.mode_var.get() == "COD"
+    finally:
+        try:
+            cdm.grab_release()
+        except Exception:
+            pass
+        cdm.destroy()
+
+    sample_dlv = {
+        "id": "dlv-uuid-1",
+        "tracking_number": "DLV-2026-0001",
+        "status": "Out for Delivery",
+        "recipient_name": "Asha Patient",
+        "contact_phone": "9876543210",
+        "delivery_address": "123 Station Road, Pune",
+        "cod_amount": 450.0,
+        "requires_cold_chain": False,
+    }
+    edm = EditDeliveryModal(app_instance, app_instance.api_client, sample_dlv)
+    try:
+        assert edm.ent_name.get() == "Asha Patient"
+        assert edm.ent_phone.get() == "9876543210"
+    finally:
+        try:
+            edm.grab_release()
+        except Exception:
+            pass
+        edm.destroy()
+
+    dsm = DeliveryStatusModal(app_instance, app_instance.api_client, sample_dlv)
+    try:
+        assert dsm.stat_var.get() in ("Assigned", "Failed", "Cancelled", "Returned")
+    finally:
+        try:
+            dsm.grab_release()
+        except Exception:
+            pass
+        dsm.destroy()
+
+    vom = VerifyOtpModal(app_instance, app_instance.api_client, sample_dlv)
+    try:
+        vom.ent_otp.insert(0, "ab")
+        vom._submit()
+        assert "4-digit" in vom.lbl_err.cget("text")
+    finally:
+        try:
+            vom.grab_release()
+        except Exception:
+            pass
+        vom.destroy()
+
+    courier_dv.cmb_status.set("Delivered")
+    courier_dv.cmb_date.set("Today")
+    courier_dv._reset_filters()
+    assert courier_dv.cmb_status.get() == "All"
+    assert courier_dv.cmb_date.get() == "All Dates"
 
     app_instance._handle_logout()

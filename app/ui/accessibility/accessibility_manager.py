@@ -1,6 +1,7 @@
 import json
 import os
-from typing import Dict, Any, Callable, List
+import tkinter as tk
+from typing import Dict, Any, Callable, List, Optional
 import customtkinter as ctk
 
 CONFIG_PATH = os.path.join(os.path.dirname(__file__), "accessibility_config.json")
@@ -92,13 +93,18 @@ class AccessibilityManager:
         self.config["font_scale"] = scale
         self.save_config()
 
-        # Dynamically reconfigure all live shared CTkFont objects across the entire application
-        for (family, base_size, weight, slant), font_obj in list(self._font_cache.items()):
+        # Dynamically reconfigure live shared CTkFont objects scoped to the active Tk root
+        active_root_id = id(tk._default_root) if tk._default_root is not None else 0
+        for cache_key, font_obj in list(self._font_cache.items()):
+            root_id, _family, base_size, _weight, _slant = cache_key
+            if root_id != active_root_id:
+                self._font_cache.pop(cache_key, None)
+                continue
             try:
                 new_size = self.get_font_size(base_size)
                 font_obj.configure(size=new_size)
             except Exception:
-                pass
+                self._font_cache.pop(cache_key, None)
 
         self.notify_listeners("font_scale")
 
@@ -113,7 +119,8 @@ class AccessibilityManager:
         slant: str = "roman",
         family: str = "Segoe UI"
     ) -> ctk.CTkFont:
-        key = (family, base_size, weight, slant)
+        root_id = id(tk._default_root) if tk._default_root is not None else 0
+        key = (root_id, family, base_size, weight, slant)
         if key in self._font_cache:
             return self._font_cache[key]
 
@@ -125,6 +132,13 @@ class AccessibilityManager:
         )
         self._font_cache[key] = font_obj
         return font_obj
+
+    def clear_root_fonts(self, root_id: Optional[int] = None) -> None:
+        if root_id is None:
+            self._font_cache.clear()
+            return
+        for key in [k for k in self._font_cache if k[0] == root_id]:
+            self._font_cache.pop(key, None)
 
     def get_card_fg(self):
         if self.config.get("appearance_mode") == "high-contrast":

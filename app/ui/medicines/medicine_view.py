@@ -739,7 +739,8 @@ class MedicineView(ctk.CTkFrame):
         run_in_background(
             lambda: self.api_client.list_medicines(limit=1000),
             on_success=self._render_medicines,
-            on_error=lambda e: self.lbl_count.configure(text=f"API Error: {e}", text_color=Theme.DANGER_TEXT)
+            on_error=lambda e: self.lbl_count.configure(text=f"API Error: {e}", text_color=Theme.DANGER_TEXT),
+            widget=self,
         )
 
     def _render_medicines(self, medicines):

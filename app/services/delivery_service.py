@@ -183,6 +183,7 @@ class DeliveryService:
                     "full_name": u.full_name,
                     "email": u.email or "",
                     "phone": u.phone or "",
+                    "address": u.address or "",
                     "is_active": bool(u.is_active),
                     "assigned_count": assigned,
                     "out_for_delivery_count": out_dlv,
@@ -295,6 +296,108 @@ class DeliveryService:
             "fulfillment_rate_pct": fulfillment_pct,
             "courier_performance": couriers,
         }
+
+    def list_eligible_sales(
+        self,
+        *,
+        pharmacy_id: Optional[uuid.UUID] = None,
+        limit: int = 100,
+    ) -> List[Dict[str, Any]]:
+        """List non-cancelled/non-refunded pharmacy bills not yet linked to an outbound Delivery."""
+        linked_ids = self.db.query(Delivery.sale_id)
+        if pharmacy_id is not None:
+            linked_ids = linked_ids.filter(Delivery.pharmacy_id == pharmacy_id)
+
+        q = self.db.query(Sale).filter(
+            ~Sale.payment_status.in_(["Cancelled", "Refunded"]),
+            ~Sale.id.in_(linked_ids),
+        )
+        if pharmacy_id is not None:
+            q = q.filter(Sale.pharmacy_id == pharmacy_id)
+        sales = q.order_by(Sale.created_at.desc()).limit(limit).all()
+        if not sales:
+            return []
+
+        cust_ids = {s.customer_id for s in sales if s.customer_id}
+        cust_map = {c.id: c for c in self.db.query(Customer).filter(Customer.id.in_(cust_ids)).all()} if cust_ids else {}
+        out = []
+        for s in sales:
+            cust = cust_map.get(s.customer_id) if s.customer_id else None
+            out.append({
+                "id": str(s.id),
+                "invoice_number": s.invoice_number,
+                "customer_id": str(s.customer_id) if s.customer_id else None,
+                "customer_name": (s.customer_name or (cust.name if cust else None) or "Walk-in Patient"),
+                "customer_phone": s.customer_phone or (cust.phone if cust else "") or "",
+                "customer_address": (cust.address if cust and cust.address else "") or "",
+                "total_amount": float(s.total_amount or 0),
+                "balance_due": float(s.balance_due or 0),
+                "payment_status": s.payment_status or "Paid",
+                "created_at": s.created_at.strftime("%Y-%m-%d %H:%M") if s.created_at else "",
+            })
+        return out
+
+    def update_delivery_details(
+        self,
+        delivery_id: str,
+        *,
+        recipient_name: Optional[str] = None,
+        contact_phone: Optional[str] = None,
+        delivery_address: Optional[str] = None,
+        notes: Optional[str] = None,
+        pharmacy_id: Optional[uuid.UUID] = None,
+        actor_username: str = "staff",
+    ) -> Dict[str, Any]:
+        d = self.db.get(Delivery, uuid.UUID(str(delivery_id)))
+        if not d:
+            raise ValueError("Delivery order not found.")
+        if pharmacy_id is not None and d.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied: delivery belongs to another pharmacy.")
+        if d.status in ("Delivered", "Returned"):
+            raise ValueError(f"Cannot edit a finalized ({d.status}) delivery.")
+
+        changes = []
+        if recipient_name is not None:
+            clean_name = recipient_name.strip()
+            if not clean_name:
+                raise ValueError("Recipient name cannot be empty.")
+            if clean_name != d.recipient_name:
+                d.recipient_name = clean_name
+                changes.append("recipient")
+        if contact_phone is not None:
+            clean_ph = validate_indian_mobile(contact_phone, required=True, field_label="Delivery contact phone")
+            if clean_ph != d.contact_phone:
+                d.contact_phone = clean_ph
+                changes.append("phone")
+        if delivery_address is not None:
+            clean_addr = delivery_address.strip()
+            if len(clean_addr) < 5:
+                raise ValueError("A complete delivery address (min 5 chars) is required.")
+            if clean_addr != d.delivery_address:
+                d.delivery_address = clean_addr
+                changes.append("address")
+
+        note_txt = (notes or "").strip()
+        if changes or note_txt:
+            self.db.add(
+                DeliveryEvent(
+                    delivery_id=d.id,
+                    status=d.status,
+                    actor_username=actor_username,
+                    notes=note_txt or f"Updated delivery fields ({', '.join(changes)}).",
+                )
+            )
+            self.db.commit()
+            self.db.refresh(d)
+            self.audit.log_action(
+                actor_username,
+                "UPDATE_DELIVERY",
+                "Delivery",
+                str(d.id),
+                f"Updated {d.tracking_number}: {', '.join(changes) or 'notes'}",
+                pharmacy_id=d.pharmacy_id,
+            )
+        return self._serialize(d, include_events=True)
 
     def get_delivery(
         self,
@@ -454,16 +557,23 @@ class DeliveryService:
         if courier.pharmacy_id != d.pharmacy_id:
             raise PermissionError("Access denied: courier belongs to a different pharmacy.")
 
+        prev_courier = self.db.get(User, d.courier_id) if d.courier_id else None
         d.courier_id = courier.id
-        if d.status in ("Packed", "Failed"):
+        if d.status in ("Packed", "Failed", "Cancelled"):
             d.status = "Assigned"
+            d.failed_at = None
         d.assigned_at = datetime.now(timezone.utc)
+        ev_note = (
+            f"Reassigned from {prev_courier.full_name} to {courier.full_name} ({courier.username})."
+            if prev_courier and prev_courier.id != courier.id
+            else f"Assigned to courier {courier.full_name} ({courier.username})."
+        )
         self.db.add(
             DeliveryEvent(
                 delivery_id=d.id,
                 status="Assigned",
                 actor_username=actor_username,
-                notes=f"Assigned to courier {courier.full_name} ({courier.username}).",
+                notes=ev_note,
             )
         )
         self._emit_notification(
@@ -507,8 +617,11 @@ class DeliveryService:
 
         now = datetime.now(timezone.utc)
         if target in ("Dispatched", "Out for Delivery"):
-            if target == "Dispatched" and not d.courier_id:
-                raise ValueError("Assign a courier before marking Dispatched.")
+            if not d.courier_id:
+                raise ValueError(f"Assign an active courier before marking {target}.")
+            courier_chk = self.db.get(User, d.courier_id)
+            if not courier_chk or not courier_chk.is_active:
+                raise ValueError("Assigned courier is inactive; reassign to an active courier first.")
             if d.requires_cold_chain and not (cold_chain_checked or d.cold_chain_dispatch_checked):
                 raise ValueError("COLD-CHAIN SAFETY CHECK REQUIRED: Confirm insulated gel-pack & 2–8°C packaging before dispatch.")
             if cold_chain_checked:

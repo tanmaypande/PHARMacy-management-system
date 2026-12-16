@@ -33,6 +33,7 @@ from app.ui.components import (
     StatCard,
     StatusBadge,
 )
+from app.services.delivery_service import ALLOWED_TRANSITIONS
 from app.ui.theme import Theme
 
 
@@ -214,7 +215,14 @@ class DeliveryView(ctk.CTkFrame):
                 command=lambda _v: self._apply_local_filters(),
             )
             self.cmb_courier_filter.set("All Couriers")
-            self.cmb_courier_filter.pack(side="left", padx=(0, 10))
+            self.cmb_courier_filter.pack(side="left", padx=(0, 8))
+
+            ctk.CTkButton(
+                bar, text="Reset", height=30, width=64,
+                fg_color=Theme.SECONDARY, hover_color=Theme.SECONDARY_HOVER,
+                text_color=Theme.SECONDARY_TEXT, font=accessibility_manager.get_font(11, weight="bold"),
+                command=self._reset_filters,
+            ).pack(side="left", padx=(0, 8))
 
             ctk.CTkButton(
                 bar, text="Reconcile COD", height=30, width=114,
@@ -228,6 +236,13 @@ class DeliveryView(ctk.CTkFrame):
                 text_color=Theme.SECONDARY_TEXT, font=accessibility_manager.get_font(11, weight="bold"),
                 command=self._regenerate_otp_selected,
             ).pack(side="right", padx=3)
+        else:
+            ctk.CTkButton(
+                bar, text="Reset", height=30, width=64,
+                fg_color=Theme.SECONDARY, hover_color=Theme.SECONDARY_HOVER,
+                text_color=Theme.SECONDARY_TEXT, font=accessibility_manager.get_font(11, weight="bold"),
+                command=self._reset_filters,
+            ).pack(side="left", padx=(0, 8))
 
         cols = [
             {"key": "tracking_number", "title": "Delivery ID", "weight": 2, "align": "w"},
@@ -252,11 +267,18 @@ class DeliveryView(ctk.CTkFrame):
             },
         ]
         if not self._is_courier():
-            actions.append({
-                "icon": "Assign", "width": 56,
-                "visible_fn": lambda r: r.get("status") not in ("Delivered", "Returned"),
-                "command": lambda r: self._open_assign_modal(r),
-            })
+            actions.extend([
+                {
+                    "icon": "Edit", "width": 46,
+                    "visible_fn": lambda r: r.get("status") not in ("Delivered", "Returned"),
+                    "command": lambda r: self._open_edit_delivery_modal(r),
+                },
+                {
+                    "icon": "Assign", "width": 56,
+                    "visible_fn": lambda r: r.get("status") not in ("Delivered", "Returned"),
+                    "command": lambda r: self._open_assign_modal(r),
+                },
+            ])
 
         self.tbl = DataTable(
             self.pane_deliveries,
@@ -265,6 +287,10 @@ class DeliveryView(ctk.CTkFrame):
             on_row_select=self._on_select,
             show_search=True,
             search_placeholder="Search Delivery ID, Bill Ref, Patient Name, Mobile, Address...",
+            search_keys=[
+                "tracking_number", "invoice_number", "recipient_name",
+                "contact_phone", "delivery_address", "courier_name", "courier_username", "status",
+            ],
             empty_title="No Matching Deliveries",
             empty_desc="No delivery records match the current queue or filter criteria.",
         )
@@ -312,6 +338,7 @@ class DeliveryView(ctk.CTkFrame):
             p_actions.extend([
                 {"icon": "Edit", "width": 48, "command": self._edit_courier_modal},
                 {"icon": "Enable/Disable", "width": 98, "fg_color": Theme.WARNING_BG, "text_color": Theme.WARNING_TEXT, "command": self._toggle_courier_active},
+                {"icon": "Delete", "width": 58, "fg_color": Theme.DANGER_BG, "hover_color": "#FCA5A5", "text_color": Theme.DANGER_TEXT, "command": self._delete_courier_modal},
             ])
         self.tbl_personnel = DataTable(
             self.pane_personnel,
@@ -632,6 +659,18 @@ class DeliveryView(ctk.CTkFrame):
             sel_id = self.selected_delivery.get("id")
             self.selected_delivery = next((x for x in filtered if x.get("id") == sel_id), None)
 
+    def _reset_filters(self):
+        if hasattr(self, "cmb_status"):
+            self.cmb_status.set("All")
+        if hasattr(self, "cmb_date"):
+            self.cmb_date.set("All Dates")
+        if hasattr(self, "cmb_courier_filter"):
+            self.cmb_courier_filter.set("All Couriers")
+        if hasattr(self, "tbl") and hasattr(self.tbl, "search_bar"):
+            self.tbl.search_bar.entry.delete(0, "end")
+            self.tbl._search_text = ""
+        self._apply_local_filters()
+
     def _filter_deliveries_by_courier(self, courier_row: Dict[str, Any]):
         self.set_section("all", refresh_table=False)
         if hasattr(self, "cmb_courier_filter"):
@@ -674,7 +713,28 @@ class DeliveryView(ctk.CTkFrame):
 
     def _open_create_delivery_modal(self):
         active_couriers = [c for c in self.couriers_list if c.get("is_active", True)]
-        CreateDeliveryModal(self.winfo_toplevel(), self.api_client, active_couriers, on_done=self.load_data)
+        CreateDeliveryModal(
+            self.winfo_toplevel(),
+            self.api_client,
+            couriers=active_couriers,
+            on_done=self._on_delivery_created,
+        )
+
+    def _on_delivery_created(self, created: Optional[Dict[str, Any]] = None):
+        if isinstance(created, dict):
+            otp_val = created.get("delivery_otp_for_customer") or "issued"
+            self.page_header.lbl_sub.configure(
+                text=f"✓ Delivery {created.get('tracking_number', '')} scheduled (Customer Handover OTP: {otp_val})",
+                text_color=Theme.SUCCESS_TEXT,
+            )
+        self.load_data()
+
+    def _open_edit_delivery_modal(self, row: Optional[Dict[str, Any]] = None):
+        target = row or self.selected_delivery
+        if not target:
+            self.page_header.lbl_sub.configure(text="Select a delivery row first to edit details.", text_color=Theme.DANGER_TEXT)
+            return
+        EditDeliveryModal(self.winfo_toplevel(), self.api_client, target, on_done=self.load_data)
 
     def _open_add_courier_modal(self):
         from app.ui.users.users_view import UserModal
@@ -706,6 +766,30 @@ class DeliveryView(ctk.CTkFrame):
             on_confirm=lambda: run_in_background(
                 lambda: self.api_client.toggle_user_active(courier_row["id"]),
                 on_success=lambda _res: self.load_data(),
+                on_error=self._on_error,
+                widget=self,
+            ),
+        )
+
+    def _delete_courier_modal(self, courier_row: Dict[str, Any]):
+        ConfirmDialog(
+            self.winfo_toplevel(),
+            title="Delete Delivery Person",
+            message=(
+                f"Permanently delete courier '{courier_row.get('full_name')}' ({courier_row.get('username')})?\n"
+                "Note: Couriers with delivery history cannot be deleted and must be disabled instead."
+            ),
+            confirm_text="Delete Courier",
+            is_destructive=True,
+            on_confirm=lambda: run_in_background(
+                lambda: self.api_client.delete_user(courier_row["id"]),
+                on_success=lambda _res: (
+                    self.page_header.lbl_sub.configure(
+                        text=f"✓ Courier '{courier_row.get('full_name')}' deleted cleanly.",
+                        text_color=Theme.SUCCESS_TEXT,
+                    ),
+                    self.load_data(),
+                ),
                 on_error=self._on_error,
                 widget=self,
             ),
@@ -761,16 +845,19 @@ class DeliveryView(ctk.CTkFrame):
         )
 
     def _do_regenerate_otp(self, dlv_id: str):
-        try:
-            res = self.api_client.regenerate_delivery_otp(dlv_id)
-            otp_val = res.get("delivery_otp_for_customer", "")
-            self.page_header.lbl_sub.configure(
-                text=f"✓ Fresh OTP generated for {res.get('tracking_number')}: {otp_val}",
-                text_color=Theme.SUCCESS_TEXT,
-            )
-            self.load_data()
-        except Exception as exc:
-            self._on_error(exc)
+        self.page_header.lbl_sub.configure(text="Issuing fresh 4-digit OTP...", text_color=Theme.TEXT_MUTED)
+        run_in_background(
+            lambda: self.api_client.regenerate_delivery_otp(dlv_id),
+            on_success=lambda res: (
+                self.page_header.lbl_sub.configure(
+                    text=f"✓ Fresh OTP generated for {res.get('tracking_number')}: {res.get('delivery_otp_for_customer', '')}",
+                    text_color=Theme.SUCCESS_TEXT,
+                ),
+                self.load_data(),
+            ),
+            on_error=self._on_error,
+            widget=self,
+        )
 
     def _reconcile_cod_selected(self):
         if not self.selected_delivery:
@@ -786,12 +873,16 @@ class DeliveryView(ctk.CTkFrame):
         )
 
     def _do_reconcile_cod(self, dlv_id: str):
-        try:
-            self.api_client.reconcile_delivery_cod(dlv_id)
-            self.page_header.lbl_sub.configure(text="✓ COD settlement reconciled cleanly.", text_color=Theme.SUCCESS_TEXT)
-            self.load_data()
-        except Exception as exc:
-            self._on_error(exc)
+        self.page_header.lbl_sub.configure(text="Reconciling COD settlement...", text_color=Theme.TEXT_MUTED)
+        run_in_background(
+            lambda: self.api_client.reconcile_delivery_cod(dlv_id),
+            on_success=lambda _res: (
+                self.page_header.lbl_sub.configure(text="✓ COD settlement reconciled cleanly.", text_color=Theme.SUCCESS_TEXT),
+                self.load_data(),
+            ),
+            on_error=self._on_error,
+            widget=self,
+        )
 
     def _export_delivery_csv(self):
         if not self._all_deliveries:
@@ -817,72 +908,323 @@ class DeliveryView(ctk.CTkFrame):
         self.page_header.lbl_sub.configure(text=f"✓ Exported {len(self._all_deliveries)} delivery records to CSV.", text_color=Theme.SUCCESS_TEXT)
 
 
+def _invoke_cb(cb, res=None):
+    if not cb:
+        return
+    try:
+        cb(res)
+    except TypeError:
+        cb()
+
+
 class CreateDeliveryModal(ctk.CTkToplevel):
-    def __init__(self, parent, api_client: APIClient, couriers: List[Dict[str, Any]], on_done=None, preset_sale_id: str = ""):
+    def __init__(
+        self,
+        parent,
+        api_client: APIClient,
+        couriers: Optional[List[Dict[str, Any]]] = None,
+        on_done=None,
+        preset_sale_id: str = "",
+        sale_dict: Optional[Dict[str, Any]] = None,
+        on_success=None,
+    ):
         super().__init__(parent)
         self.api_client = api_client
-        self.couriers = couriers
+        self.couriers = list(couriers) if couriers is not None else []
         self.on_done = on_done
+        self.on_success = on_success
+        self._sale_dict = sale_dict
+        self._eligible_sales: List[Dict[str, Any]] = [sale_dict] if sale_dict else []
+        self._customers: List[Dict[str, Any]] = []
+        self._sale_label_map: Dict[str, Dict[str, Any]] = {}
+        self._cust_label_map: Dict[str, Dict[str, Any]] = {}
+
         self.title("Schedule Outbound Patient Home Delivery")
-        self.geometry("500x500")
+        self.geometry("540x640")
+        self.minsize(480, 560)
         Theme.style_modal(self)
         self.grab_set()
+        self.bind("<Escape>", lambda _e: self.destroy())
+
+        scroll = ctk.CTkScrollableFrame(self, fg_color=Theme.BG_CARD, corner_radius=10)
+        scroll.pack(fill="both", expand=True, padx=16, pady=16)
+
+        ctk.CTkLabel(
+            scroll, text="Schedule Patient Delivery", font=accessibility_manager.get_font(16, weight="bold"), text_color=Theme.TEXT_MAIN
+        ).pack(anchor="w", padx=16, pady=(12, 4))
+        self.lbl_order_summary = ctk.CTkLabel(
+            scroll, text="Select an eligible pharmacy bill below or paste Sale UUID", font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED
+        )
+        self.lbl_order_summary.pack(anchor="w", padx=16, pady=(0, 8))
+
+        ctk.CTkLabel(scroll, text="Select Eligible Pharmacy Bill / Order *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
+        self.sale_pick_var = ctk.StringVar(value="Loading eligible bills...")
+        self.opt_sale = ctk.CTkOptionMenu(
+            scroll, variable=self.sale_pick_var, values=["Loading eligible bills..."], height=32, **Theme.option_menu_style(),
+            command=self._on_sale_selected,
+        )
+        self.opt_sale.pack(fill="x", padx=16, pady=(2, 6))
+
+        ctk.CTkLabel(scroll, text="Sale Invoice UUID *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
+        self.ent_sale = ctk.CTkEntry(scroll, placeholder_text="Selected or pasted Sale UUID", height=32, **Theme.input_style())
+        self.ent_sale.pack(fill="x", padx=16, pady=(2, 8))
+
+        ctk.CTkLabel(scroll, text="Select Customer Profile (Auto-fill Contact & Address)", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
+        self.cust_pick_var = ctk.StringVar(value="Use Bill Customer / Manual Entry")
+        self.opt_cust = ctk.CTkOptionMenu(
+            scroll, variable=self.cust_pick_var, values=["Use Bill Customer / Manual Entry"], height=32, **Theme.option_menu_style(),
+            command=self._on_customer_selected,
+        )
+        self.opt_cust.pack(fill="x", padx=16, pady=(2, 8))
+
+        ctk.CTkLabel(scroll, text="Recipient / Patient Name *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
+        self.ent_recipient = ctk.CTkEntry(scroll, placeholder_text="Patient full name", height=32, **Theme.input_style())
+        self.ent_recipient.pack(fill="x", padx=16, pady=(2, 8))
+
+        ctk.CTkLabel(scroll, text="Recipient 10-Digit Mobile *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
+        self.ent_phone = MobileNumberEntry(
+            scroll, placeholder_text="10-digit Indian mobile", height=32, **Theme.input_style(), required=True, field_label="Recipient mobile"
+        )
+        self.ent_phone.pack(fill="x", padx=16, pady=(2, 8))
+
+        ctk.CTkLabel(scroll, text="Delivery Address (min 5 chars) *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
+        self.ent_addr = ctk.CTkEntry(scroll, placeholder_text="House/Flat #, Street, Landmark, Pincode", height=32, **Theme.input_style())
+        self.ent_addr.pack(fill="x", padx=16, pady=(2, 8))
+
+        ctk.CTkLabel(scroll, text="Assign Courier (Optional)", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
+        self.courier_var = ctk.StringVar(value="Unassigned (Pack Only)")
+        self.opt_courier = ctk.CTkOptionMenu(scroll, variable=self.courier_var, values=["Unassigned (Pack Only)"], height=32, **Theme.option_menu_style())
+        self.opt_courier.pack(fill="x", padx=16, pady=(2, 8))
+        self._populate_courier_options()
+
+        ctk.CTkLabel(scroll, text="Payment Mode", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
+        self.mode_var = ctk.StringVar(value="Prepaid")
+        ctk.CTkOptionMenu(scroll, variable=self.mode_var, values=["Prepaid", "COD"], height=32, **Theme.option_menu_style()).pack(fill="x", padx=16, pady=(2, 8))
+
+        self.lbl_err = ctk.CTkLabel(scroll, text="", font=accessibility_manager.get_font(11), text_color=Theme.DANGER_TEXT)
+        self.lbl_err.pack(anchor="w", padx=16, pady=4)
+
+        self.btn_submit = ctk.CTkButton(
+            scroll, text="Create Delivery & Generate 4-Digit OTP", height=38,
+            fg_color=Theme.PRIMARY, hover_color=Theme.PRIMARY_HOVER, command=self._submit
+        )
+        self.btn_submit.pack(fill="x", padx=16, pady=(6, 14))
+
+        if sale_dict:
+            self._apply_sale_dict(sale_dict)
+        elif preset_sale_id:
+            self.ent_sale.insert(0, preset_sale_id)
+
+        self._load_reference_data()
+
+    def _populate_courier_options(self):
+        c_names = ["Unassigned (Pack Only)"] + [
+            f"{c['full_name']} ({c['username']}) [{int(c.get('assigned_count', 0)) + int(c.get('out_for_delivery_count', 0))} active]"
+            for c in self.couriers
+            if c.get("is_active", True)
+        ]
+        self.opt_courier.configure(values=c_names)
+        if self.courier_var.get() not in c_names:
+            self.courier_var.set(c_names[0])
+
+    def _load_reference_data(self):
+        if not getattr(self.api_client, "auth_token", None):
+            return
+
+        def _fetch():
+            sales = [self._sale_dict] if self._sale_dict else (self.api_client.list_eligible_delivery_sales() or [])
+            custs = self.api_client.list_customers() or []
+            couriers = self.couriers if self.couriers else (self.api_client.list_delivery_couriers() or [])
+            return {"sales": sales, "customers": custs, "couriers": couriers}
+
+        run_in_background(_fetch, on_success=self._on_refs_loaded, on_error=lambda _e: None, widget=self)
+
+    def _on_refs_loaded(self, payload: Dict[str, Any]):
+        self.couriers = payload.get("couriers") or self.couriers
+        self._populate_courier_options()
+
+        self._eligible_sales = payload.get("sales") or []
+        self._sale_label_map.clear()
+        if self._eligible_sales:
+            labels = []
+            for s in self._eligible_sales:
+                due = float(s.get("balance_due") or 0)
+                lbl = f"{s.get('invoice_number', '')} | {s.get('customer_name', 'Walk-in')} | ₹{float(s.get('total_amount', 0)):,.2f}" + (f" (Due ₹{due:,.2f})" if due > 0 else " (Paid)")
+                labels.append(lbl)
+                self._sale_label_map[lbl] = s
+            self.opt_sale.configure(values=labels)
+            if not self.ent_sale.get().strip() or self._sale_dict:
+                self.sale_pick_var.set(labels[0])
+                self._apply_sale_dict(self._sale_label_map[labels[0]])
+        else:
+            self.opt_sale.configure(values=["No unscheduled bills found"])
+            self.sale_pick_var.set("No unscheduled bills found")
+
+        self._customers = payload.get("customers") or []
+        self._cust_label_map.clear()
+        c_labels = ["Use Bill Customer / Manual Entry"]
+        for c in self._customers:
+            lbl = f"{c.get('name', '')} ({c.get('phone') or 'No phone'})"
+            c_labels.append(lbl)
+            self._cust_label_map[lbl] = c
+        self.opt_cust.configure(values=c_labels)
+
+    def _on_sale_selected(self, label: str):
+        sale = self._sale_label_map.get(label)
+        if sale:
+            self._apply_sale_dict(sale)
+
+    def _on_customer_selected(self, label: str):
+        cust = self._cust_label_map.get(label)
+        if not cust:
+            return
+        self.ent_recipient.delete(0, "end")
+        self.ent_recipient.insert(0, cust.get("name") or "")
+        if cust.get("phone"):
+            self.ent_phone.set_value(cust.get("phone"))
+        if cust.get("address"):
+            self.ent_addr.delete(0, "end")
+            self.ent_addr.insert(0, cust.get("address"))
+
+    def _apply_sale_dict(self, sale: Dict[str, Any]):
+        self.ent_sale.delete(0, "end")
+        self.ent_sale.insert(0, str(sale.get("id", "")))
+        cname = sale.get("customer_name") or ""
+        if cname:
+            self.ent_recipient.delete(0, "end")
+            self.ent_recipient.insert(0, cname)
+        if sale.get("customer_phone"):
+            self.ent_phone.set_value(sale.get("customer_phone"))
+        if sale.get("customer_address"):
+            self.ent_addr.delete(0, "end")
+            self.ent_addr.insert(0, sale.get("customer_address"))
+        due = float(sale.get("balance_due") or 0)
+        tot = float(sale.get("total_amount") or 0)
+        self.mode_var.set("COD" if due > 0 else "Prepaid")
+        self.lbl_order_summary.configure(
+            text=f"Invoice {sale.get('invoice_number', '')} • Order Total: ₹{tot:,.2f} • Balance Due (COD): ₹{due:,.2f}",
+            text_color=Theme.PRIMARY,
+        )
+
+    def _submit(self):
+        sale_id = self.ent_sale.get().strip()
+        if not sale_id:
+            self.lbl_err.configure(text="⚠ Please select an eligible Pharmacy Bill or enter a Sale UUID.")
+            return
+        recip = self.ent_recipient.get().strip()
+        if not recip:
+            self.lbl_err.configure(text="⚠ Recipient / Patient name is required.")
+            return
+        addr = self.ent_addr.get().strip()
+        if len(addr) < 5:
+            self.lbl_err.configure(text="⚠ Delivery address must be at least 5 characters.")
+            return
+        ok_ph, clean_ph, err_ph = self.ent_phone.validate(required=True)
+        if not ok_ph:
+            self.lbl_err.configure(text=f"⚠ {err_ph}")
+            return
+
+        c_lbl = self.courier_var.get()
+        cid = next(
+            (c["id"] for c in self.couriers if c_lbl.startswith(f"{c['full_name']} ({c['username']})")),
+            None,
+        )
+        payload = {
+            "sale_id": sale_id,
+            "recipient_name": recip,
+            "delivery_address": addr,
+            "contact_phone": clean_ph,
+            "courier_id": cid,
+            "payment_mode": self.mode_var.get(),
+        }
+        self.btn_submit.configure(state="disabled", text="Scheduling Delivery...")
+        self.lbl_err.configure(text="Saving delivery order & generating 4-digit OTP...", text_color=Theme.TEXT_MUTED)
+
+        def _done(created):
+            self.destroy()
+            _invoke_cb(self.on_success, created)
+            _invoke_cb(self.on_done, created)
+
+        def _err(exc):
+            self.btn_submit.configure(state="normal", text="Create Delivery & Generate 4-Digit OTP")
+            self.lbl_err.configure(text=f"⚠ {str(exc).replace('RuntimeError: ', '')}", text_color=Theme.DANGER_TEXT)
+
+        run_in_background(lambda: self.api_client.create_delivery_order(payload), on_success=_done, on_error=_err, widget=self)
+
+
+class EditDeliveryModal(ctk.CTkToplevel):
+    def __init__(self, parent, api_client: APIClient, delivery: Dict[str, Any], on_done=None):
+        super().__init__(parent)
+        self.api_client = api_client
+        self.delivery = delivery
+        self.on_done = on_done
+        self.title(f"Edit Delivery Details — {delivery.get('tracking_number')}")
+        self.geometry("480x420")
+        Theme.style_modal(self)
+        self.grab_set()
+        self.bind("<Escape>", lambda _e: self.destroy())
 
         f = ctk.CTkFrame(self, fg_color=Theme.BG_CARD, corner_radius=10)
         f.pack(fill="both", expand=True, padx=16, pady=16)
 
-        ctk.CTkLabel(f, text="Schedule Patient Delivery", font=accessibility_manager.get_font(15, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16, pady=(14, 8))
-        ctk.CTkLabel(f, text="Sale Invoice UUID *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
-        self.ent_sale = ctk.CTkEntry(f, placeholder_text="Paste Sale UUID", height=32, **Theme.input_style())
-        self.ent_sale.pack(fill="x", padx=16, pady=(2, 8))
-        if preset_sale_id:
-            self.ent_sale.insert(0, preset_sale_id)
+        ctk.CTkLabel(f, text="Edit Recipient & Address Details", font=accessibility_manager.get_font(15, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16, pady=(12, 8))
+        ctk.CTkLabel(f, text="Recipient Name *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
+        self.ent_name = ctk.CTkEntry(f, height=32, **Theme.input_style())
+        self.ent_name.pack(fill="x", padx=16, pady=(2, 8))
+        self.ent_name.insert(0, delivery.get("recipient_name") or "")
 
-        ctk.CTkLabel(f, text="Delivery Address *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
-        self.ent_addr = ctk.CTkEntry(f, placeholder_text="House/Flat #, Street, Landmark, Pincode", height=32, **Theme.input_style())
-        self.ent_addr.pack(fill="x", padx=16, pady=(2, 8))
-
-        ctk.CTkLabel(f, text="Recipient 10-Digit Mobile *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
-        self.ent_phone = MobileNumberEntry(
-            f, placeholder_text="10-digit Indian mobile", height=32, **Theme.input_style(), required=False, field_label="Recipient mobile"
-        )
+        ctk.CTkLabel(f, text="Contact 10-Digit Mobile *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
+        self.ent_phone = MobileNumberEntry(f, height=32, **Theme.input_style(), required=True, field_label="Contact mobile")
         self.ent_phone.pack(fill="x", padx=16, pady=(2, 8))
+        if delivery.get("contact_phone"):
+            self.ent_phone.set_value(delivery.get("contact_phone"))
 
-        ctk.CTkLabel(f, text="Assign Courier (Optional)", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
-        c_names = ["Unassigned (Pack Only)"] + [f"{c['full_name']} ({c['username']})" for c in couriers]
-        self.courier_var = ctk.StringVar(value=c_names[0])
-        self.opt_courier = ctk.CTkOptionMenu(f, variable=self.courier_var, values=c_names, height=32, **Theme.option_menu_style())
-        self.opt_courier.pack(fill="x", padx=16, pady=(2, 8))
+        ctk.CTkLabel(f, text="Delivery Address (min 5 chars) *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
+        self.ent_addr = ctk.CTkEntry(f, height=32, **Theme.input_style())
+        self.ent_addr.pack(fill="x", padx=16, pady=(2, 8))
+        self.ent_addr.insert(0, delivery.get("delivery_address") or "")
 
-        ctk.CTkLabel(f, text="Payment Mode", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
-        self.mode_var = ctk.StringVar(value="Prepaid")
-        ctk.CTkOptionMenu(f, variable=self.mode_var, values=["Prepaid", "COD"], height=32, **Theme.option_menu_style()).pack(fill="x", padx=16, pady=(2, 8))
+        ctk.CTkLabel(f, text="Delivery Note / Reschedule Comment", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
+        self.ent_notes = ctk.CTkEntry(f, placeholder_text="Reason for address/contact change", height=32, **Theme.input_style())
+        self.ent_notes.pack(fill="x", padx=16, pady=(2, 8))
 
         self.lbl_err = ctk.CTkLabel(f, text="", font=accessibility_manager.get_font(11), text_color=Theme.DANGER_TEXT)
-        self.lbl_err.pack(anchor="w", padx=16, pady=4)
-
-        ctk.CTkButton(f, text="Create Delivery & Generate 4-Digit OTP", height=36, fg_color=Theme.PRIMARY, hover_color=Theme.PRIMARY_HOVER, command=self._submit).pack(fill="x", padx=16, pady=(6, 14))
+        self.lbl_err.pack(anchor="w", padx=16)
+        self.btn_save = ctk.CTkButton(f, text="Save Delivery Changes", height=36, fg_color=Theme.PRIMARY, hover_color=Theme.PRIMARY_HOVER, command=self._submit)
+        self.btn_save.pack(fill="x", padx=16, pady=(8, 12))
 
     def _submit(self):
-        ok_ph, clean_ph, err_ph = self.ent_phone.validate(required=False)
+        name = self.ent_name.get().strip()
+        addr = self.ent_addr.get().strip()
+        if not name:
+            self.lbl_err.configure(text="⚠ Recipient name is required.")
+            return
+        if len(addr) < 5:
+            self.lbl_err.configure(text="⚠ Delivery address must be at least 5 characters.")
+            return
+        ok_ph, clean_ph, err_ph = self.ent_phone.validate(required=True)
         if not ok_ph:
             self.lbl_err.configure(text=f"⚠ {err_ph}")
             return
-        c_lbl = self.courier_var.get()
-        cid = next((c["id"] for c in self.couriers if f"{c['full_name']} ({c['username']})" == c_lbl), None)
-        try:
-            self.api_client.create_delivery_order({
-                "sale_id": self.ent_sale.get().strip(),
-                "delivery_address": self.ent_addr.get().strip(),
-                "contact_phone": clean_ph or None,
-                "courier_id": cid,
-                "payment_mode": self.mode_var.get(),
-            })
+
+        payload = {
+            "recipient_name": name,
+            "contact_phone": clean_ph,
+            "delivery_address": addr,
+            "notes": self.ent_notes.get().strip() or None,
+        }
+        self.btn_save.configure(state="disabled", text="Saving...")
+        self.lbl_err.configure(text="Saving changes...", text_color=Theme.TEXT_MUTED)
+
+        def _done(_res):
             self.destroy()
-            if self.on_done:
-                self.on_done()
-        except Exception as exc:
-            self.lbl_err.configure(text=f"⚠ {str(exc).replace('RuntimeError: ', '')}")
+            _invoke_cb(self.on_done)
+
+        def _err(exc):
+            self.btn_save.configure(state="normal", text="Save Delivery Changes")
+            self.lbl_err.configure(text=f"⚠ {str(exc).replace('RuntimeError: ', '')}", text_color=Theme.DANGER_TEXT)
+
+        run_in_background(lambda: self.api_client.update_delivery(self.delivery["id"], payload), on_success=_done, on_error=_err, widget=self)
 
 
 class AssignCourierModal(ctk.CTkToplevel):
@@ -890,24 +1232,41 @@ class AssignCourierModal(ctk.CTkToplevel):
         super().__init__(parent)
         self.api_client = api_client
         self.delivery = delivery
-        self.couriers = couriers
+        self.couriers = [c for c in (couriers or []) if c.get("is_active", True)]
         self.on_done = on_done
         self.on_add_courier = on_add_courier
         self.title(f"Assign / Reassign Courier — {delivery.get('tracking_number')}")
-        self.geometry("430x270" if on_add_courier else "430x230")
+        self.geometry("440x280" if on_add_courier else "440x240")
         Theme.style_modal(self)
         self.grab_set()
+        self.bind("<Escape>", lambda _e: self.destroy())
 
         f = ctk.CTkFrame(self, fg_color=Theme.BG_CARD, corner_radius=10)
         f.pack(fill="both", expand=True, padx=16, pady=16)
-        names = [f"{c['full_name']} ({c['username']})" for c in couriers] or ["No active couriers"]
-        current_c = f"{delivery.get('courier_name', '')} ({delivery.get('courier_username', '')})"
-        self.var = ctk.StringVar(value=current_c if current_c in names else names[0])
-        ctk.CTkLabel(f, text="Select Delivery Personnel:", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=14, pady=(14, 6))
+
+        self._label_to_id: Dict[str, str] = {}
+        names = []
+        current_sel = None
+        for c in self.couriers:
+            load = int(c.get("assigned_count", 0)) + int(c.get("out_for_delivery_count", 0))
+            lbl = f"{c['full_name']} ({c['username']}) — {load} active"
+            names.append(lbl)
+            self._label_to_id[lbl] = c["id"]
+            if c.get("id") == delivery.get("courier_id"):
+                current_sel = lbl
+        if not names:
+            names = ["No active couriers available"]
+
+        self.var = ctk.StringVar(value=current_sel or names[0])
+        ctk.CTkLabel(f, text="Select Active Delivery Personnel:", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=14, pady=(14, 6))
         ctk.CTkOptionMenu(f, variable=self.var, values=names, height=34, **Theme.option_menu_style()).pack(fill="x", padx=14, pady=(0, 8))
         self.lbl_err = ctk.CTkLabel(f, text="", font=accessibility_manager.get_font(11), text_color=Theme.DANGER_TEXT)
         self.lbl_err.pack(anchor="w", padx=14)
-        ctk.CTkButton(f, text="Assign / Reassign Courier", height=36, fg_color=Theme.PRIMARY, hover_color=Theme.PRIMARY_HOVER, command=self._submit).pack(fill="x", padx=14, pady=(8, 6))
+        self.btn_assign = ctk.CTkButton(f, text="Assign / Reassign Courier", height=36, fg_color=Theme.PRIMARY, hover_color=Theme.PRIMARY_HOVER, command=self._submit)
+        self.btn_assign.pack(fill="x", padx=14, pady=(8, 6))
+        if self.delivery.get("status") in ("Delivered", "Returned"):
+            self.btn_assign.configure(state="disabled")
+            self.lbl_err.configure(text=f"⚠ Finalized ({self.delivery.get('status')}) order cannot be reassigned.")
         if on_add_courier:
             ctk.CTkButton(
                 f,
@@ -927,17 +1286,22 @@ class AssignCourierModal(ctk.CTkToplevel):
 
     def _submit(self):
         sel = self.var.get()
-        cid = next((c["id"] for c in self.couriers if f"{c['full_name']} ({c['username']})" == sel), None)
+        cid = self._label_to_id.get(sel)
         if not cid:
-            self.lbl_err.configure(text="No valid courier selected.")
+            self.lbl_err.configure(text="⚠ No active courier selected.")
             return
-        try:
-            self.api_client.assign_delivery_courier(self.delivery["id"], cid)
+        self.btn_assign.configure(state="disabled", text="Assigning...")
+        self.lbl_err.configure(text="Updating courier assignment...", text_color=Theme.TEXT_MUTED)
+
+        def _done(_res):
             self.destroy()
-            if self.on_done:
-                self.on_done()
-        except Exception as exc:
-            self.lbl_err.configure(text=f"⚠ {str(exc).replace('RuntimeError: ', '')}")
+            _invoke_cb(self.on_done)
+
+        def _err(exc):
+            self.btn_assign.configure(state="normal", text="Assign / Reassign Courier")
+            self.lbl_err.configure(text=f"⚠ {str(exc).replace('RuntimeError: ', '')}", text_color=Theme.DANGER_TEXT)
+
+        run_in_background(lambda: self.api_client.assign_delivery_courier(self.delivery["id"], cid), on_success=_done, on_error=_err, widget=self)
 
 
 class DeliveryStatusModal(ctk.CTkToplevel):
@@ -947,36 +1311,47 @@ class DeliveryStatusModal(ctk.CTkToplevel):
         self.delivery = delivery
         self.on_done = on_done
         self.title(f"Update Status / Reschedule — {delivery.get('tracking_number')}")
-        self.geometry("460x360")
+        self.geometry("460x370")
         Theme.style_modal(self)
         self.grab_set()
+        self.bind("<Escape>", lambda _e: self.destroy())
 
         f = ctk.CTkFrame(self, fg_color=Theme.BG_CARD, corner_radius=10)
         f.pack(fill="both", expand=True, padx=16, pady=16)
 
-        ctk.CTkLabel(f, text=f"Current Status: {delivery.get('status')}", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=14, pady=(12, 6))
-        self.stat_var = ctk.StringVar(value="Out for Delivery")
-        ctk.CTkOptionMenu(
-            f,
-            variable=self.stat_var,
-            values=["Dispatched", "Out for Delivery", "Assigned", "Failed", "Cancelled", "Returned"],
-            height=34,
-            **Theme.option_menu_style(),
-        ).pack(fill="x", padx=14, pady=(0, 8))
+        cur_status = str(delivery.get("status") or "Packed")
+        allowed = sorted(ALLOWED_TRANSITIONS.get(cur_status, set()) - {"Delivered"})
+        preferred_order = ["Out for Delivery", "Dispatched", "Assigned", "Packed", "Failed", "Cancelled", "Returned"]
+        choices = [s for s in preferred_order if s in allowed] or ["Finalized (No transitions)"]
+
+        ctk.CTkLabel(f, text=f"Current Status: {cur_status}", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=14, pady=(12, 6))
+        self.stat_var = ctk.StringVar(value=choices[0])
+        ctk.CTkOptionMenu(f, variable=self.stat_var, values=choices, height=34, **Theme.option_menu_style()).pack(fill="x", padx=14, pady=(0, 8))
 
         self.var_cold = ctk.BooleanVar(value=bool(delivery.get("cold_chain_dispatch_checked")))
         ctk.CTkCheckBox(f, text="Cold-Chain Dispatch Check Confirmed (Gel-pack 2–8°C)", variable=self.var_cold).pack(anchor="w", padx=14, pady=(0, 8))
 
-        self.ent_notes = ctk.CTkEntry(f, placeholder_text="Status, reschedule slot, cancellation, or return reason", height=34, **Theme.input_style())
+        self.ent_notes = ctk.CTkEntry(f, placeholder_text="Status, reschedule slot, cancellation, or failure reason", height=34, **Theme.input_style())
         self.ent_notes.pack(fill="x", padx=14, pady=(0, 8))
 
         self.lbl_err = ctk.CTkLabel(f, text="", font=accessibility_manager.get_font(11), text_color=Theme.DANGER_TEXT)
         self.lbl_err.pack(anchor="w", padx=14)
-        ctk.CTkButton(f, text="Save Status Update", height=36, fg_color=Theme.PRIMARY, hover_color=Theme.PRIMARY_HOVER, command=self._submit).pack(fill="x", padx=14, pady=(8, 12))
+        self.btn_save = ctk.CTkButton(f, text="Save Status Update", height=36, fg_color=Theme.PRIMARY, hover_color=Theme.PRIMARY_HOVER, command=self._submit)
+        self.btn_save.pack(fill="x", padx=14, pady=(8, 12))
+        if not allowed:
+            self.btn_save.configure(state="disabled")
+            self.lbl_err.configure(text=f"Delivery is '{cur_status}' (finalized). No status changes allowed.")
+        elif cur_status == "Out for Delivery":
+            self.lbl_err.configure(text="Tip: Use '✓ Verify OTP & Deliver' to mark Delivered.", text_color=Theme.TEXT_MUTED)
 
     def _submit(self):
         st = self.stat_var.get()
+        if st.startswith("Finalized"):
+            return
         txt = self.ent_notes.get().strip()
+        if st in ("Failed", "Cancelled") and len(txt) < 4:
+            self.lbl_err.configure(text=f"⚠ Enter a clear {st.lower()} reason (min 4 characters).", text_color=Theme.DANGER_TEXT)
+            return
         if st in ("Cancelled", "Returned"):
             ConfirmDialog(
                 self,
@@ -990,19 +1365,29 @@ class DeliveryStatusModal(ctk.CTkToplevel):
         self._execute(st, txt)
 
     def _execute(self, st: str, txt: str):
-        try:
-            self.api_client.update_delivery_status(
+        self.btn_save.configure(state="disabled", text="Updating Status...")
+        self.lbl_err.configure(text="Persisting status update...", text_color=Theme.TEXT_MUTED)
+
+        def _done(_res):
+            self.destroy()
+            _invoke_cb(self.on_done)
+
+        def _err(exc):
+            self.btn_save.configure(state="normal", text="Save Status Update")
+            self.lbl_err.configure(text=f"⚠ {str(exc).replace('RuntimeError: ', '')}", text_color=Theme.DANGER_TEXT)
+
+        run_in_background(
+            lambda: self.api_client.update_delivery_status(
                 self.delivery["id"],
                 status=st,
                 cold_chain_checked=bool(self.var_cold.get()),
                 failure_reason=txt if st in ("Failed", "Cancelled", "Returned") else None,
                 notes=txt or ("Rescheduled delivery attempt" if st == "Assigned" else None),
-            )
-            self.destroy()
-            if self.on_done:
-                self.on_done()
-        except Exception as exc:
-            self.lbl_err.configure(text=f"⚠ {str(exc).replace('RuntimeError: ', '')}")
+            ),
+            on_success=_done,
+            on_error=_err,
+            widget=self,
+        )
 
 
 class VerifyOtpModal(ctk.CTkToplevel):
@@ -1012,9 +1397,10 @@ class VerifyOtpModal(ctk.CTkToplevel):
         self.delivery = delivery
         self.on_done = on_done
         self.title(f"Verify Handover OTP — {delivery.get('tracking_number')}")
-        self.geometry("460x400")
+        self.geometry("460x410")
         Theme.style_modal(self)
         self.grab_set()
+        self.bind("<Escape>", lambda _e: self.destroy())
 
         f = ctk.CTkFrame(self, fg_color=Theme.BG_CARD, corner_radius=10)
         f.pack(fill="both", expand=True, padx=16, pady=16)
@@ -1024,7 +1410,7 @@ class VerifyOtpModal(ctk.CTkToplevel):
         self.ent_otp = ctk.CTkEntry(f, placeholder_text="Enter 4-digit OTP", height=34, **Theme.input_style())
         self.ent_otp.pack(fill="x", padx=14, pady=(2, 8))
 
-        ctk.CTkLabel(f, text="Received By Name", font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=14)
+        ctk.CTkLabel(f, text="Received By Name *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=14)
         self.ent_recv = ctk.CTkEntry(f, height=32, **Theme.input_style())
         self.ent_recv.pack(fill="x", padx=14, pady=(2, 8))
         self.ent_recv.insert(0, delivery.get("recipient_name") or "")
@@ -1041,20 +1427,44 @@ class VerifyOtpModal(ctk.CTkToplevel):
 
         self.lbl_err = ctk.CTkLabel(f, text="", font=accessibility_manager.get_font(11), text_color=Theme.DANGER_TEXT)
         self.lbl_err.pack(anchor="w", padx=14)
-        ctk.CTkButton(f, text="✓ Confirm OTP & Mark Delivered", height=36, fg_color=Theme.SUCCESS_TEXT, command=self._submit).pack(fill="x", padx=14, pady=(8, 12))
+        self.btn_verify = ctk.CTkButton(f, text="✓ Confirm OTP & Mark Delivered", height=36, fg_color=Theme.SUCCESS_TEXT, command=self._submit)
+        self.btn_verify.pack(fill="x", padx=14, pady=(8, 12))
 
     def _submit(self):
+        otp = self.ent_otp.get().strip()
+        if not otp.isdigit() or not (4 <= len(otp) <= 6):
+            self.lbl_err.configure(text="⚠ Enter a valid 4-digit numeric customer OTP.")
+            return
+        recv = self.ent_recv.get().strip()
+        if not recv:
+            self.lbl_err.configure(text="⚠ Receiver name is required for proof of delivery.")
+            return
         try:
             cod_val = float(self.ent_cod.get().strip() or 0)
-            self.api_client.verify_delivery_otp(
+        except ValueError:
+            self.lbl_err.configure(text="⚠ COD collected amount must be a valid number.")
+            return
+
+        self.btn_verify.configure(state="disabled", text="Verifying OTP...")
+        self.lbl_err.configure(text="Validating handover OTP...", text_color=Theme.TEXT_MUTED)
+
+        def _done(_res):
+            self.destroy()
+            _invoke_cb(self.on_done)
+
+        def _err(exc):
+            self.btn_verify.configure(state="normal", text="✓ Confirm OTP & Mark Delivered")
+            self.lbl_err.configure(text=f"⚠ {str(exc).replace('RuntimeError: ', '')}", text_color=Theme.DANGER_TEXT)
+
+        run_in_background(
+            lambda: self.api_client.verify_delivery_otp(
                 self.delivery["id"],
-                otp_code=self.ent_otp.get().strip(),
-                delivered_to_name=self.ent_recv.get().strip(),
+                otp_code=otp,
+                delivered_to_name=recv,
                 cold_chain_handover_checked=bool(self.var_cold.get()),
                 cod_collected_amount=cod_val,
-            )
-            self.destroy()
-            if self.on_done:
-                self.on_done()
-        except Exception as exc:
-            self.lbl_err.configure(text=f"⚠ {str(exc).replace('RuntimeError: ', '')}")
+            ),
+            on_success=_done,
+            on_error=_err,
+            widget=self,
+        )

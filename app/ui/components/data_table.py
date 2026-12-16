@@ -36,6 +36,7 @@ class DataTable(ctk.CTkFrame):
         search_placeholder: str = "Search table...",
         filter_key: Optional[str] = None,
         filter_options: Optional[List[str]] = None,
+        search_keys: Optional[List[str]] = None,
         **kwargs
     ):
         super().__init__(
@@ -60,6 +61,7 @@ class DataTable(ctk.CTkFrame):
         self.filter_options = filter_options
         self.show_search = show_search
         self.search_placeholder = search_placeholder
+        self.search_keys = list(search_keys) if search_keys else None
 
         self.actions = list(actions) if actions else []
         if action_button_text and on_action_click:
@@ -279,7 +281,7 @@ class DataTable(ctk.CTkFrame):
             rows = [r for r in rows if str(r.get(self.filter_key, "")).lower() == fv]
         if self._search_text:
             q = self._search_text
-            col_keys = [c["key"] for c in self.columns]
+            col_keys = self.search_keys or [c["key"] for c in self.columns]
             rows = [
                 r for r in rows
                 if any(q in str(r.get(k, "")).lower() for k in col_keys)

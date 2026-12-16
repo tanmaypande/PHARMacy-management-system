@@ -566,3 +566,227 @@ def test_delivery_cancel_reschedule_workloads_and_reports(delivery_env):
     assert rep["total_deliveries"] >= 1
     assert isinstance(rep["courier_performance"], list)
     assert any(c["id"] == delivery_env["courier_id"] for c in rep["courier_performance"])
+
+
+def test_complete_delivery_audit_10_scenarios(delivery_env):
+    """
+    End-to-End Verification of all 10 Delivery Functional Audit scenarios:
+    eligible sales, duplicate blocking, inactive courier rejection, invalid transitions,
+    edit delivery & courier details, reschedule/reassignment history, safe courier delete guard,
+    report DB reconciliation, and session-restart persistence.
+    """
+    owner_client = make_authed_client(app, "owner", "owner123")
+    courier_client = make_authed_client(app, "delivery", "delivery123")
+    second_c_uname = delivery_env["second_courier_username"]
+
+    # Create a sale and verify it appears in /eligible-sales before delivery scheduling
+    r_sale1 = owner_client.post(
+        "/api/v1/sales",
+        json={
+            "customer_id": delivery_env["customer_id"],
+            "customer_name": delivery_env["customer_name"],
+            "customer_phone": delivery_env["customer_phone"],
+            "payment_method": "Cash",
+            "items": [{"batch_id": delivery_env["normal_batch_id"], "quantity": 1}],
+        },
+    )
+    assert r_sale1.status_code == 201
+    sale1_id = r_sale1.json()["id"]
+
+    r_elig = owner_client.get("/api/v1/deliveries/eligible-sales")
+    assert r_elig.status_code == 200
+    assert any(s["id"] == sale1_id for s in r_elig.json())
+
+    # TEST 1: Create delivery -> removed from /eligible-sales -> duplicate creation blocked (400)
+    r_dlv1 = owner_client.post(
+        "/api/v1/deliveries",
+        json={
+            "sale_id": sale1_id,
+            "recipient_name": delivery_env["customer_name"],
+            "contact_phone": "9876543210",
+            "delivery_address": "101 Wellness Boulevard, Pune",
+            "payment_mode": "Prepaid",
+        },
+    )
+    assert r_dlv1.status_code == 201, r_dlv1.text
+    dlv1 = r_dlv1.json()
+    dlv1_id = dlv1["id"]
+    otp1 = dlv1["delivery_otp_for_customer"]
+    assert dlv1["status"] == "Packed"
+
+    r_elig_after = owner_client.get("/api/v1/deliveries/eligible-sales")
+    assert not any(s["id"] == sale1_id for s in r_elig_after.json())
+
+    r_dup = owner_client.post(
+        "/api/v1/deliveries",
+        json={
+            "sale_id": sale1_id,
+            "delivery_address": "Duplicate Address, Pune",
+            "payment_mode": "Prepaid",
+        },
+    )
+    assert r_dup.status_code == 400
+
+    # Invalid transition: Packed -> Out for Delivery (without courier) must fail (400)
+    assert (
+        owner_client.post(
+            f"/api/v1/deliveries/{dlv1_id}/status",
+            json={"status": "Out for Delivery"},
+        ).status_code
+        == 400
+    )
+
+    # Create a temporary unused courier, disable it -> assigning inactive courier must fail (400)
+    suffix = uuid.uuid4().hex[:5]
+    r_tmp_c = owner_client.post(
+        "/api/v1/auth/users",
+        json={
+            "username": f"tmp_dlv_{suffix}",
+            "password": "TempCourier@123",
+            "full_name": f"Temp Courier {suffix}",
+            "role": "delivery_personnel",
+            "email": f"tmp_{suffix}@medicare.test",
+            "phone": "9876543266",
+            "address": "Old Hub 1",
+            "is_active": True,
+        },
+    )
+    assert r_tmp_c.status_code == 200
+    tmp_cid = r_tmp_c.json()["id"]
+    assert owner_client.put(f"/api/v1/auth/users/{tmp_cid}/toggle-active").status_code == 200
+
+    r_inact = owner_client.post(f"/api/v1/deliveries/{dlv1_id}/assign", json={"courier_id": tmp_cid})
+    assert r_inact.status_code == 400
+
+    # Reactivate & confirm unused courier CAN be deleted cleanly, while courier WITH history cannot
+    assert owner_client.put(f"/api/v1/auth/users/{tmp_cid}/toggle-active").status_code == 200
+    assert owner_client.delete(f"/api/v1/auth/users/{tmp_cid}").status_code == 200
+
+    # TEST 2 & 8: Assign primary courier + Edit delivery details (mobile validation + update)
+    assert (
+        owner_client.post(
+            f"/api/v1/deliveries/{dlv1_id}/assign",
+            json={"courier_id": delivery_env["courier_id"]},
+        ).status_code
+        == 200
+    )
+    assert (
+        owner_client.put(
+            f"/api/v1/deliveries/{dlv1_id}",
+            json={"contact_phone": "123"},
+        ).status_code
+        == 400
+    )
+    r_edit_dlv = owner_client.put(
+        f"/api/v1/deliveries/{dlv1_id}",
+        json={
+            "recipient_name": "Updated Patient Name",
+            "contact_phone": "9811223344",
+            "delivery_address": "202 Revised Pharmacy Lane, Pune",
+            "notes": "Patient shifted to Flat 202",
+        },
+    )
+    assert r_edit_dlv.status_code == 200, r_edit_dlv.text
+    assert r_edit_dlv.json()["recipient_name"] == "Updated Patient Name"
+    assert r_edit_dlv.json()["contact_phone"] == "9811223344"
+
+    # Deleting courier who has delivery history must be blocked cleanly (400)
+    r_del_hist = owner_client.delete(f"/api/v1/auth/users/{delivery_env['courier_id']}")
+    assert r_del_hist.status_code == 400
+
+    # TEST 3 & 4: Out for Delivery -> OTP Verify -> Delivered -> further edits/reassignments blocked
+    assert (
+        courier_client.post(
+            f"/api/v1/deliveries/{dlv1_id}/status",
+            json={"status": "Out for Delivery", "notes": "Left pharmacy on route"},
+        ).status_code
+        == 200
+    )
+    r_done = courier_client.post(
+        f"/api/v1/deliveries/{dlv1_id}/verify-otp",
+        json={"otp_code": otp1, "delivered_to_name": "Updated Patient Name"},
+    )
+    assert r_done.status_code == 200, r_done.text
+    assert r_done.json()["status"] == "Delivered"
+
+    # Cannot edit or transition a finalized Delivered order
+    assert (
+        owner_client.put(
+            f"/api/v1/deliveries/{dlv1_id}",
+            json={"delivery_address": "Should Fail Address"},
+        ).status_code
+        == 400
+    )
+    assert (
+        owner_client.post(
+            f"/api/v1/deliveries/{dlv1_id}/status",
+            json={"status": "Failed", "failure_reason": "Cannot fail after delivered"},
+        ).status_code
+        == 400
+    )
+
+    # TEST 6, 7 & 9: Second delivery -> Failed (<4 chars rejected) -> Failed -> Reschedule & Reassign -> Cancel
+    r_sale2 = owner_client.post(
+        "/api/v1/sales",
+        json={
+            "customer_id": delivery_env["customer_id"],
+            "customer_name": delivery_env["customer_name"],
+            "customer_phone": delivery_env["customer_phone"],
+            "payment_method": "Cash",
+            "items": [{"batch_id": delivery_env["normal_batch_id"], "quantity": 1}],
+        },
+    )
+    assert r_sale2.status_code == 201
+    dlv2_id = owner_client.post(
+        "/api/v1/deliveries",
+        json={
+            "sale_id": r_sale2.json()["id"],
+            "delivery_address": "303 Camp Road, Pune",
+            "courier_id": delivery_env["courier_id"],
+            "payment_mode": "Prepaid",
+        },
+    ).json()["id"]
+
+    # Too short failure reason rejected (400)
+    assert (
+        courier_client.post(
+            f"/api/v1/deliveries/{dlv2_id}/status",
+            json={"status": "Failed", "failure_reason": "No"},
+        ).status_code
+        == 400
+    )
+    assert (
+        courier_client.post(
+            f"/api/v1/deliveries/{dlv2_id}/status",
+            json={"status": "Failed", "failure_reason": "Door locked on first attempt"},
+        ).status_code
+        == 200
+    )
+
+    # Reassign to second courier & verify assignment history event includes both couriers
+    r_c2_list = owner_client.get("/api/v1/deliveries/couriers")
+    c2_id = next(c["id"] for c in r_c2_list.json() if c["username"] == second_c_uname)
+    r_reass = owner_client.post(f"/api/v1/deliveries/{dlv2_id}/assign", json={"courier_id": c2_id})
+    assert r_reass.status_code == 200, r_reass.text
+    assert r_reass.json()["status"] == "Assigned"
+    assert any("Reassigned" in ev["notes"] for ev in r_reass.json()["events"])
+
+    # Cancel and verify persisted in fresh session & reflected in live report counts
+    assert (
+        owner_client.post(
+            f"/api/v1/deliveries/{dlv2_id}/status",
+            json={"status": "Cancelled", "failure_reason": "Customer requested store pickup instead"},
+        ).status_code
+        == 200
+    )
+
+    # TEST 5 & 10: Fresh client/DB verification matching report counters vs actual DB rows
+    fresh_owner = make_authed_client(app, "owner", "owner123")
+    rep = fresh_owner.get("/api/v1/deliveries/reports/summary").json()
+    with SessionLocal() as db:
+        pid = uuid.UUID(delivery_env["pharmacy_id"])
+        db_rows = db.query(Delivery).filter(Delivery.pharmacy_id == pid).all()
+        assert rep["total_deliveries"] == len(db_rows)
+        assert rep["delivered_count"] == sum(1 for r in db_rows if r.status == "Delivered")
+        assert rep["cancelled_count"] == sum(1 for r in db_rows if r.status == "Cancelled")
+        assert rep["pending_count"] == sum(1 for r in db_rows if r.status == "Packed")

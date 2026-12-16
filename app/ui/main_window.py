@@ -21,7 +21,7 @@ from app.ui.accessibility.accessibility_manager import accessibility_manager
 from app.ui.common.async_task import init_async, stop_async, dispatch_to_ui, run_in_background
 from app.ui.components.header import TopHeader
 from app.ui.components.error_boundary import ErrorBoundaryCard
-from app.ui.components.icon_factory import get_lucide_icon
+from app.ui.components.icon_factory import get_lucide_icon, clear_icon_cache
 from app.ui.components.ui_primitives import Tooltip
 from app.ui.dashboard.dashboard_view import DashboardView
 from app.ui.categories.category_view import CategoryView
@@ -1312,6 +1312,14 @@ class MainWindow(ctk.CTk):
         accessibility_manager.unsubscribe(self._on_accessibility_change)
         stop_async()
         self._clear_view_cache()
+        rid = id(self)
+        clear_icon_cache(rid)
+        accessibility_manager.clear_root_fonts(rid)
+        try:
+            for aid in self.tk.call("after", "info"):
+                self.after_cancel(aid)
+        except Exception:
+            pass
         if hasattr(self, "_spawned_backend") and self._spawned_backend:
             try:
                 self._spawned_backend.terminate()

@@ -1034,9 +1034,19 @@ class APIClient:
         res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
+    def list_eligible_delivery_sales(self) -> List[Dict[str, Any]]:
+        url = f"{self.base_url}/api/v1/deliveries/eligible-sales"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
     def create_delivery_order(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         url = f"{self.base_url}/api/v1/deliveries"
         res = self._session().post(url, json=payload, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def update_delivery(self, delivery_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/deliveries/{delivery_id}"
+        res = self._session().put(url, json=payload, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
     def assign_delivery_courier(self, delivery_id: str, courier_id: str) -> Dict[str, Any]:

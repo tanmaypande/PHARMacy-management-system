@@ -137,3 +137,12 @@ def get_lucide_icon(
         return ctk_img
     except Exception:
         return None
+
+
+def clear_icon_cache(root_id: Optional[int] = None) -> None:
+    """Release cached CTkImage objects for a destroyed Tk root."""
+    if root_id is None:
+        _IMAGE_CACHE.clear()
+        return
+    for key in [k for k in _IMAGE_CACHE if k[0] == root_id]:
+        _IMAGE_CACHE.pop(key, None)

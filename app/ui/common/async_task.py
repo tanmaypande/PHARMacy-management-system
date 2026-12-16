@@ -26,7 +26,7 @@ def init_async(root):
 
 
 def stop_async():
-    """Stop polling cleanly during window teardown."""
+    """Stop polling cleanly and release queued widget references during window teardown."""
     global _poll_active, _poll_after_id, _root_window
     _poll_active = False
     if _root_window is not None and _poll_after_id is not None:
@@ -35,6 +35,12 @@ def stop_async():
         except Exception:
             pass
     _poll_after_id = None
+    while True:
+        try:
+            _gui_queue.get_nowait()
+        except queue.Empty:
+            break
+    _root_window = None
 
 
 def _is_alive(widget) -> bool:
