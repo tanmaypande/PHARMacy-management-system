@@ -398,8 +398,8 @@ class AuthService:
             new_role = data["role"].strip().lower()
             if user.username == actor_username and new_role != user.role.lower():
                 raise ValueError("Security block: you cannot change your own role.")
-            if scoped_pharmacy_id and new_role not in {"pharmacist", "cashier", "inventory_manager", "customer"}:
-                raise ValueError("Pharmacy owners can only assign Pharmacist, Cashier, Inventory Manager, or Customer roles.")
+            if scoped_pharmacy_id and new_role not in {"pharmacist", "cashier", "inventory_manager", "delivery_personnel", "customer"}:
+                raise ValueError("Pharmacy owners can only assign Pharmacist, Cashier, Inventory Manager, Delivery Personnel, or Customer roles.")
             user.role = new_role
         if "password" in data and data["password"]:
             user.hashed_password = hash_password(data["password"])

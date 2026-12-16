@@ -31,6 +31,10 @@ class DeliveryView(ctk.CTkFrame):
         role = str((self.api_client.current_user or {}).get("role") or "").lower()
         return role == "delivery_personnel"
 
+    def _can_manage_couriers(self) -> bool:
+        role = str((self.api_client.current_user or {}).get("role") or "").lower()
+        return role in ("super_admin", "owner", "admin")
+
     def _build_ui(self):
         self.grid_rowconfigure(2, weight=1)
         self.grid_columnconfigure(0, weight=1)
@@ -46,9 +50,12 @@ class DeliveryView(ctk.CTkFrame):
             primary_command=self._open_otp_modal,
             on_refresh=self.load_data,
         )
+        self.btn_add_courier = None
         if not self._is_courier():
             self.page_header.add_secondary_button("+ New Delivery Order", self._open_create_delivery_modal, width=148)
             self.page_header.add_secondary_button("Assign Courier", self._open_assign_modal, width=116)
+        if self._can_manage_couriers():
+            self.btn_add_courier = self.page_header.add_secondary_button("+ Add Delivery Person", self._open_add_courier_modal, width=156)
         self.page_header.add_secondary_button("Update Status", self._open_status_modal, width=112)
         self.page_header.grid(row=0, column=0, sticky="ew", padx=20, pady=(16, 8))
 
@@ -159,11 +166,34 @@ class DeliveryView(ctk.CTkFrame):
     def _open_create_delivery_modal(self):
         CreateDeliveryModal(self.winfo_toplevel(), self.api_client, self.couriers_list, on_done=self.load_data)
 
+    def _open_add_courier_modal(self):
+        from app.ui.users.users_view import UserModal
+        UserModal(
+            self.winfo_toplevel(),
+            self.api_client,
+            on_success=self._on_courier_created,
+            default_role="delivery_personnel",
+        )
+
+    def _on_courier_created(self, saved_user: Dict[str, Any]):
+        self.page_header.lbl_sub.configure(
+            text=f"✓ Delivery person '{saved_user.get('full_name') or saved_user.get('username')}' added and ready for dispatch.",
+            text_color=Theme.SUCCESS_TEXT,
+        )
+        self.load_data()
+
     def _open_assign_modal(self):
         if not self.selected_delivery:
             self.page_header.lbl_sub.configure(text="Select a delivery row first to assign a courier.", text_color=Theme.DANGER_TEXT)
             return
-        AssignCourierModal(self.winfo_toplevel(), self.api_client, self.selected_delivery, self.couriers_list, on_done=self.load_data)
+        AssignCourierModal(
+            self.winfo_toplevel(),
+            self.api_client,
+            self.selected_delivery,
+            self.couriers_list,
+            on_done=self.load_data,
+            on_add_courier=self._open_add_courier_modal if self._can_manage_couriers() else None,
+        )
 
     def _open_status_modal(self):
         if not self.selected_delivery:
@@ -255,14 +285,15 @@ class CreateDeliveryModal(ctk.CTkToplevel):
 
 
 class AssignCourierModal(ctk.CTkToplevel):
-    def __init__(self, parent, api_client: APIClient, delivery: Dict[str, Any], couriers: List[Dict[str, Any]], on_done=None):
+    def __init__(self, parent, api_client: APIClient, delivery: Dict[str, Any], couriers: List[Dict[str, Any]], on_done=None, on_add_courier=None):
         super().__init__(parent)
         self.api_client = api_client
         self.delivery = delivery
         self.couriers = couriers
         self.on_done = on_done
+        self.on_add_courier = on_add_courier
         self.title(f"Assign Courier — {delivery.get('tracking_number')}")
-        self.geometry("420x230")
+        self.geometry("420x270" if on_add_courier else "420x230")
         Theme.style_modal(self)
         self.grab_set()
 
@@ -274,7 +305,23 @@ class AssignCourierModal(ctk.CTkToplevel):
         ctk.CTkOptionMenu(f, variable=self.var, values=names, height=34).pack(fill="x", padx=14, pady=(0, 8))
         self.lbl_err = ctk.CTkLabel(f, text="", font=accessibility_manager.get_font(11), text_color=Theme.DANGER_TEXT)
         self.lbl_err.pack(anchor="w", padx=14)
-        ctk.CTkButton(f, text="Assign Courier", height=36, fg_color=Theme.PRIMARY, command=self._submit).pack(fill="x", padx=14, pady=(8, 12))
+        ctk.CTkButton(f, text="Assign Courier", height=36, fg_color=Theme.PRIMARY, command=self._submit).pack(fill="x", padx=14, pady=(8, 6))
+        if on_add_courier:
+            ctk.CTkButton(
+                f,
+                text="+ Register New Delivery Person",
+                height=32,
+                fg_color=Theme.SECONDARY,
+                text_color=Theme.SECONDARY_TEXT,
+                hover_color=Theme.SECONDARY_HOVER,
+                command=self._trigger_add_courier,
+            ).pack(fill="x", padx=14, pady=(0, 10))
+
+    def _trigger_add_courier(self):
+        cb = self.on_add_courier
+        self.destroy()
+        if cb:
+            cb()
 
     def _submit(self):
         sel = self.var.get()

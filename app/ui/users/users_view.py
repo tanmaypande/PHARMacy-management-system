@@ -185,14 +185,27 @@ class UserModal(ctk.CTkToplevel):
     }
     KEY_TO_DISPLAY = {v: k for k, v in ROLE_DISPLAY_TO_KEY.items()}
 
-    def __init__(self, master, api_client: APIClient, user_row: Optional[Dict[str, Any]] = None, on_success=None):
+    def __init__(
+        self,
+        master,
+        api_client: APIClient,
+        user_row: Optional[Dict[str, Any]] = None,
+        on_success=None,
+        default_role: Optional[str] = None,
+    ):
         super().__init__(master)
         self.api_client = api_client
         self.user_row = user_row
         self.on_success = on_success
+        self.default_role = (default_role or "").strip().lower() or None
         self._username_manually_edited = False
 
-        self.title("Edit Employee / User" if user_row else "Register New Employee")
+        if user_row:
+            self.title("Edit Employee / User")
+        elif self.default_role == "delivery_personnel":
+            self.title("Register New Delivery Person")
+        else:
+            self.title("Register New Employee")
         self.geometry("540x640")
         self.minsize(480, 520)
         Theme.style_modal(self)
@@ -283,7 +296,8 @@ class UserModal(ctk.CTkToplevel):
             if current_role == "super_admin"
             else ["Pharmacist", "Cashier", "Inventory Manager", "Delivery Personnel", "Customer"]
         )
-        cur_target_role = self.KEY_TO_DISPLAY.get(str((self.user_row or {}).get("role", "pharmacist")).lower(), "Pharmacist")
+        fallback_role = self.default_role or "pharmacist"
+        cur_target_role = self.KEY_TO_DISPLAY.get(str((self.user_row or {}).get("role", fallback_role)).lower(), "Pharmacist")
         self.role_var = ctk.StringVar(value=cur_target_role if cur_target_role in roles_display else roles_display[0])
         self.role_opt = ctk.CTkOptionMenu(
             scroll,
@@ -527,7 +541,7 @@ class UsersView(ctk.CTkFrame):
         ctk.CTkOptionMenu(
             ctrl,
             variable=self.role_filter_var,
-            values=["All Roles", "OWNER", "PHARMACIST", "CASHIER", "INVENTORY_MANAGER", "CUSTOMER", "SUPPLIER", "SUPER_ADMIN"],
+            values=["All Roles", "OWNER", "PHARMACIST", "CASHIER", "INVENTORY_MANAGER", "DELIVERY_PERSONNEL", "CUSTOMER", "SUPPLIER", "SUPER_ADMIN"],
             width=180,
             height=32,
             **Theme.option_menu_style(),

@@ -353,3 +353,131 @@ def test_returned_delivery_quarantines_medicine(delivery_env):
         assert int(batch_now.quantity) == 29  # Not restocked until quarantine inspection passes
     finally:
         db.close()
+
+
+def test_owner_creates_and_uses_delivery_person(delivery_env):
+    """Owner can create a pharmacy-scoped delivery_personnel user who logs in, appears in couriers & delivers."""
+    owner_client = make_authed_client(app, "owner", "owner123")
+    courier_existing = make_authed_client(app, "delivery", "delivery123")
+    customer_client = make_authed_client(app, "customer", "patient123")
+
+    suffix = uuid.uuid4().hex[:6]
+    new_uname = f"dlv_staff_{suffix}"
+    new_email = f"{new_uname}@medicare.test"
+    new_pw = "Courier@123"
+
+    # 1. Invalid 9-digit mobile must be rejected (frontend & backend consistency)
+    r_bad_phone = owner_client.post(
+        "/api/v1/auth/users",
+        json={
+            "username": new_uname,
+            "password": new_pw,
+            "full_name": "Vikram Courier",
+            "role": "delivery_personnel",
+            "email": new_email,
+            "phone": "98765",
+        },
+    )
+    assert r_bad_phone.status_code == 400
+
+    # 2. Privilege escalation (owner creating super_admin) must remain blocked (403)
+    r_esc = owner_client.post(
+        "/api/v1/auth/users",
+        json={
+            "username": f"sa_esc_{suffix}",
+            "password": new_pw,
+            "full_name": "Blocked Escalation",
+            "role": "super_admin",
+            "email": f"esc_{suffix}@medicare.test",
+            "phone": "9876543299",
+        },
+    )
+    assert r_esc.status_code == 403
+
+    # 3. Non-owner roles (existing courier, customer) cannot create delivery_personnel accounts
+    r_non_owner = courier_client_resp = courier_existing.post(
+        "/api/v1/auth/users",
+        json={
+            "username": f"unauth_{suffix}",
+            "password": new_pw,
+            "full_name": "Unauthorized Courier",
+            "role": "delivery_personnel",
+            "phone": "9876543288",
+        },
+    )
+    assert courier_client_resp.status_code == 403
+    assert (
+        customer_client.post(
+            "/api/v1/auth/users",
+            json={
+                "username": f"unauth_c_{suffix}",
+                "password": new_pw,
+                "full_name": "Unauthorized Courier",
+                "role": "delivery_personnel",
+                "phone": "9876543277",
+            },
+        ).status_code
+        == 403
+    )
+
+    # 4. Owner successfully creates delivery_personnel scoped strictly to owner's pharmacy
+    r_create = owner_client.post(
+        "/api/v1/auth/users",
+        json={
+            "username": new_uname,
+            "password": new_pw,
+            "full_name": f"Vikram Courier {suffix}",
+            "role": "delivery_personnel",
+            "email": new_email,
+            "phone": "9876543218",
+            "address": "18 Delivery Hub, Pune",
+            "is_active": True,
+        },
+    )
+    assert r_create.status_code == 200, r_create.text
+    created = r_create.json()
+    assert created["username"] == new_uname
+    assert created["role"] == "delivery_personnel"
+    assert str(created["pharmacy_id"]) == delivery_env["pharmacy_id"]
+
+    # 5. Update role/details for delivery_personnel succeeds for owner
+    r_upd = owner_client.put(
+        f"/api/v1/auth/users/{created['id']}",
+        json={"role": "delivery_personnel", "address": "19 Delivery Hub, Pune"},
+    )
+    assert r_upd.status_code == 200, r_upd.text
+    assert r_upd.json()["role"] == "delivery_personnel"
+
+    # 6. Newly created courier appears in active couriers dropdown & can log in and complete delivery
+    r_couriers = owner_client.get("/api/v1/deliveries/couriers")
+    assert r_couriers.status_code == 200
+    assert any(c["id"] == created["id"] for c in r_couriers.json())
+
+    new_courier_client = make_authed_client(app, new_uname, new_pw)
+    r_sale = owner_client.post(
+        "/api/v1/sales",
+        json={
+            "customer_id": delivery_env["customer_id"],
+            "customer_name": delivery_env["customer_name"],
+            "customer_phone": delivery_env["customer_phone"],
+            "payment_method": "Cash",
+            "items": [{"batch_id": delivery_env["normal_batch_id"], "quantity": 1}],
+        },
+    )
+    assert r_sale.status_code == 201
+    r_dlv = owner_client.post(
+        "/api/v1/deliveries",
+        json={
+            "sale_id": r_sale.json()["id"],
+            "delivery_address": "88 Station Road, Pune",
+            "courier_id": created["id"],
+            "payment_mode": "Prepaid",
+        },
+    )
+    assert r_dlv.status_code == 201
+    dlv = r_dlv.json()
+    assert dlv["courier_id"] == created["id"]
+
+    r_list = new_courier_client.get("/api/v1/deliveries")
+    assert r_list.status_code == 200
+    assert any(d["id"] == dlv["id"] for d in r_list.json())

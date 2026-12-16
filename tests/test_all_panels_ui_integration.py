@@ -460,7 +460,38 @@ def test_pos_inventory_patient_users_ui_widgets(app_instance):
     pol_v = app_instance.current_view_widget
     assert pol_v.table.winfo_exists()
     assert app_instance.navigate("deliveries") is True
+    dv = app_instance.current_view_widget
+    assert isinstance(dv, DeliveryView)
+    assert dv.btn_add_courier is not None
+    assert "Add Delivery Person" in dv.btn_add_courier.cget("text")
+
+    um_dlv = UserModal(app_instance, app_instance.api_client, default_role="delivery_personnel")
+    try:
+        assert um_dlv.title() == "Register New Delivery Person"
+        assert um_dlv.role_var.get() == "Delivery Personnel"
+    finally:
+        um_dlv.destroy()
+
+    # Delivery Personnel themselves should NOT see "+ Add Delivery Person"
+    app_instance._on_login_success({
+        "id": 8,
+        "username": "delivery",
+        "role": "delivery_personnel",
+        "full_name": "Raju Courier",
+        "pharmacy_name": "MediCare Central Pharmacy",
+    })
+    app_instance.update_idletasks()
     assert isinstance(app_instance.current_view_widget, DeliveryView)
+    assert app_instance.current_view_widget.btn_add_courier is None
+
+    # Restore owner session before settings check
+    app_instance._on_login_success({
+        "id": 2,
+        "username": "owner",
+        "role": "owner",
+        "full_name": "Pharmacy Owner",
+        "pharmacy_name": "MediCare Central Pharmacy",
+    })
     assert app_instance.navigate("settings") is True
     sv = app_instance.current_view_widget
     assert sv.entry_min_shelf_life.winfo_exists() and sv.entry_supervisor_pin.winfo_exists()

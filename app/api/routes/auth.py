@@ -122,11 +122,11 @@ def create_user(
 
     if norm_actor_role != "super_admin":
         target_pharmacy_id = resolve_tenant_pharmacy_id(current_user, req.pharmacy_id)
-        allowed_staff_roles = {"pharmacist", "cashier", "inventory_manager", "customer"}
+        allowed_staff_roles = {"pharmacist", "cashier", "inventory_manager", "delivery_personnel", "customer"}
         if req_role not in allowed_staff_roles:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Pharmacy owners can only create Pharmacist, Cashier, Inventory Manager, or Customer accounts."
+                detail="Pharmacy owners can only create Pharmacist, Cashier, Inventory Manager, Delivery Personnel, or Customer accounts."
             )
     else:
         target_pharmacy_id = resolve_tenant_pharmacy_id(current_user, req.pharmacy_id)

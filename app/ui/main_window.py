@@ -496,6 +496,7 @@ class MainWindow(ctk.CTk):
                 "💊 Add Medicine": lambda: self.navigate("medicines", open_add=True),
                 "🏢 Add Supplier": lambda: self.navigate("suppliers", open_add=True),
                 "👥 Add Customer": lambda: self.navigate("customers", open_add=True),
+                "🚚 Home Deliveries": lambda: self.navigate("deliveries"),
                 "📈 View Financial Reports": lambda: self.navigate("reports"),
             }
         elif role == "pharmacist":
