@@ -96,84 +96,65 @@ class ConfirmDialog(ctk.CTkToplevel):
 
 class AlertsModal(ctk.CTkToplevel):
     """
-    Accessible Notification and Operational Alerts Modal.
-    Lists critical inventory, expiration, and database integrity notices.
+    Interactive In-App Notification Centre & Clinical Alerts Modal.
+    Supports category filtering, unread sync, single mark-read & mark-all-read when api_client is supplied.
     """
-    def __init__(self, master, alerts: list = None, on_navigate=None):
+    def __init__(self, master, alerts: list = None, on_navigate=None, api_client=None, on_changed=None):
         super().__init__(master)
-        self.alerts = alerts or []
+        self.alerts = list(alerts or [])
         self.on_navigate = on_navigate
+        self.api_client = api_client
+        self.on_changed = on_changed
 
-        self.title("Clinical Alerts & Quality Notifications")
-        self.geometry("540x480")
-        self.resizable(False, False)
+        self.title("In-App Notification Centre & Quality Alerts")
+        self.geometry("620x520")
+        self.resizable(True, True)
         self.grab_set()
-
         self.bind("<Escape>", lambda e: self.destroy())
 
-        container = ctk.CTkFrame(self, fg_color="transparent")
-        container.pack(fill="both", expand=True, padx=24, pady=20)
+        self.container = ctk.CTkFrame(self, fg_color="transparent")
+        self.container.pack(fill="both", expand=True, padx=22, pady=18)
 
-        # Header
-        hdr = ctk.CTkFrame(container, fg_color="transparent")
-        hdr.pack(fill="x", pady=(0, 12))
+        hdr = ctk.CTkFrame(self.container, fg_color="transparent")
+        hdr.pack(fill="x", pady=(0, 8))
 
         ctk.CTkLabel(
             hdr,
-            text="🔔 Clinical Alerts & Quality Safeguards",
+            text="🔔 Notification Centre",
             font=accessibility_manager.get_font(16, weight="bold"),
             text_color=Theme.TEXT_MAIN
         ).pack(side="left")
 
-        ctk.CTkLabel(
+        self.lbl_count = ctk.CTkLabel(
             hdr,
-            text=f"{len(self.alerts)} Total Alerts",
+            text=f"{len(self.alerts)} Notification(s)",
             font=accessibility_manager.get_font(12),
             text_color=Theme.TEXT_MUTED
-        ).pack(side="right")
+        )
+        self.lbl_count.pack(side="right")
 
-        # Scrollable alerts list
-        scroll = ctk.CTkScrollableFrame(container, fg_color="transparent")
-        scroll.pack(fill="both", expand=True, pady=(0, 14))
+        if self.api_client:
+            ctrl = ctk.CTkFrame(self.container, fg_color="transparent")
+            ctrl.pack(fill="x", pady=(0, 8))
+            self.cat_var = ctk.StringVar(value="All")
+            ctk.CTkOptionMenu(
+                ctrl,
+                variable=self.cat_var,
+                values=["All", "low_stock", "near_expiry", "purchase", "delivery", "payment", "prescription", "support", "tqm"],
+                width=140,
+                height=30,
+                command=lambda _v: self._reload_from_api(sync=False),
+            ).pack(side="left", padx=(0, 6))
+            self.unread_var = ctk.BooleanVar(value=False)
+            ctk.CTkCheckBox(ctrl, text="Unread only", variable=self.unread_var, command=lambda: self._reload_from_api(sync=False)).pack(side="left", padx=6)
+            ctk.CTkButton(ctrl, text="Mark All Read", width=110, height=30, fg_color=Theme.PRIMARY, command=self._mark_all_read).pack(side="right", padx=(6, 0))
+            ctk.CTkButton(ctrl, text="↻ Sync Alerts", width=100, height=30, fg_color=Theme.SECONDARY, text_color=Theme.SECONDARY_TEXT, command=lambda: self._reload_from_api(sync=True)).pack(side="right")
 
-        if not self.alerts:
-            ctk.CTkLabel(
-                scroll,
-                text="✅ All clinical safeguards clear. No pending stock or expiry alerts.",
-                font=accessibility_manager.get_font(13),
-                text_color=Theme.SUCCESS_TEXT
-            ).pack(pady=40)
-        else:
-            for item in self.alerts:
-                card = ctk.CTkFrame(scroll, fg_color=Theme.BG_CARD, corner_radius=8, border_width=1, border_color=Theme.BORDER)
-                card.pack(fill="x", pady=4)
+        self.scroll = ctk.CTkScrollableFrame(self.container, fg_color="transparent")
+        self.scroll.pack(fill="both", expand=True, pady=(0, 12))
 
-                top = ctk.CTkFrame(card, fg_color="transparent")
-                top.pack(fill="x", padx=12, pady=(10, 2))
-
-                variant = item.get("variant", "warning")
-                StatusBadge(top, text=item.get("badge", "ALERT"), variant=variant).pack(side="left")
-
-                ctk.CTkLabel(
-                    top,
-                    text=item.get("title", "Alert"),
-                    font=accessibility_manager.get_font(13, weight="bold"),
-                    text_color=Theme.TEXT_MAIN
-                ).pack(side="left", padx=8)
-
-                desc = ctk.CTkLabel(
-                    card,
-                    text=item.get("message", ""),
-                    font=accessibility_manager.get_font(11),
-                    text_color=Theme.TEXT_MUTED,
-                    justify="left",
-                    wraplength=480
-                )
-                desc.pack(anchor="w", padx=12, pady=(0, 10))
-
-        # Close button
         ctk.CTkButton(
-            container,
+            self.container,
             text="Close (Esc)",
             height=36,
             fg_color=Theme.SECONDARY,
@@ -182,6 +163,107 @@ class AlertsModal(ctk.CTkToplevel):
             font=accessibility_manager.get_font(12, weight="bold"),
             command=self.destroy
         ).pack(fill="x")
+
+        if self.api_client and getattr(self.api_client, "auth_token", None):
+            self._reload_from_api(sync=True)
+        else:
+            self._render_cards()
+
+    def _reload_from_api(self, sync: bool = False):
+        if not self.api_client:
+            return
+        try:
+            cat = self.cat_var.get() if hasattr(self, "cat_var") else "All"
+            unread = bool(self.unread_var.get()) if hasattr(self, "unread_var") else False
+            self.alerts = self.api_client.list_notifications(
+                unread_only=unread, category=(None if cat == "All" else cat), sync=sync
+            ) or []
+            self._render_cards()
+            if self.on_changed:
+                self.on_changed()
+        except Exception:
+            self._render_cards()
+
+    def _mark_read(self, nid: str):
+        if not self.api_client or not nid:
+            return
+        try:
+            self.api_client.mark_notification_read(nid)
+            self._reload_from_api(sync=False)
+        except Exception:
+            pass
+
+    def _mark_all_read(self):
+        if not self.api_client:
+            return
+        try:
+            self.api_client.mark_all_notifications_read()
+            self._reload_from_api(sync=False)
+        except Exception:
+            pass
+
+    def _render_cards(self):
+        for w in self.scroll.winfo_children():
+            w.destroy()
+        unread_cnt = sum(1 for a in self.alerts if not a.get("is_read", False))
+        self.lbl_count.configure(text=f"{unread_cnt} Unread / {len(self.alerts)} Total")
+        if not self.alerts:
+            ctk.CTkLabel(
+                self.scroll,
+                text="✅ All clinical safeguards clear. No pending notifications.",
+                font=accessibility_manager.get_font(13),
+                text_color=Theme.SUCCESS_TEXT
+            ).pack(pady=40)
+            return
+
+        for item in self.alerts:
+            is_read = bool(item.get("is_read", False))
+            card = ctk.CTkFrame(
+                self.scroll,
+                fg_color=Theme.BG_MUTED if is_read else Theme.BG_CARD,
+                corner_radius=8,
+                border_width=1,
+                border_color=Theme.BORDER,
+            )
+            card.pack(fill="x", pady=4)
+
+            top = ctk.CTkFrame(card, fg_color="transparent")
+            top.pack(fill="x", padx=12, pady=(8, 2))
+
+            sev = str(item.get("severity") or item.get("variant") or "info").lower()
+            variant = "danger" if sev == "critical" else ("warning" if sev == "warning" else ("success" if sev == "success" else "info"))
+            badge_txt = str(item.get("category") or item.get("badge") or "ALERT").upper()
+            StatusBadge(top, text=badge_txt, variant=variant).pack(side="left")
+
+            ctk.CTkLabel(
+                top,
+                text=item.get("title", "Alert"),
+                font=accessibility_manager.get_font(12, weight="normal" if is_read else "bold"),
+                text_color=Theme.TEXT_MUTED if is_read else Theme.TEXT_MAIN,
+                anchor="w",
+            ).pack(side="left", padx=8, fill="x", expand=True)
+
+            if not is_read and item.get("id") and self.api_client:
+                ctk.CTkButton(
+                    top,
+                    text="Mark Read",
+                    width=76,
+                    height=22,
+                    fg_color=Theme.SECONDARY,
+                    text_color=Theme.SECONDARY_TEXT,
+                    font=accessibility_manager.get_font(10, weight="bold"),
+                    command=lambda nid=item["id"]: self._mark_read(nid),
+                ).pack(side="right")
+
+            desc = ctk.CTkLabel(
+                card,
+                text=item.get("message", ""),
+                font=accessibility_manager.get_font(11),
+                text_color=Theme.TEXT_MUTED,
+                justify="left",
+                wraplength=540
+            )
+            desc.pack(anchor="w", padx=12, pady=(0, 8))
 
 
 class DetailModal(ctk.CTkToplevel):

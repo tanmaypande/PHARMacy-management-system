@@ -75,6 +75,20 @@ class PurchaseOrderService:
             items=po_items
         )
         created = self.po_repo.create(po)
+        if created.pharmacy_id:
+            from app.services.notification_service import NotificationService
+            NotificationService(self.db).emit(
+                pharmacy_id=created.pharmacy_id,
+                recipient_role="supplier",
+                category="purchase",
+                severity="info",
+                entity_type="PurchaseOrder",
+                entity_id=str(created.id),
+                title=f"New Wholesale PO: {created.po_number}",
+                message=f"Pharmacy issued {created.po_number} (Total ₹{total_amount:.2f}) awaiting confirmation.",
+                dedupe_unread=False,
+                auto_commit=True,
+            )
         self.audit_repo.log_action(
             created_by,
             "CREATE_PURCHASE_ORDER",
@@ -183,6 +197,20 @@ class PurchaseOrderService:
         po.status = status
         po.supplier_quotation_notes = quotation_notes.strip()
         updated = self.po_repo.update(po)
+        if po.pharmacy_id:
+            from app.services.notification_service import NotificationService
+            NotificationService(self.db).emit(
+                pharmacy_id=po.pharmacy_id,
+                recipient_role="inventory_manager",
+                category="purchase",
+                severity="warning" if status == "Rejected" else "info",
+                entity_type="PurchaseOrder",
+                entity_id=str(po.id),
+                title=f"Supplier PO {status}: {po.po_number}",
+                message=f"{status} by supplier: {quotation_notes.strip() or 'Updated'}",
+                dedupe_unread=False,
+                auto_commit=True,
+            )
 
         self.audit_repo.log_action(
             actor_username,

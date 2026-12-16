@@ -562,6 +562,21 @@ class CustomerPortalService:
             status="Open"
         )
         self.db.add(ticket)
+        self.db.flush()
+        if p_id:
+            from app.services.notification_service import NotificationService
+            NotificationService(self.db).emit(
+                pharmacy_id=p_id,
+                recipient_role="owner",
+                category="support",
+                severity="info",
+                entity_type="SupportTicket",
+                entity_id=str(ticket.id),
+                title=f"New Patient Support Ticket: {tck_num}",
+                message=f"From {sender_name.strip()}: {subject.strip()}",
+                dedupe_unread=False,
+                auto_commit=False,
+            )
         self.db.commit()
         self.db.refresh(ticket)
         return {"id": str(ticket.id), "ticket_number": ticket.ticket_number, "status": ticket.status}

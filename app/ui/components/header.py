@@ -494,7 +494,10 @@ class TopHeader(ctk.CTkFrame):
 
     def set_alerts(self, alerts: list):
         self.current_alerts = alerts or []
-        count = len(self.current_alerts)
+        count = sum(1 for a in self.current_alerts if not a.get("is_read", False)) if any("is_read" in a for a in self.current_alerts if isinstance(a, dict)) else len(self.current_alerts)
+        self.update_unread_count(count)
+
+    def update_unread_count(self, count: int):
         if count > 0:
             self.btn_bell.configure(
                 text=f"{count}",
@@ -508,8 +511,22 @@ class TopHeader(ctk.CTkFrame):
                 text_color=Theme.SECONDARY_TEXT
             )
 
+    def refresh_notifications(self):
+        if not self.api_client or not getattr(self.api_client, "auth_token", None):
+            return
+        try:
+            rows = self.api_client.list_notifications(unread_only=False, sync=False) or []
+            self.set_alerts(rows)
+        except Exception:
+            pass
+
     def _show_alerts(self):
-        AlertsModal(self.winfo_toplevel(), alerts=self.current_alerts)
+        AlertsModal(
+            self.winfo_toplevel(),
+            alerts=self.current_alerts,
+            api_client=self.api_client,
+            on_changed=self.refresh_notifications,
+        )
 
     def _show_shortcuts(self):
         from app.ui.components.dialogs import ShortcutsModal

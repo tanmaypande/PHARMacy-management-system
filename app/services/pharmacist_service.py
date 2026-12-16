@@ -283,6 +283,20 @@ class PharmacistService:
             notes_final = f"{notes_final} [CLINICAL OVERRIDE by {pharmacist_username}: {override_reason.strip()}]"
         rx.dispensing_notes = notes_final
         rx.verified_at = datetime.now(timezone.utc)
+        if rx.pharmacy_id:
+            from app.services.notification_service import NotificationService
+            NotificationService(self.db).emit(
+                pharmacy_id=rx.pharmacy_id,
+                recipient_role="customer",
+                category="prescription",
+                severity="success",
+                entity_type="Prescription",
+                entity_id=str(rx.id),
+                title=f"Prescription Verified: {rx.prescription_number}",
+                message=f"Dr. {rx.doctor_name}'s prescription {rx.prescription_number} is verified and ready for dispensing.",
+                dedupe_unread=False,
+                auto_commit=False,
+            )
         self.db.commit()
 
         self.audit_repo.log_action(
@@ -319,6 +333,20 @@ class PharmacistService:
         rx.verified_by = pharmacist_username
         rx.dispensing_notes = f"REJECTED: {reason.strip()}"
         rx.verified_at = datetime.now(timezone.utc)
+        if rx.pharmacy_id:
+            from app.services.notification_service import NotificationService
+            NotificationService(self.db).emit(
+                pharmacy_id=rx.pharmacy_id,
+                recipient_role="customer",
+                category="prescription",
+                severity="warning",
+                entity_type="Prescription",
+                entity_id=str(rx.id),
+                title=f"Prescription Rejected: {rx.prescription_number}",
+                message=f"Prescription {rx.prescription_number} requires clarification: {reason.strip()}",
+                dedupe_unread=False,
+                auto_commit=False,
+            )
         self.db.commit()
 
         self.audit_repo.log_action(

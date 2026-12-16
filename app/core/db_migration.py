@@ -142,6 +142,14 @@ def run_migrations():
         "CREATE INDEX IF NOT EXISTS ix_prescriptions_pharmacy_id ON prescriptions(pharmacy_id);",
         "CREATE INDEX IF NOT EXISTS ix_tqm_records_pharmacy_id ON tqm_records(pharmacy_id);",
         "CREATE INDEX IF NOT EXISTS ix_policies_pharmacy_id ON policies(pharmacy_id);",
+        "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES users(id) ON DELETE CASCADE;",
+        "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS category VARCHAR(40) NOT NULL DEFAULT 'system';",
+        "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS severity VARCHAR(20) NOT NULL DEFAULT 'info';",
+        "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS entity_type VARCHAR(40);",
+        "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS entity_id VARCHAR(64);",
+        "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS read_at TIMESTAMPTZ;",
+        "CREATE INDEX IF NOT EXISTS ix_notifications_user_id ON notifications(user_id);",
+        "CREATE INDEX IF NOT EXISTS ix_notifications_category ON notifications(category);",
     ]
 
     for stmt in migration_statements:

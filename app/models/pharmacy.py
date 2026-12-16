@@ -431,14 +431,34 @@ class Notification(Base):
         nullable=True,
         index=True
     )
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True
+    )
     recipient_role: Mapped[Optional[str]] = mapped_column(
         String(50),
-        nullable=True
+        nullable=True,
+        index=True
     )
     recipient_username: Mapped[Optional[str]] = mapped_column(
         String(50),
-        nullable=True
+        nullable=True,
+        index=True
     )
+    category: Mapped[str] = mapped_column(
+        String(40),
+        nullable=False,
+        default="system",
+        index=True
+    )
+    severity: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="info"
+    )
+    entity_type: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    entity_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     title: Mapped[str] = mapped_column(
         String(150),
         nullable=False
@@ -450,7 +470,12 @@ class Notification(Base):
     is_read: Mapped[bool] = mapped_column(
         Boolean,
         default=False,
-        nullable=False
+        nullable=False,
+        index=True
+    )
+    read_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

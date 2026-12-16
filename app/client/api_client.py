@@ -1182,6 +1182,38 @@ class APIClient:
         res = self._session().post(url, json={}, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
+    # ---- In-App Notification Centre ----
+    def list_notifications(
+        self, *, unread_only: bool = False, category: Optional[str] = None, sync: bool = False
+    ) -> List[Dict[str, Any]]:
+        url = f"{self.base_url}/api/v1/notifications"
+        params: Dict[str, Any] = {"unread_only": unread_only, "sync": sync}
+        if category:
+            params["category"] = category
+        res = self._session().get(url, params=params, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def get_unread_notification_count(self) -> int:
+        url = f"{self.base_url}/api/v1/notifications/unread-count"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        data = self._handle_response(res)
+        return int((data or {}).get("unread_count", 0))
+
+    def sync_notifications(self) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/notifications/sync"
+        res = self._session().post(url, json={}, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def mark_notification_read(self, notification_id: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/notifications/{notification_id}/read"
+        res = self._session().post(url, json={}, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def mark_all_notifications_read(self) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/notifications/read-all"
+        res = self._session().post(url, json={}, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
     def reconcile_delivery_cod(self, delivery_id: str) -> Dict[str, Any]:
         url = f"{self.base_url}/api/v1/deliveries/{delivery_id}/reconcile-cod"
         res = self._session().post(url, headers=self._headers(), timeout=self.timeout)

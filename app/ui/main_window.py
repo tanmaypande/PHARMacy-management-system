@@ -555,6 +555,12 @@ class MainWindow(ctk.CTk):
         # Navigate to first panel
         first_key = self.nav_items[0][0]
         self.navigate(first_key)
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            run_in_background(
+                lambda: self.top_header.refresh_notifications(),
+                on_success=lambda _r: None,
+                widget=self,
+            )
 
         if user_data.get("must_change_password"):
             self.after(150, self._prompt_forced_password_rotation)
