@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
-from sqlalchemy import String, Text, DateTime, Float, ForeignKey
+from sqlalchemy import String, Text, DateTime, Integer, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base
 
@@ -51,6 +51,20 @@ class TQMRecord(Base):
         Text,
         nullable=True
     )
+    process_stage: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    root_cause: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    five_whys_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    defect_group: Mapped[Optional[str]] = mapped_column(String(80), nullable=True, index=True)
+    failure_mode: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    fmea_severity: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    fmea_occurrence: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    fmea_detection: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    fmea_rpn: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    residual_severity: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    residual_occurrence: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    residual_detection: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    residual_rpn: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    capa_verification_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     reported_by: Mapped[str] = mapped_column(
         String(100),
         nullable=False,

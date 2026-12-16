@@ -82,13 +82,16 @@ class PolicyModal(ctk.CTkToplevel):
         )
         self.role_opt.pack(fill="x", pady=(2, 0))
 
-        # Version
+        # Version & Change Summary
         row_v = ctk.CTkFrame(container, fg_color="transparent")
         row_v.pack(fill="x", pady=(0, 8))
         ctk.CTkLabel(row_v, text="Version Number", font=accessibility_manager.get_font(12)).pack(side="left")
         self.entry_ver = ctk.CTkEntry(row_v, width=80, height=32)
         self.entry_ver.pack(side="left", padx=8)
         self.entry_ver.insert(0, self.policy.get("version", "1.0") if self.policy else "1.0")
+        ctk.CTkLabel(row_v, text="Change Summary", font=accessibility_manager.get_font(12)).pack(side="left", padx=(8, 4))
+        self.entry_summary = ctk.CTkEntry(row_v, placeholder_text="Reason for SOP revision", height=32)
+        self.entry_summary.pack(side="left", fill="x", expand=True)
 
         # SOP Text
         ctk.CTkLabel(container, text="Full Policy & Procedure Text *", font=accessibility_manager.get_font(12, weight="bold")).pack(anchor="w")
@@ -134,7 +137,8 @@ class PolicyModal(ctk.CTkToplevel):
             "version": self.entry_ver.get().strip() or "1.0",
             "responsible_role": self.role_var.get(),
             "content": c,
-            "is_active": True
+            "is_active": True,
+            "change_summary": (self.entry_summary.get().strip() if hasattr(self, "entry_summary") else "") or None,
         }
 
         self.btn_save.configure(state="disabled", text="Saving...")
@@ -247,6 +251,7 @@ class PolicyView(ctk.CTkFrame):
             {"key": "updated", "title": "Last Reviewed", "weight": 2, "anchor": "center"},
         ]
         actions = [
+            {"icon": "History", "width": 64, "fg_color": Theme.SECONDARY, "text_color": Theme.SECONDARY_TEXT, "command": lambda r: self._open_history_modal(r["_raw"])},
             {"icon": "Edit", "width": 52, "command": lambda r: self._open_edit_modal(r["_raw"])},
             {"icon": "Delete", "width": 58, "fg_color": Theme.DANGER_BG, "hover_color": "#FCA5A5", "text_color": Theme.DANGER_TEXT, "command": lambda r: self._delete_policy(r["_raw"])},
         ]
@@ -296,6 +301,28 @@ class PolicyView(ctk.CTkFrame):
 
     def _open_edit_modal(self, policy):
         PolicyModal(self.winfo_toplevel(), self.api_client, policy=policy, on_success=self.load_policies)
+
+    def _open_history_modal(self, policy):
+        win = ctk.CTkToplevel(self.winfo_toplevel())
+        win.title(f"SOP Version History — {policy.get('title')}")
+        win.geometry("620x460")
+        Theme.style_modal(win)
+        win.grab_set()
+        ctk.CTkLabel(win, text=f"Revision History: {policy.get('title')}", font=accessibility_manager.get_font(15, weight="bold")).pack(anchor="w", padx=18, pady=(14, 6))
+        scroll = ctk.CTkScrollableFrame(win, fg_color=Theme.BG_MUTED)
+        scroll.pack(fill="both", expand=True, padx=16, pady=(0, 14))
+        try:
+            hist = self.api_client.get_policy_history(policy["id"]) or []
+        except Exception as exc:
+            hist = []
+            ctk.CTkLabel(scroll, text=str(exc), text_color=Theme.DANGER_TEXT).pack(pady=10)
+        for h in hist:
+            card = ctk.CTkFrame(scroll, fg_color=Theme.BG_CARD, corner_radius=8)
+            card.pack(fill="x", pady=4, padx=4)
+            ctk.CTkLabel(card, text=f"v{h.get('version')} • {h.get('changed_at')} • By {h.get('changed_by')}", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.PRIMARY).pack(anchor="w", padx=10, pady=(6, 2))
+            if h.get("change_summary"):
+                ctk.CTkLabel(card, text=f"Summary: {h.get('change_summary')}", font=accessibility_manager.get_font(11, weight="bold")).pack(anchor="w", padx=10)
+            ctk.CTkLabel(card, text=h.get("content", ""), font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED, wraplength=540, justify="left").pack(anchor="w", padx=10, pady=(2, 8))
 
     def _delete_policy(self, policy):
         ConfirmDialog(

@@ -1,6 +1,6 @@
 from typing import List, Dict, Any, Optional
 from sqlalchemy.orm import Session
-from app.models.policy import Policy
+from app.models.policy import Policy, PolicyVersionHistory
 from app.repositories.policy_repository import PolicyRepository
 from app.repositories.audit_repository import AuditRepository
 import uuid
@@ -107,6 +107,20 @@ class PolicyService:
             is_active=data.get("is_active", True)
         )
         created = self.repo.create(policy)
+        self.db.add(
+            PolicyVersionHistory(
+                policy_id=created.id,
+                pharmacy_id=created.pharmacy_id,
+                version=created.version,
+                title=created.title,
+                category=created.category,
+                responsible_role=created.responsible_role,
+                content=created.content,
+                change_summary="Initial SOP version created",
+                changed_by=actor,
+            )
+        )
+        self.db.commit()
         self.audit.log_action(
             actor,
             "CREATE_POLICY",
@@ -144,8 +158,71 @@ class PolicyService:
             p.is_active = bool(data["is_active"])
 
         updated = self.repo.update(p)
+        self.db.add(
+            PolicyVersionHistory(
+                policy_id=updated.id,
+                pharmacy_id=updated.pharmacy_id,
+                version=updated.version,
+                title=updated.title,
+                category=updated.category,
+                responsible_role=updated.responsible_role,
+                content=updated.content,
+                change_summary=(data.get("change_summary") or f"Updated SOP to v{updated.version}").strip(),
+                changed_by=actor,
+            )
+        )
+        self.db.commit()
         self.audit.log_action(actor, "UPDATE_POLICY", "Policy", str(updated.id), f"Updated policy: {updated.title}", pharmacy_id=updated.pharmacy_id)
-        return {"id": str(updated.id), "title": updated.title}
+        return {"id": str(updated.id), "title": updated.title, "version": updated.version}
+
+    def list_policy_history(
+        self,
+        policy_id: str,
+        pharmacy_id: Optional[uuid.UUID] = None,
+    ) -> List[Dict[str, Any]]:
+        p = self.repo.get_by_id(uuid.UUID(policy_id))
+        if not p:
+            raise ValueError("Policy not found.")
+        if pharmacy_id is not None and p.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied: policy belongs to a different pharmacy.")
+
+        rows = (
+            self.db.query(PolicyVersionHistory)
+            .filter(PolicyVersionHistory.policy_id == p.id)
+            .order_by(PolicyVersionHistory.changed_at.desc())
+            .all()
+        )
+        if not rows:
+            # Backfill initial baseline snapshot if legacy policy pre-dated history tracking
+            rows = [
+                PolicyVersionHistory(
+                    policy_id=p.id,
+                    pharmacy_id=p.pharmacy_id,
+                    version=p.version,
+                    title=p.title,
+                    category=p.category,
+                    responsible_role=p.responsible_role,
+                    content=p.content,
+                    change_summary="Baseline active SOP version",
+                    changed_by="system",
+                    changed_at=p.updated_at or p.created_at,
+                )
+            ]
+        return [
+            {
+                "id": str(getattr(r, "id", p.id)),
+                "policy_id": str(p.id),
+                "version": r.version,
+                "title": r.title,
+                "category": r.category,
+                "responsible_role": r.responsible_role,
+                "content": r.content,
+                "change_summary": r.change_summary or "",
+                "changed_by": r.changed_by,
+                "changed_at": r.changed_at.strftime("%Y-%m-%d %H:%M") if r.changed_at else "",
+            }
+            for r in rows
+        ]
 
     def delete_policy(
         self,

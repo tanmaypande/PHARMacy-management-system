@@ -17,7 +17,7 @@ from app.models.purchase import Purchase, PurchaseItem
 from app.models.prescription import Prescription
 from app.models.store_setting import StoreSetting, PharmacySetting
 from app.models.tqm import TQMRecord
-from app.models.policy import Policy
+from app.models.policy import Policy, PolicyVersionHistory
 from app.models.pharmacy import (
     Pharmacy,
     Subscription,
@@ -62,6 +62,7 @@ __all__ = [
     "PharmacySetting",
     "TQMRecord",
     "Policy",
+    "PolicyVersionHistory",
     "Pharmacy",
     "Subscription",
     "PlatformFeeTransaction",

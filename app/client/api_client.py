@@ -1245,6 +1245,21 @@ class APIClient:
         res = self._session().post(url, json={"staff_response": staff_response}, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
+    def get_tqm_report(self, period: str = "weekly") -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/tqm/reports"
+        res = self._session().get(url, params={"period": period}, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def get_tqm_spc(self, metric: str = "refund_rate", days: int = 14) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/tqm/spc"
+        res = self._session().get(url, params={"metric": metric, "days": days}, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def get_policy_history(self, policy_id: str) -> List[Dict[str, Any]]:
+        url = f"{self.base_url}/api/v1/policies/{policy_id}/history"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
     def reconcile_delivery_cod(self, delivery_id: str) -> Dict[str, Any]:
         url = f"{self.base_url}/api/v1/deliveries/{delivery_id}/reconcile-cod"
         res = self._session().post(url, headers=self._headers(), timeout=self.timeout)
