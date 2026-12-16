@@ -44,22 +44,43 @@ class DeliveryVerifyOtpRequest(BaseModel):
 @router.get("")
 def list_deliveries(
     status_filter: Optional[str] = Query(None, alias="status"),
+    courier_id: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
     current_user: User = Depends(require_roles("super_admin", "owner", "pharmacist", "cashier", "delivery_personnel")),
     db: Session = Depends(get_db),
 ):
     p_id = resolve_tenant_pharmacy_id(current_user)
     c_id = current_user.id if normalize_role(current_user.role) == "delivery_personnel" else None
     svc = DeliveryService(db)
-    return svc.list_deliveries(pharmacy_id=p_id, courier_id=c_id, status=status_filter)
+    return svc.list_deliveries(
+        pharmacy_id=p_id,
+        courier_id=c_id,
+        status=status_filter,
+        filter_courier_id=courier_id,
+        date_from=date_from,
+        date_to=date_to,
+    )
 
 
 @router.get("/couriers")
 def list_couriers(
+    include_inactive: bool = False,
     current_user: User = Depends(require_roles("super_admin", "owner", "pharmacist", "cashier", "delivery_personnel")),
     db: Session = Depends(get_db),
 ):
     p_id = resolve_tenant_pharmacy_id(current_user)
-    return DeliveryService(db).list_couriers(pharmacy_id=p_id)
+    return DeliveryService(db).list_couriers(pharmacy_id=p_id, include_inactive=include_inactive)
+
+
+@router.get("/reports/summary")
+def get_delivery_report_summary(
+    current_user: User = Depends(require_roles("super_admin", "owner", "pharmacist", "cashier", "delivery_personnel")),
+    db: Session = Depends(get_db),
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    c_id = current_user.id if normalize_role(current_user.role) == "delivery_personnel" else None
+    return DeliveryService(db).get_delivery_report(pharmacy_id=p_id, courier_id=c_id)
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)

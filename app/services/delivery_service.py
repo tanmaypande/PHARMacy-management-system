@@ -16,7 +16,8 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy.orm import Session
+from sqlalchemy import func
+from sqlalchemy.orm import Session, selectinload
 
 from app.core.permissions import normalize_role
 from app.core.security import hash_password, verify_password
@@ -36,15 +37,17 @@ DELIVERY_STATUSES = [
     "Out for Delivery",
     "Delivered",
     "Failed",
+    "Cancelled",
     "Returned",
 ]
 
 ALLOWED_TRANSITIONS = {
-    "Packed": {"Assigned", "Dispatched", "Failed", "Returned"},
-    "Assigned": {"Dispatched", "Out for Delivery", "Failed", "Returned"},
-    "Dispatched": {"Out for Delivery", "Failed", "Returned"},
-    "Out for Delivery": {"Delivered", "Failed", "Returned"},
-    "Failed": {"Assigned", "Out for Delivery", "Returned"},
+    "Packed": {"Assigned", "Dispatched", "Failed", "Cancelled", "Returned"},
+    "Assigned": {"Packed", "Assigned", "Dispatched", "Out for Delivery", "Failed", "Cancelled", "Returned"},
+    "Dispatched": {"Out for Delivery", "Assigned", "Failed", "Cancelled", "Returned"},
+    "Out for Delivery": {"Delivered", "Assigned", "Failed", "Cancelled", "Returned"},
+    "Failed": {"Packed", "Assigned", "Out for Delivery", "Cancelled", "Returned"},
+    "Cancelled": {"Packed", "Assigned"},
     "Delivered": set(),
     "Returned": set(),
 }
@@ -83,18 +86,27 @@ class DeliveryService:
             )
         )
 
-    def _serialize(self, d: Delivery, include_events: bool = True) -> Dict[str, Any]:
-        courier = self.db.get(User, d.courier_id) if d.courier_id else None
-        sale = self.db.get(Sale, d.sale_id)
+    def _serialize(
+        self,
+        d: Delivery,
+        include_events: bool = True,
+        courier_map: Optional[Dict[Any, User]] = None,
+        sale_map: Optional[Dict[Any, Sale]] = None,
+    ) -> Dict[str, Any]:
+        courier = courier_map.get(d.courier_id) if (courier_map and d.courier_id) else (self.db.get(User, d.courier_id) if d.courier_id else None)
+        sale = sale_map.get(d.sale_id) if sale_map else self.db.get(Sale, d.sale_id)
         payload = {
             "id": str(d.id),
             "pharmacy_id": str(d.pharmacy_id),
             "sale_id": str(d.sale_id),
             "invoice_number": sale.invoice_number if sale else "",
+            "order_amount": float(sale.total_amount or 0) if sale else 0.0,
+            "payment_status": sale.payment_status if sale else ("Paid" if d.payment_mode == "Prepaid" else "Pending"),
             "customer_id": str(d.customer_id) if d.customer_id else None,
             "courier_id": str(d.courier_id) if d.courier_id else None,
             "courier_name": courier.full_name if courier else "Unassigned",
             "courier_username": courier.username if courier else "",
+            "courier_phone": (courier.phone or "") if courier else "",
             "tracking_number": d.tracking_number,
             "status": d.status,
             "recipient_name": d.recipient_name,
@@ -119,6 +131,7 @@ class DeliveryService:
             "delivered_at": d.delivered_at.isoformat() if d.delivered_at else None,
             "failed_at": d.failed_at.isoformat() if d.failed_at else None,
             "returned_at": d.returned_at.isoformat() if d.returned_at else None,
+            "delivery_date": d.created_at.strftime("%Y-%m-%d") if d.created_at else "",
             "created_at": d.created_at.strftime("%Y-%m-%d %H:%M") if d.created_at else "",
         }
         if include_events:
@@ -134,19 +147,51 @@ class DeliveryService:
             ]
         return payload
 
-    def list_couriers(self, pharmacy_id: Optional[uuid.UUID] = None) -> List[Dict[str, Any]]:
-        q = self.db.query(User).filter(User.role == "delivery_personnel", User.is_active == True)
+    def list_couriers(self, pharmacy_id: Optional[uuid.UUID] = None, include_inactive: bool = False) -> List[Dict[str, Any]]:
+        q = self.db.query(User).filter(User.role == "delivery_personnel")
+        if not include_inactive:
+            q = q.filter(User.is_active == True)
         if pharmacy_id is not None:
             q = q.filter(User.pharmacy_id == pharmacy_id)
-        return [
-            {
-                "id": str(u.id),
-                "username": u.username,
-                "full_name": u.full_name,
-                "phone": u.phone or "",
-            }
-            for u in q.order_by(User.full_name.asc()).all()
-        ]
+        couriers = q.order_by(User.full_name.asc()).all()
+        if not couriers:
+            return []
+
+        courier_ids = [u.id for u in couriers]
+        agg_q = (
+            self.db.query(Delivery.courier_id, Delivery.status, func.count(Delivery.id))
+            .filter(Delivery.courier_id.in_(courier_ids))
+            .group_by(Delivery.courier_id, Delivery.status)
+        )
+        counts_map: Dict[uuid.UUID, Dict[str, int]] = {}
+        for cid, st, cnt in agg_q.all():
+            bucket = counts_map.setdefault(cid, {})
+            bucket[st] = int(cnt or 0)
+
+        out = []
+        for u in couriers:
+            st_map = counts_map.get(u.id, {})
+            assigned = st_map.get("Assigned", 0) + st_map.get("Dispatched", 0)
+            out_dlv = st_map.get("Out for Delivery", 0)
+            delivered = st_map.get("Delivered", 0)
+            failed = st_map.get("Failed", 0) + st_map.get("Cancelled", 0) + st_map.get("Returned", 0)
+            total = sum(st_map.values())
+            out.append(
+                {
+                    "id": str(u.id),
+                    "username": u.username,
+                    "full_name": u.full_name,
+                    "email": u.email or "",
+                    "phone": u.phone or "",
+                    "is_active": bool(u.is_active),
+                    "assigned_count": assigned,
+                    "out_for_delivery_count": out_dlv,
+                    "delivered_count": delivered,
+                    "failed_count": failed,
+                    "total_deliveries": total,
+                }
+            )
+        return out
 
     def list_deliveries(
         self,
@@ -154,16 +199,102 @@ class DeliveryService:
         pharmacy_id: Optional[uuid.UUID] = None,
         courier_id: Optional[uuid.UUID] = None,
         status: Optional[str] = None,
+        filter_courier_id: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
+        q = self.db.query(Delivery).options(selectinload(Delivery.events))
+        if pharmacy_id is not None:
+            q = q.filter(Delivery.pharmacy_id == pharmacy_id)
+        if courier_id is not None:
+            q = q.filter(Delivery.courier_id == courier_id)
+        elif filter_courier_id:
+            q = q.filter(Delivery.courier_id == uuid.UUID(str(filter_courier_id)))
+
+        if status and status != "All":
+            st_norm = status.strip()
+            if st_norm in ("Pending", "Pending Dispatch"):
+                q = q.filter(Delivery.status == "Packed")
+            elif st_norm in ("Failed / Cancelled", "Failed/Cancelled"):
+                q = q.filter(Delivery.status.in_(["Failed", "Cancelled", "Returned"]))
+            else:
+                q = q.filter(Delivery.status == st_norm)
+
+        if date_from:
+            try:
+                dt_from = datetime.strptime(date_from.strip(), "%Y-%m-%d").replace(tzinfo=timezone.utc)
+                q = q.filter(Delivery.created_at >= dt_from)
+            except ValueError:
+                pass
+        if date_to:
+            try:
+                dt_to = datetime.strptime(date_to.strip(), "%Y-%m-%d").replace(hour=23, minute=59, second=59, tzinfo=timezone.utc)
+                q = q.filter(Delivery.created_at <= dt_to)
+            except ValueError:
+                pass
+
+        rows = q.order_by(Delivery.created_at.desc()).all()
+        if not rows:
+            return []
+
+        sale_ids = {r.sale_id for r in rows if r.sale_id}
+        c_ids = {r.courier_id for r in rows if r.courier_id}
+        sale_map = {s.id: s for s in self.db.query(Sale).filter(Sale.id.in_(sale_ids)).all()} if sale_ids else {}
+        courier_map = {u.id: u for u in self.db.query(User).filter(User.id.in_(c_ids)).all()} if c_ids else {}
+        return [self._serialize(d, include_events=True, courier_map=courier_map, sale_map=sale_map) for d in rows]
+
+    def get_delivery_report(
+        self,
+        *,
+        pharmacy_id: Optional[uuid.UUID] = None,
+        courier_id: Optional[uuid.UUID] = None,
+    ) -> Dict[str, Any]:
         q = self.db.query(Delivery)
         if pharmacy_id is not None:
             q = q.filter(Delivery.pharmacy_id == pharmacy_id)
         if courier_id is not None:
             q = q.filter(Delivery.courier_id == courier_id)
-        if status and status != "All":
-            q = q.filter(Delivery.status == status)
-        rows = q.order_by(Delivery.created_at.desc()).all()
-        return [self._serialize(d, include_events=True) for d in rows]
+        rows = q.all()
+
+        total = len(rows)
+        pending = sum(1 for r in rows if r.status == "Packed")
+        assigned = sum(1 for r in rows if r.status in ("Assigned", "Dispatched"))
+        out_dlv = sum(1 for r in rows if r.status == "Out for Delivery")
+        delivered = sum(1 for r in rows if r.status == "Delivered")
+        failed = sum(1 for r in rows if r.status == "Failed")
+        cancelled = sum(1 for r in rows if r.status == "Cancelled")
+        returned = sum(1 for r in rows if r.status == "Returned")
+        cold_chain = sum(1 for r in rows if r.requires_cold_chain)
+        cod_collected = round(sum(float(r.cod_collected_amount or 0) for r in rows), 2)
+        cod_pending = round(
+            sum(float(r.cod_amount or 0) for r in rows if r.payment_mode == "COD" and not r.cod_reconciled),
+            2,
+        )
+        terminal = delivered + failed + cancelled + returned
+        fulfillment_pct = round((delivered / terminal) * 100.0, 1) if terminal > 0 else 0.0
+
+        couriers = self.list_couriers(pharmacy_id=pharmacy_id, include_inactive=True)
+        if courier_id is not None:
+            couriers = [c for c in couriers if c["id"] == str(courier_id)]
+        for c in couriers:
+            c_term = c["delivered_count"] + c["failed_count"]
+            c["success_rate_pct"] = round((c["delivered_count"] / c_term) * 100.0, 1) if c_term > 0 else 0.0
+
+        return {
+            "total_deliveries": total,
+            "pending_count": pending,
+            "assigned_count": assigned,
+            "out_for_delivery_count": out_dlv,
+            "delivered_count": delivered,
+            "failed_count": failed,
+            "cancelled_count": cancelled,
+            "returned_count": returned,
+            "cold_chain_count": cold_chain,
+            "cod_collected_total": cod_collected,
+            "cod_pending_recon": cod_pending,
+            "fulfillment_rate_pct": fulfillment_pct,
+            "courier_performance": couriers,
+        }
 
     def get_delivery(
         self,
@@ -387,10 +518,13 @@ class DeliveryService:
             else:
                 d.out_for_delivery_at = now
 
-        if target == "Failed":
+        if target in ("Packed", "Assigned"):
+            d.failed_at = None
+
+        if target in ("Failed", "Cancelled"):
             reason_txt = (failure_reason or notes or "").strip()
             if len(reason_txt) < 4:
-                raise ValueError("Failure reason is required when marking delivery as Failed.")
+                raise ValueError(f"{target} reason is required (min 4 characters).")
             d.failure_reason = reason_txt
             d.failed_at = now
 
@@ -425,7 +559,7 @@ class DeliveryService:
             d.pharmacy_id,
             f"Delivery {target}: {d.tracking_number}",
             f"Order for {d.recipient_name} is now {target}.",
-            level="warning" if target in ("Failed", "Returned") else "info",
+            level="warning" if target in ("Failed", "Cancelled", "Returned") else "info",
         )
         self.db.commit()
         self.db.refresh(d)

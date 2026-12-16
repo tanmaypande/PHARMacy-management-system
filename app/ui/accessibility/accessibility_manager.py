@@ -26,12 +26,14 @@ class AccessibilityManager:
     def _init_manager(self):
         self.listeners: List[Callable[..., None]] = []
         self._font_cache: Dict[tuple, ctk.CTkFont] = {}
+        self._color_theme_initialized = False
         self.config: Dict[str, Any] = {
             "appearance_mode": "light",     # light by default, dark, high-contrast
             "font_scale": 1.0,              # 1.0 (normal), 1.15 (large), 1.3 (extra large)
             "high_contrast": False,
             "large_buttons": True,
-            "reduced_motion": True
+            "reduced_motion": True,
+            "sidebar_collapsed": False,
         }
         self.load_config()
 
@@ -54,19 +56,31 @@ class AccessibilityManager:
 
     def _apply_ctk_mode(self):
         mode = self.config.get("appearance_mode", "light")
-        if mode == "high-contrast":
-            ctk.set_appearance_mode("dark")
+        target = "dark" if mode == "high-contrast" else mode
+        if ctk.get_appearance_mode().lower() != target.lower():
+            ctk.set_appearance_mode(target)
+        if not getattr(self, "_color_theme_initialized", False):
             ctk.set_default_color_theme("blue")
-        else:
-            ctk.set_appearance_mode(mode)
-            ctk.set_default_color_theme("blue")
+            self._color_theme_initialized = True
 
     def set_appearance_mode(self, mode: str):
+        if mode == self.config.get("appearance_mode"):
+            return
         self.config["appearance_mode"] = mode
         self.config["high_contrast"] = (mode == "high-contrast")
         self._apply_ctk_mode()
         self.save_config()
         self.notify_listeners("theme")
+
+    def is_sidebar_collapsed(self) -> bool:
+        return bool(self.config.get("sidebar_collapsed", False))
+
+    def set_sidebar_collapsed(self, collapsed: bool):
+        val = bool(collapsed)
+        if bool(self.config.get("sidebar_collapsed", False)) == val:
+            return
+        self.config["sidebar_collapsed"] = val
+        self.save_config()
 
     def toggle_mode(self):
         current = self.config.get("appearance_mode", "light")

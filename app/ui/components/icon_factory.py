@@ -21,7 +21,7 @@ def _draw_lucide_glyph(name: str, color: str, scale: int = 36) -> Image.Image:
     q = s * 0.82
     m = s * 0.50
 
-    if name in ("dashboard", "layout"):
+    if name in ("dashboard", "layout", "deliveries_all"):
         d.rounded_rectangle([p, p, m - 2, m - 2], radius=3, outline=color, width=w)
         d.rounded_rectangle([m + 2, p, q, s * 0.38], radius=3, outline=color, width=w)
         d.rounded_rectangle([m + 2, s * 0.48, q, q], radius=3, outline=color, width=w)
@@ -40,16 +40,16 @@ def _draw_lucide_glyph(name: str, color: str, scale: int = 36) -> Image.Image:
         d.polygon([(m, p), (q, s * 0.38), (m, s * 0.56), (p, s * 0.38)], outline=color, width=w)
         d.line([(p, s * 0.54), (m, s * 0.70), (q, s * 0.54)], fill=color, width=w)
         d.line([(p, s * 0.68), (m, q), (q, s * 0.68)], fill=color, width=w)
-    elif name in ("package", "inventory", "inventory_manager"):
+    elif name in ("package", "inventory", "inventory_manager", "deliveries_pending"):
         d.polygon([(m, p), (q, s * 0.34), (q, s * 0.68), (m, q), (p, s * 0.68), (p, s * 0.34)], outline=color, width=w)
         d.line([(p, s * 0.34), (m, s * 0.50), (q, s * 0.34)], fill=color, width=w)
         d.line([(m, s * 0.50), (m, q)], fill=color, width=w)
-    elif name in ("truck", "suppliers", "supplier"):
+    elif name in ("truck", "suppliers", "supplier", "deliveries", "delivery_personnel", "deliveries_out"):
         d.rounded_rectangle([p, s * 0.28, s * 0.64, s * 0.68], radius=2, outline=color, width=w)
         d.polygon([(s * 0.64, s * 0.38), (s * 0.78, s * 0.38), (s * 0.84, s * 0.52), (s * 0.84, s * 0.68), (s * 0.64, s * 0.68)], outline=color, width=w)
         d.ellipse([s * 0.26, s * 0.66, s * 0.42, s * 0.82], outline=color, width=w)
         d.ellipse([s * 0.66, s * 0.66, s * 0.82, s * 0.82], outline=color, width=w)
-    elif name in ("users", "customers", "customer"):
+    elif name in ("users", "customers", "customer", "deliveries_personnel"):
         d.ellipse([s * 0.28, p, s * 0.56, s * 0.46], outline=color, width=w)
         d.arc([p, s * 0.52, s * 0.66, s * 0.92], start=180, end=360, fill=color, width=w)
         d.ellipse([s * 0.58, s * 0.24, s * 0.78, s * 0.44], outline=color, width=w)
@@ -66,15 +66,15 @@ def _draw_lucide_glyph(name: str, color: str, scale: int = 36) -> Image.Image:
         d.line([(s * 0.16, s * 0.24), (s * 0.28, s * 0.24), (s * 0.36, s * 0.62), (s * 0.76, s * 0.62), (s * 0.82, s * 0.34), (s * 0.32, s * 0.34)], fill=color, width=w)
         d.ellipse([s * 0.36, s * 0.70, s * 0.48, s * 0.82], outline=color, width=w)
         d.ellipse([s * 0.64, s * 0.70, s * 0.76, s * 0.82], outline=color, width=w)
-    elif name in ("clipboard", "prescriptions", "pharmacist", "my_prescriptions"):
+    elif name in ("clipboard", "prescriptions", "pharmacist", "my_prescriptions", "deliveries_assigned"):
         d.rounded_rectangle([s * 0.24, s * 0.22, s * 0.76, q], radius=3, outline=color, width=w)
         d.rounded_rectangle([s * 0.38, p * 0.8, s * 0.62, s * 0.28], radius=2, outline=color, width=w)
         d.line([(s * 0.36, s * 0.46), (s * 0.64, s * 0.46)], fill=color, width=w)
         d.line([(s * 0.36, s * 0.62), (s * 0.56, s * 0.62)], fill=color, width=w)
-    elif name in ("chart", "reports", "stock_reports"):
+    elif name in ("chart", "reports", "stock_reports", "delivery_reports"):
         d.line([(p, p), (p, q), (q, q)], fill=color, width=w)
         d.line([(s * 0.30, s * 0.66), (s * 0.46, s * 0.46), (s * 0.60, s * 0.56), (s * 0.78, s * 0.28)], fill=color, width=w)
-    elif name in ("shield", "tqm", "super_admin"):
+    elif name in ("shield", "tqm", "super_admin", "deliveries_completed"):
         d.polygon([(m, p), (s * 0.78, s * 0.28), (s * 0.74, s * 0.62), (m, q), (s * 0.26, s * 0.62), (s * 0.22, s * 0.28)], outline=color, width=w)
         d.line([(s * 0.38, s * 0.50), (s * 0.47, s * 0.59), (s * 0.64, s * 0.40)], fill=color, width=w)
     elif name in ("book", "policies", "audit_logs", "licenses"):
@@ -105,7 +105,7 @@ def _draw_lucide_glyph(name: str, color: str, scale: int = 36) -> Image.Image:
     elif name in ("dollar",):
         d.line([(m, p), (m, q)], fill=color, width=w)
         d.rounded_rectangle([s * 0.30, s * 0.30, s * 0.70, s * 0.70], radius=5, outline=color, width=w)
-    elif name in ("alert",):
+    elif name in ("alert", "deliveries_failed"):
         d.polygon([(m, p), (q, q), (p, q)], outline=color, width=w)
         d.line([(m, s * 0.40), (m, s * 0.58)], fill=color, width=w)
         d.point((m, s * 0.70), fill=color)

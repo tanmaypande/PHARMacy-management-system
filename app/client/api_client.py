@@ -1003,15 +1003,34 @@ class APIClient:
         return self._handle_response(res)
 
     # ================= 8. Outbound Patient Delivery =================
-    def list_deliveries(self, status: Optional[str] = None) -> List[Dict[str, Any]]:
+    def list_deliveries(
+        self,
+        status: Optional[str] = None,
+        courier_id: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
         url = f"{self.base_url}/api/v1/deliveries"
+        params = {}
         if status and status != "All":
-            url += f"?status={requests.utils.quote(status)}"
-        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+            params["status"] = status
+        if courier_id:
+            params["courier_id"] = courier_id
+        if date_from:
+            params["date_from"] = date_from
+        if date_to:
+            params["date_to"] = date_to
+        res = self._session().get(url, params=params, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
-    def list_delivery_couriers(self) -> List[Dict[str, Any]]:
+    def list_delivery_couriers(self, include_inactive: bool = False) -> List[Dict[str, Any]]:
         url = f"{self.base_url}/api/v1/deliveries/couriers"
+        params = {"include_inactive": "true"} if include_inactive else {}
+        res = self._session().get(url, params=params, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def get_delivery_report(self) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/deliveries/reports/summary"
         res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
@@ -1071,6 +1090,11 @@ class APIClient:
             headers=self._headers(),
             timeout=self.timeout,
         )
+        return self._handle_response(res)
+
+    def regenerate_delivery_otp(self, delivery_id: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/deliveries/{delivery_id}/regenerate-otp"
+        res = self._session().post(url, json={}, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
     def reconcile_delivery_cod(self, delivery_id: str) -> Dict[str, Any]:
@@ -1258,11 +1282,6 @@ class APIClient:
     def get_policy_history(self, policy_id: str) -> List[Dict[str, Any]]:
         url = f"{self.base_url}/api/v1/policies/{policy_id}/history"
         res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
-        return self._handle_response(res)
-
-    def reconcile_delivery_cod(self, delivery_id: str) -> Dict[str, Any]:
-        url = f"{self.base_url}/api/v1/deliveries/{delivery_id}/reconcile-cod"
-        res = self._session().post(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
 

@@ -480,4 +480,89 @@ def test_owner_creates_and_uses_delivery_person(delivery_env):
 
     r_list = new_courier_client.get("/api/v1/deliveries")
     assert r_list.status_code == 200
-    assert any(d["id"] == dlv["id"] for d in r_list.json())
+    dlv_entry = next(d for d in r_list.json() if d["id"] == dlv["id"])
+    assert dlv_entry["order_amount"] == pytest.approx(float(r_sale.json()["total_amount"]), rel=1e-3)
+    assert dlv_entry["payment_status"] == "Paid"
+    assert dlv_entry["courier_phone"] == "9876543218"
+
+
+def test_delivery_cancel_reschedule_workloads_and_reports(delivery_env):
+    """Verify Cancelled/Reschedule workflows, date/status filters, courier workloads & live Delivery Report."""
+    owner_client = make_authed_client(app, "owner", "owner123")
+
+    r_sale = owner_client.post(
+        "/api/v1/sales",
+        json={
+            "customer_id": delivery_env["customer_id"],
+            "customer_name": delivery_env["customer_name"],
+            "customer_phone": delivery_env["customer_phone"],
+            "payment_method": "Cash",
+            "items": [{"batch_id": delivery_env["normal_batch_id"], "quantity": 1}],
+        },
+    )
+    assert r_sale.status_code == 201
+    sale_id = r_sale.json()["id"]
+
+    r_dlv = owner_client.post(
+        "/api/v1/deliveries",
+        json={
+            "sale_id": sale_id,
+            "delivery_address": "55 FC Road, Pune",
+            "payment_mode": "Prepaid",
+        },
+    )
+    assert r_dlv.status_code == 201
+    dlv_id = r_dlv.json()["id"]
+
+    # Status='Pending' alias returns Packed order
+    r_pend = owner_client.get("/api/v1/deliveries?status=Pending")
+    assert r_pend.status_code == 200
+    assert any(d["id"] == dlv_id and d["status"] == "Packed" for d in r_pend.json())
+
+    # Cancel -> Reschedule (Assigned)
+    r_cancel = owner_client.post(
+        f"/api/v1/deliveries/{dlv_id}/status",
+        json={"status": "Cancelled", "failure_reason": "Patient requested evening reschedule"},
+    )
+    assert r_cancel.status_code == 200, r_cancel.text
+    assert r_cancel.json()["status"] == "Cancelled"
+
+    r_fc = owner_client.get("/api/v1/deliveries", params={"status": "Failed / Cancelled"})
+    assert r_fc.status_code == 200
+    assert any(d["id"] == dlv_id for d in r_fc.json())
+
+    # Reschedule back to Assigned and assign courier
+    assert (
+        owner_client.post(
+            f"/api/v1/deliveries/{dlv_id}/status",
+            json={"status": "Assigned", "notes": "Rescheduled for 6 PM slot"},
+        ).status_code
+        == 200
+    )
+    assert (
+        owner_client.post(
+            f"/api/v1/deliveries/{dlv_id}/assign",
+            json={"courier_id": delivery_env["courier_id"]},
+        ).status_code
+        == 200
+    )
+
+    # Couriers endpoint includes real workload metrics & date filters work
+    today_iso = date.today().isoformat()
+    r_today = owner_client.get("/api/v1/deliveries", params={"date_from": today_iso, "date_to": today_iso})
+    assert r_today.status_code == 200
+    assert any(d["id"] == dlv_id for d in r_today.json())
+
+    r_couriers = owner_client.get("/api/v1/deliveries/couriers", params={"include_inactive": "true"})
+    assert r_couriers.status_code == 200
+    c_row = next(c for c in r_couriers.json() if c["id"] == delivery_env["courier_id"])
+    assert "assigned_count" in c_row and c_row["assigned_count"] >= 1
+    assert "total_deliveries" in c_row and c_row["total_deliveries"] >= 1
+
+    # Live Delivery Report endpoint returns DB-aggregated totals
+    r_rep = owner_client.get("/api/v1/deliveries/reports/summary")
+    assert r_rep.status_code == 200, r_rep.text
+    rep = r_rep.json()
+    assert rep["total_deliveries"] >= 1
+    assert isinstance(rep["courier_performance"], list)
+    assert any(c["id"] == delivery_env["courier_id"] for c in rep["courier_performance"])

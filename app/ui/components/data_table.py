@@ -365,7 +365,7 @@ class DataTable(ctk.CTkFrame):
 
         for row_idx, row_data in enumerate(page_rows):
             base_bg = Theme.BG_ROW_ALT if (row_idx % 2 == 1) else "transparent"
-            row_frame = ctk.CTkFrame(self.body_scroll, fg_color=base_bg, corner_radius=6, height=38)
+            row_frame = ctk.CTkFrame(self.body_scroll, fg_color=base_bg, corner_radius=0, height=36)
             row_frame.pack(fill="x", pady=1)
 
             if self.on_row_select:

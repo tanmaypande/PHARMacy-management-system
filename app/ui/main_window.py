@@ -151,8 +151,14 @@ class MainWindow(ctk.CTk):
             ("settings", "⚙", "Settings", "System Settings", "System preferences"),
         ],
         "delivery_personnel": [
-            ("delivery_personnel", "🚚", "My Deliveries", "Delivery Courier Console", "Assigned home deliveries, cold-chain checks & 4-digit OTP handover"),
-            ("settings", "⚙", "Settings", "System Settings", "System preferences"),
+            ("delivery_personnel", "🛵", "Delivery Dashboard", "Delivery Dashboard", "Overview metrics, active dispatch queues & COD summary"),
+            ("deliveries_all", "📋", "All Deliveries", "All My Deliveries", "Search and filter all assigned patient shipments"),
+            ("deliveries_assigned", "📦", "Assigned", "Assigned Deliveries", "Orders assigned for pickup and dispatch"),
+            ("deliveries_out", "🚚", "Out for Delivery", "Out for Delivery", "Active doorstep routes awaiting 4-digit customer OTP"),
+            ("deliveries_completed", "✅", "Completed", "Completed Deliveries", "OTP-verified customer handovers & COD settlements"),
+            ("deliveries_failed", "⚠️", "Failed / Cancelled", "Failed & Cancelled", "Failed attempts, cancellations & quarantined returns"),
+            ("delivery_reports", "📈", "Delivery Reports", "Delivery Reports", "Personal delivery success rate & COD collection summary"),
+            ("settings", "⚙", "Delivery Settings", "Delivery & App Settings", "Preferences, theme controls & delivery SOPs"),
         ],
     }
 
@@ -170,14 +176,17 @@ class MainWindow(ctk.CTk):
         self.current_view_key = "dashboard"
         self.current_view_widget = None
         self._monitor_running = True
-        self.is_sidebar_collapsed = False
+        self.is_sidebar_collapsed = False if os.environ.get("PYTEST_CURRENT_TEST") else accessibility_manager.is_sidebar_collapsed()
 
         self.nav_buttons: Dict[str, ctk.CTkButton] = {}
         self.section_headers: List[ctk.CTkLabel] = []
         self._nav_tooltips: List[Tooltip] = []
+        self._nav_meta: Dict[str, tuple] = {}
+        self._active_nav_key: Optional[str] = None
         self._view_cache: Dict[str, ctk.CTkFrame] = {}
         self._auto_collapsed = False
         self._resize_after_id = None
+        self._last_resize_w = 0
 
         # Default navigation specification
         self.nav_items = list(self.ROLE_NAV_CONFIGS["owner"])
@@ -210,6 +219,12 @@ class MainWindow(ctk.CTk):
         "supplier": "OVERVIEW",
         "customer": "OVERVIEW",
         "delivery_personnel": "OVERVIEW",
+        "deliveries_all": "DELIVERY QUEUES",
+        "deliveries_assigned": "DELIVERY QUEUES",
+        "deliveries_out": "DELIVERY QUEUES",
+        "deliveries_completed": "DELIVERY QUEUES",
+        "deliveries_failed": "DELIVERY QUEUES",
+        "delivery_reports": "ANALYTICS & QUALITY",
         "pharmacies": "PLATFORM",
         "licenses": "PLATFORM",
         "audit_logs": "GOVERNANCE",
@@ -385,6 +400,8 @@ class MainWindow(ctk.CTk):
 
         self._nav_row_counter = 0
         self._rebuild_nav_buttons()
+        if self.is_sidebar_collapsed:
+            self._apply_sidebar_dock_state()
 
         # ================= 2. Main Right Container =================
         self.right_container = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
@@ -429,6 +446,8 @@ class MainWindow(ctk.CTk):
         self.nav_buttons.clear()
         self.section_headers.clear()
         self._nav_tooltips.clear()
+        self._nav_meta.clear()
+        self._active_nav_key = None
         self._nav_row_counter = 0
 
         accent = accessibility_manager.get_accent_color()
@@ -479,7 +498,63 @@ class MainWindow(ctk.CTk):
             tip = Tooltip(btn, label, enabled_fn=lambda: self.is_sidebar_collapsed)
             self._nav_tooltips.append(tip)
             self.nav_buttons[key] = btn
+            self._nav_meta[key] = (icon, label)
             self._nav_row_counter += 1
+
+    def _apply_sidebar_mode_in_place(self):
+        """Collapse/expand existing sidebar buttons & section headers in-place without destroying widgets."""
+        for hdr in self.section_headers:
+            try:
+                if self.is_sidebar_collapsed:
+                    hdr.grid_remove()
+                else:
+                    hdr.grid()
+            except Exception:
+                pass
+
+        for key, btn in self.nav_buttons.items():
+            icon, label = self._nav_meta.get(key, ("•", key))
+            has_img = btn.cget("image") is not None
+            btn_text = "" if (self.is_sidebar_collapsed and has_img) else (icon if self.is_sidebar_collapsed else f"  {label}" if has_img else f"  {icon}   {label}")
+            btn.configure(
+                text=btn_text,
+                compound="center" if self.is_sidebar_collapsed else "left",
+                anchor="center" if self.is_sidebar_collapsed else "w",
+            )
+            btn.grid_configure(padx=2 if self.is_sidebar_collapsed else 4)
+
+    def _update_nav_highlights(self, force_all: bool = False):
+        """Update active sidebar button highlight in O(1) (only previous & current buttons unless force_all)."""
+        accent = accessibility_manager.get_accent_color()
+        target_keys = list(self.nav_buttons.keys()) if force_all else [
+            k for k in {self._active_nav_key, self.current_view_key} if k in self.nav_buttons
+        ]
+        for k in target_keys:
+            btn = self.nav_buttons[k]
+            is_act = (k == self.current_view_key)
+            img = get_lucide_icon(
+                k,
+                "#FFFFFF" if is_act else "#64748B",
+                "#FFFFFF" if is_act else "#94A3B8",
+                size=16,
+            )
+            if is_act:
+                btn.configure(
+                    fg_color=accent,
+                    hover_color=Theme.PRIMARY_HOVER,
+                    text_color="#FFFFFF" if accent != "#FACC15" else "#000000",
+                    image=img,
+                    font=accessibility_manager.get_font(12, weight="bold"),
+                )
+            else:
+                btn.configure(
+                    fg_color="transparent",
+                    hover_color=Theme.SECONDARY_HOVER,
+                    text_color=Theme.TEXT_NAV_INACTIVE,
+                    image=img,
+                    font=accessibility_manager.get_font(12, weight="normal"),
+                )
+        self._active_nav_key = self.current_view_key
 
     def _configure_quick_actions(self, role: str):
         qa: Dict[str, Any] = {}
@@ -524,6 +599,12 @@ class MainWindow(ctk.CTk):
                 "📋 My Prescriptions": lambda: self.navigate("my_prescriptions"),
                 "🛍️ My Orders & Bills": lambda: self.navigate("my_orders"),
                 "🪪 Update My Profile": lambda: self.navigate("my_profile"),
+            }
+        elif role == "delivery_personnel":
+            qa = {
+                "🚚 Out for Delivery": lambda: self.navigate("deliveries_out"),
+                "✅ Completed Deliveries": lambda: self.navigate("deliveries_completed"),
+                "📈 Delivery Reports": lambda: self.navigate("delivery_reports"),
             }
         self.top_header.set_quick_actions(qa)
 
@@ -615,11 +696,7 @@ class MainWindow(ctk.CTk):
         )
         self.current_view_widget.grid(row=0, column=0, sticky="nsew")
 
-    def toggle_sidebar(self, force_state: Optional[bool] = None):
-        target = (not self.is_sidebar_collapsed) if force_state is None else force_state
-        if target == self.is_sidebar_collapsed and force_state is not None:
-            return
-        self.is_sidebar_collapsed = target
+    def _apply_sidebar_dock_state(self):
         new_width = 68 if self.is_sidebar_collapsed else 240
         self.grid_columnconfigure(0, weight=0, minsize=new_width)
         self.sidebar.configure(width=new_width)
@@ -647,33 +724,60 @@ class MainWindow(ctk.CTk):
             self.lbl_sidebar_status.pack_configure(anchor="w", padx=10, pady=(2, 0))
             self.lbl_sidebar_db.pack(anchor="w", padx=10, pady=(0, 6))
 
+    def toggle_sidebar(self, force_state: Optional[bool] = None, *, persist: bool = True):
+        target = (not self.is_sidebar_collapsed) if force_state is None else force_state
+        if target == self.is_sidebar_collapsed and force_state is not None:
+            return
+        self.is_sidebar_collapsed = target
+        if persist and not self._auto_collapsed:
+            accessibility_manager.set_sidebar_collapsed(target)
+
+        new_width = 68 if self.is_sidebar_collapsed else 240
+        self._apply_sidebar_dock_state()
+
         self._sync_theme_controls()
         self._update_sidebar_health_display()
-        self._rebuild_nav_buttons()
+        self._apply_sidebar_mode_in_place()
 
         if hasattr(self.top_header, "update_sidebar_button"):
             self.top_header.update_sidebar_button(self.is_sidebar_collapsed)
 
+        if hasattr(self.current_view_widget, "on_viewport_resize"):
+            try:
+                cur_w = self.winfo_width() or 1240
+                self.current_view_widget.on_viewport_resize(cur_w - new_width)
+            except Exception:
+                pass
+
     def _on_window_resize(self, event):
         if event.widget is not self or not self.current_user:
+            return
+        try:
+            if self.state() == "iconic":
+                return
+        except Exception:
+            pass
+        w = int(getattr(event, "width", 0) or 0)
+        if w <= 100 or abs(w - self._last_resize_w) < 6:
             return
         if self._resize_after_id:
             try:
                 self.after_cancel(self._resize_after_id)
             except Exception:
                 pass
-        w = event.width
-        self._resize_after_id = self.after(140, lambda width=w: self._apply_responsive_shell(width))
+        self._resize_after_id = self.after(40, lambda width=w: self._apply_responsive_shell(width))
 
     def _apply_responsive_shell(self, width: int):
+        self._resize_after_id = None
         if width <= 100:
             return
+        self._last_resize_w = width
         if width < 1040 and not self.is_sidebar_collapsed:
             self._auto_collapsed = True
-            self.toggle_sidebar(force_state=True)
+            self.toggle_sidebar(force_state=True, persist=False)
         elif width >= 1180 and self._auto_collapsed and self.is_sidebar_collapsed:
             self._auto_collapsed = False
-            self.toggle_sidebar(force_state=False)
+            self.toggle_sidebar(force_state=False, persist=False)
         if hasattr(self.current_view_widget, "on_viewport_resize"):
             try:
                 self.current_view_widget.on_viewport_resize(width - (68 if self.is_sidebar_collapsed else 240))
@@ -681,36 +785,8 @@ class MainWindow(ctk.CTk):
                 pass
 
     def _bind_keyboard_shortcuts(self):
-        # Universal dispatcher that handles all Ctrl keys, NumLock/CapsLock state, F-keys, and arrows
-        self.bind_all("<Key>", self._on_global_key_press)
-
-        # Redundant explicit bindings across root and all widgets for maximum responsiveness
-        for pattern in [
-            "<Control-b>", "<Control-B>", "<Control-Key-b>", "<Control-Key-B>",
-        ]:
-            self.bind_all(pattern, lambda e: (self.toggle_sidebar(), "break")[1])
-
-        for pattern in ["<Control-f>", "<Control-F>", "<Control-Key-f>", "<Control-Key-F>"]:
-            self.bind_all(pattern, lambda e: (self.focus_search(), "break")[1])
-
-        for pattern in ["<Control-r>", "<Control-R>", "<Control-Key-r>", "<Control-Key-R>", "<F5>"]:
-            self.bind_all(pattern, lambda e: (self.refresh_active_view(), "break")[1])
-
-        for pattern in ["<Control-n>", "<Control-N>", "<Control-Key-n>", "<Control-Key-N>"]:
-            self.bind_all(pattern, lambda e: (self.trigger_new_record(), "break")[1])
-
-        for pattern in ["<F1>", "<Control-h>", "<Control-H>", "<Control-Key-h>", "<Control-Key-H>"]:
-            self.bind_all(pattern, lambda e: (self.show_shortcuts_modal(), "break")[1])
-
-        for pattern in ["<Control-u>", "<Control-U>", "<Control-Key-u>", "<Control-Key-U>"]:
-            self.bind_all(pattern, lambda e: (self.navigate("users"), "break")[1])
-
-        self.bind_all("<Escape>", lambda e: (self._handle_escape(), "break")[1])
-
-        # Page jump hotkeys (Ctrl+1 .. Ctrl+0)
-        for num in "1234567890":
-            for pat in [f"<Control-Key-{num}>", f"<Control-{num}>", f"<Control-KP_{num}>"]:
-                self.bind_all(pat, lambda e, n=num: (self._navigate_by_slot(n), "break")[1])
+        # Single universal dispatcher avoids redundant per-keystroke bind_all overhead
+        self.bind_all("<KeyPress>", self._on_global_key_press)
 
     def _navigate_by_slot(self, slot: str):
         idx = 9 if slot == "0" else (int(slot) - 1)
@@ -883,32 +959,8 @@ class MainWindow(ctk.CTk):
             _, _, _, title, subtitle = item_meta
             self.top_header.set_title(title, subtitle, role_label=role_label)
 
-        # Highlight active sidebar button cleanly (updating icon tint in-place)
-        accent = accessibility_manager.get_accent_color()
-        for k, btn in self.nav_buttons.items():
-            is_act = (k == key)
-            img = get_lucide_icon(
-                k,
-                "#FFFFFF" if is_act else "#64748B",
-                "#FFFFFF" if is_act else "#94A3B8",
-                size=16,
-            )
-            if is_act:
-                btn.configure(
-                    fg_color=accent,
-                    hover_color=Theme.PRIMARY_HOVER,
-                    text_color="#FFFFFF" if accent != "#FACC15" else "#000000",
-                    image=img,
-                    font=accessibility_manager.get_font(12, weight="bold"),
-                )
-            else:
-                btn.configure(
-                    fg_color="transparent",
-                    hover_color=Theme.SECONDARY_HOVER,
-                    text_color=Theme.TEXT_NAV_INACTIVE,
-                    image=img,
-                    font=accessibility_manager.get_font(12, weight="normal"),
-                )
+        # Highlight active sidebar button cleanly in-place
+        self._update_nav_highlights()
 
         # Hide cached previous view cleanly instead of destroying; destroy non-cached views (Login/ErrorBoundary)
         prev = self.current_view_widget
@@ -927,11 +979,16 @@ class MainWindow(ctk.CTk):
         try:
             if is_cached_reuse:
                 widget = cached
+                if getattr(widget, "_theme_dirty", False):
+                    widget._theme_dirty = False
+                    self._refresh_charts_recursive(widget)
                 if tab_name and hasattr(widget, "tabview"):
                     try:
                         widget.tabview.set(tab_name)
                     except Exception:
                         pass
+                if cache_key == "__delivery__" and tab_name and hasattr(widget, "set_section"):
+                    widget.set_section(tab_name)
             else:
                 widget = self._instantiate_view(key, role)
                 self._view_cache[cache_key] = widget
@@ -997,6 +1054,20 @@ class MainWindow(ctk.CTk):
             return "__customer__", "My Prescriptions"
         if key == "my_orders":
             return "__customer__", "My Orders & Invoices"
+        delivery_section_map = {
+            "delivery_personnel": "dashboard",
+            "deliveries": "dashboard",
+            "deliveries_all": "all",
+            "deliveries_pending": "pending",
+            "deliveries_assigned": "assigned",
+            "deliveries_out": "out_for_delivery",
+            "deliveries_completed": "completed",
+            "deliveries_failed": "failed",
+            "deliveries_personnel": "personnel",
+            "delivery_reports": "reports",
+        }
+        if key in delivery_section_map:
+            return "__delivery__", delivery_section_map[key]
         return key, None
 
     def _instantiate_view(self, key: str, role: str) -> ctk.CTkFrame:
@@ -1020,8 +1091,20 @@ class MainWindow(ctk.CTk):
             return InventoryManagerView(self.view_container, self.api_client, on_navigate=self.navigate)
         elif key == "supplier":
             return SupplierPortalView(self.view_container, self.api_client)
-        elif key in ("delivery_personnel", "deliveries"):
-            return DeliveryView(self.view_container, self.api_client)
+        elif key in (
+            "delivery_personnel",
+            "deliveries",
+            "deliveries_all",
+            "deliveries_pending",
+            "deliveries_assigned",
+            "deliveries_out",
+            "deliveries_completed",
+            "deliveries_failed",
+            "deliveries_personnel",
+            "delivery_reports",
+        ):
+            _, sec = self._resolve_cache_target(key, role)
+            return DeliveryView(self.view_container, self.api_client, initial_section=sec or "dashboard")
         elif key == "customer":
             return CustomerPortalView(self.view_container, self.api_client, initial_tab="Dashboard & Catalog")
         elif key == "my_profile":
@@ -1189,29 +1272,44 @@ class MainWindow(ctk.CTk):
             dot_color = "#34D399" if (api_ok and db_ok) else ("#F87171" if api_ok else "#EF4444")
             self.lbl_sidebar_status.configure(text="●", text_color=dot_color)
 
+    def _refresh_charts_recursive(self, widget):
+        """Re-theme live ChartCard widgets in-place without destroying the panel."""
+        if widget is None:
+            return
+        try:
+            if not widget.winfo_exists():
+                return
+        except Exception:
+            return
+        if hasattr(widget, "refresh_theme") and callable(widget.refresh_theme):
+            try:
+                widget.refresh_theme()
+            except Exception:
+                pass
+            return
+        for child in widget.winfo_children():
+            self._refresh_charts_recursive(child)
+
     def _on_accessibility_change(self, event="theme"):
         if not self.winfo_exists():
             return
         self.configure(fg_color=Theme.BG_APP)
         self._sync_theme_controls()
         if event == "theme":
-            self._clear_view_cache()
+            # In-place theme sync: preserve cached panels & scroll state instead of destroying widgets
             if self.current_user:
-                self._rebuild_nav_buttons()
+                self._update_nav_highlights(force_all=True)
                 self._update_sidebar_health_display()
-                self.navigate(self.current_view_key)
-            else:
-                self.current_view_widget = LoginView(
-                    self.view_container,
-                    self.api_client,
-                    on_login_success=self._on_login_success,
-                )
-                self.current_view_widget.grid(row=0, column=0, sticky="nsew")
-        else:
-            self.update_idletasks()
+            for w in self._view_cache.values():
+                if w is not self.current_view_widget:
+                    w._theme_dirty = True
+            if self.current_view_widget is not None:
+                self._refresh_charts_recursive(self.current_view_widget)
+        self.update_idletasks()
 
     def destroy(self):
         self._monitor_running = False
+        accessibility_manager.unsubscribe(self._on_accessibility_change)
         stop_async()
         self._clear_view_cache()
         if hasattr(self, "_spawned_backend") and self._spawned_backend:

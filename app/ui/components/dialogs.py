@@ -31,6 +31,7 @@ class ConfirmDialog(ctk.CTkToplevel):
         self.title(title)
         self.geometry("440x230")
         self.resizable(False, False)
+        Theme.style_modal(self)
         self.grab_set()
 
         # Keyboard accessibility: Escape to cancel

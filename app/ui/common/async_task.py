@@ -14,6 +14,7 @@ _gui_queue: queue.Queue = queue.Queue()
 _root_window = None
 _poll_after_id = None
 _poll_active = False
+_active_workers = 0
 
 
 def init_async(root):
@@ -73,8 +74,9 @@ def _poll_gui_queue():
             logger.exception("Unhandled exception in UI async callback %s: %s", getattr(callback, "__name__", callback), cb_exc)
 
     if _poll_active:
+        delay = 35 if (processed > 0 or _active_workers > 0 or not _gui_queue.empty()) else 140
         try:
-            _poll_after_id = _root_window.after(50, _poll_gui_queue)
+            _poll_after_id = _root_window.after(delay, _poll_gui_queue)
         except Exception:
             _poll_active = False
 
@@ -96,7 +98,11 @@ def run_in_background(
     on the main Tk thread. Widget liveness is verified safely on the main thread
     inside _poll_gui_queue() right before executing callbacks.
     """
+    global _active_workers
+    _active_workers += 1
+
     def _worker():
+        global _active_workers
         try:
             result = task_fn()
             _gui_queue.put((on_success, widget, (result,), {}))
@@ -104,6 +110,8 @@ def run_in_background(
             logger.warning("Background task failed: %s", exc)
             if on_error:
                 _gui_queue.put((on_error, widget, (exc,), {}))
+        finally:
+            _active_workers = max(0, _active_workers - 1)
 
     thread = threading.Thread(target=_worker, daemon=True)
     thread.start()

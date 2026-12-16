@@ -508,3 +508,88 @@ def test_pos_inventory_patient_users_ui_widgets(app_instance):
     assert hasattr(imv, "tbl_cycle_counts")
 
     app_instance._handle_logout()
+
+
+def test_performance_in_place_sidebar_theme_and_delivery_navigation(app_instance):
+    """
+    Verify:
+    - Sidebar toggle mutates existing buttons in-place (zero destroy/rebuild) & persists across nav
+    - Theme switching preserves cached panels in-place (zero _view_cache wipe)
+    - Dedicated Delivery Personnel sidebar routes & 10-section Owner Delivery Console
+    """
+    from app.ui.accessibility.accessibility_manager import accessibility_manager
+
+    # 1. Owner login: verify in-place sidebar toggle + in-place theme switching
+    app_instance._on_login_success({
+        "id": 2,
+        "username": "owner",
+        "role": "owner",
+        "full_name": "Pharmacy Owner",
+        "pharmacy_name": "MediCare Central Pharmacy",
+    })
+    assert app_instance.navigate("deliveries") is True
+    dv = app_instance.current_view_widget
+    assert isinstance(dv, DeliveryView)
+    for sec in ("dashboard", "all", "pending", "assigned", "out_for_delivery", "completed", "failed", "personnel", "reports", "settings"):
+        assert sec in dv._section_buttons
+        dv.set_section(sec, refresh_table=False)
+        assert dv.active_section == sec
+
+    # Verify sidebar collapse keeps exact same button widget instances (no rebuild/flicker)
+    owner_btn_before = app_instance.nav_buttons["owner"]
+    cache_id_before = id(dv)
+    app_instance.toggle_sidebar(force_state=True, persist=False)
+    assert app_instance.is_sidebar_collapsed is True
+    assert app_instance.nav_buttons["owner"] is owner_btn_before
+
+    # Navigating between panels preserves sidebar collapsed state
+    assert app_instance.navigate("medicines") is True
+    assert app_instance.is_sidebar_collapsed is True
+
+    # Theme switching does NOT destroy _view_cache or cached DeliveryView
+    orig_dark = accessibility_manager.is_dark()
+    try:
+        accessibility_manager.set_appearance_mode("light" if orig_dark else "dark")
+        app_instance.update_idletasks()
+        assert app_instance.navigate("deliveries") is True
+        assert id(app_instance.current_view_widget) == cache_id_before
+    finally:
+        accessibility_manager.set_appearance_mode("dark" if orig_dark else "light")
+        app_instance.toggle_sidebar(force_state=False, persist=False)
+
+    # 2. Delivery Personnel dedicated sidebar navigation (single cached DeliveryView + RBAC)
+    app_instance._on_login_success({
+        "id": 8,
+        "username": "delivery",
+        "role": "delivery_personnel",
+        "full_name": "Raju Courier",
+        "pharmacy_name": "MediCare Central Pharmacy",
+    })
+    app_instance.update_idletasks()
+    courier_dv = app_instance.current_view_widget
+    assert isinstance(courier_dv, DeliveryView)
+    assert courier_dv.active_section == "dashboard"
+    for expected_route in (
+        "delivery_personnel",
+        "deliveries_all",
+        "deliveries_assigned",
+        "deliveries_out",
+        "deliveries_completed",
+        "deliveries_failed",
+        "delivery_reports",
+        "settings",
+    ):
+        assert expected_route in app_instance.nav_buttons
+    assert "deliveries_pending" not in app_instance.nav_buttons
+    assert "personnel" not in courier_dv._section_buttons
+
+    # Switching delivery sidebar items reuses the same DeliveryView cleanly
+    assert app_instance.navigate("deliveries_out") is True
+    assert app_instance.current_view_widget is courier_dv
+    assert courier_dv.active_section == "out_for_delivery"
+
+    assert app_instance.navigate("delivery_reports") is True
+    assert app_instance.current_view_widget is courier_dv
+    assert courier_dv.active_section == "reports"
+
+    app_instance._handle_logout()

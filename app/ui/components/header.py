@@ -244,9 +244,11 @@ class TopHeader(ctk.CTkFrame):
             text_color=Theme.TEXT_MAIN,
             font=accessibility_manager.get_font(11)
         )
+        self._search_after_id = None
         self.search_entry.pack(side="left", padx=(0, 3))
         self.search_entry.bind("<Return>", self._handle_search)
-        self.search_entry.bind("<KeyRelease>", self._handle_search)
+        self.search_entry.bind("<KeyRelease>", self._schedule_search)
+        self.search_entry.bind("<Destroy>", self._cancel_search, add="+")
 
         self.btn_clear_search = ctk.CTkButton(
             search_box,
@@ -532,12 +534,31 @@ class TopHeader(ctk.CTkFrame):
         from app.ui.components.dialogs import ShortcutsModal
         ShortcutsModal(self.winfo_toplevel())
 
+    def _cancel_search(self, _e=None):
+        if getattr(self, "_search_after_id", None):
+            try:
+                self.after_cancel(self._search_after_id)
+            except Exception:
+                pass
+            self._search_after_id = None
+
+    def _schedule_search(self, _e=None):
+        self._cancel_search()
+        try:
+            self._search_after_id = self.after(150, self._handle_search)
+        except Exception:
+            self._search_after_id = None
+
     def _handle_search(self, event=None):
+        self._search_after_id = None
+        if not self.winfo_exists():
+            return
         query = self.search_entry.get().strip()
         if self.on_search:
             self.on_search(query)
 
     def _clear_search(self):
+        self._cancel_search()
         self.search_entry.delete(0, "end")
         if self.on_search:
             self.on_search("")
