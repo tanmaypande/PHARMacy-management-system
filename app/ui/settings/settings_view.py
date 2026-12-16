@@ -248,6 +248,22 @@ class SettingsView(ctk.CTkFrame):
         )
         self.entry_store_phone.pack(fill="x", pady=(2, 0))
 
+        row_gov = ctk.CTkFrame(s_box, fg_color="transparent")
+        row_gov.pack(fill="x", pady=(8, 4))
+
+        c_sl = ctk.CTkFrame(row_gov, fg_color="transparent")
+        c_sl.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        ctk.CTkLabel(c_sl, text="Min GRN Shelf-Life (Days, default 60)", font=accessibility_manager.get_font(12), text_color=Theme.TEXT_MAIN).pack(anchor="w")
+        self.entry_min_shelf_life = ctk.CTkEntry(c_sl, placeholder_text="60", height=36, **Theme.input_style())
+        self.entry_min_shelf_life.pack(fill="x", pady=(2, 0))
+        self.entry_min_shelf_life.insert(0, "60")
+
+        c_pin = ctk.CTkFrame(row_gov, fg_color="transparent")
+        c_pin.pack(side="right", fill="x", expand=True, padx=(6, 0))
+        ctk.CTkLabel(c_pin, text="Update FEFO Supervisor PIN (blank = keep)", font=accessibility_manager.get_font(12), text_color=Theme.TEXT_MAIN).pack(anchor="w")
+        self.entry_supervisor_pin = ctk.CTkEntry(c_pin, placeholder_text="New 4+ digit PIN", show="•", height=36, **Theme.input_style())
+        self.entry_supervisor_pin.pack(fill="x", pady=(2, 0))
+
         btn_save_store = ctk.CTkButton(
             s_box,
             text="💾 Save Store Profile",
@@ -375,6 +391,9 @@ class SettingsView(ctk.CTkFrame):
                 self.entry_store_gst.insert(0, settings["store_gstin"])
             if "store_phone" in settings:
                 self.entry_store_phone.set_value(settings["store_phone"])
+            if "min_shelf_life_days" in settings and hasattr(self, "entry_min_shelf_life"):
+                self.entry_min_shelf_life.delete(0, "end")
+                self.entry_min_shelf_life.insert(0, str(settings["min_shelf_life_days"]))
 
         run_in_background(_fetch, on_success=_on_done)
 
@@ -393,6 +412,19 @@ class SettingsView(ctk.CTkFrame):
             "store_gstin": self.entry_store_gst.get().strip(),
             "store_phone": clean_phone or "",
         }
+        if hasattr(self, "entry_min_shelf_life"):
+            sl_val = self.entry_min_shelf_life.get().strip() or "60"
+            if not sl_val.isdigit() or int(sl_val) < 1 or int(sl_val) > 730:
+                msg.showerror("Invalid Shelf-Life", "Minimum GRN shelf-life must be between 1 and 730 days.")
+                return
+            payload["min_shelf_life_days"] = sl_val
+        if hasattr(self, "entry_supervisor_pin"):
+            new_pin = self.entry_supervisor_pin.get().strip()
+            if new_pin:
+                if len(new_pin) < 4:
+                    msg.showerror("Invalid PIN", "Supervisor PIN must be at least 4 characters.")
+                    return
+                payload["supervisor_pin"] = new_pin
 
         def _do():
             return self.api_client.update_store_settings(payload)

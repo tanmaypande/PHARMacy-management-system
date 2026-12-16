@@ -19,7 +19,12 @@ def create_batch(
 ):
     p_id = resolve_tenant_pharmacy_id(current_user)
     service = InventoryService(db)
-    return service.create_batch(payload, pharmacy_id=p_id, performed_by=current_user.username)
+    return service.create_batch(
+        payload,
+        pharmacy_id=p_id,
+        performed_by=current_user.username,
+        actor_role=normalize_role(current_user.role),
+    )
 
 
 @router.post("/add-stock", response_model=BatchResponse, status_code=status.HTTP_200_OK)
@@ -30,7 +35,12 @@ def add_stock(
 ):
     p_id = resolve_tenant_pharmacy_id(current_user)
     service = InventoryService(db)
-    return service.add_stock(payload, performed_by=current_user.username, pharmacy_id=p_id)
+    return service.add_stock(
+        payload,
+        performed_by=current_user.username,
+        pharmacy_id=p_id,
+        actor_role=normalize_role(current_user.role),
+    )
 
 
 @router.post("/reduce-stock", status_code=status.HTTP_200_OK)

@@ -148,6 +148,8 @@ def test_smart_inventory_sorting_alerts_and_bulk_csv():
             "quantity": 5,
             "cost_price": "2.00",
             "selling_price": "4.00",
+            "owner_exception_approval": True,
+            "exception_reason": "Owner approved near-expiry test lot for alert verification",
         },
     )
     assert b1.status_code == 201, b1.text

@@ -1,12 +1,14 @@
 import uuid
 from typing import List, Optional
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel
 from fastapi.responses import PlainTextResponse
 from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.permissions import require_permission, resolve_tenant_pharmacy_id
 from app.models.user import User
 from app.services.medicine_service import MedicineService
+from app.services.procurement_service import scan_barcode_lookup
 from app.api.schemas.medicine import (
     MedicineCreate,
     MedicineUpdate,
@@ -73,6 +75,23 @@ def bulk_import_medicines(
     p_id = resolve_tenant_pharmacy_id(current_user)
     service = MedicineService(db)
     return service.bulk_import_medicines(payload, pharmacy_id=p_id)
+
+
+class BarcodeScanRequest(BaseModel):
+    barcode: str
+
+
+@router.post("/scan-barcode")
+def scan_barcode(
+    req: BarcodeScanRequest,
+    current_user: User = Depends(require_permission("medicines:read")),
+    db: Session = Depends(get_db),
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    try:
+        return scan_barcode_lookup(db, req.barcode, pharmacy_id=p_id)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.get("/{medicine_id}", response_model=MedicineResponse)

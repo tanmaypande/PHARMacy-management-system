@@ -76,6 +76,7 @@ class InventoryService:
         payload: BatchCreate,
         pharmacy_id: Optional[uuid.UUID] = None,
         performed_by: str = "system",
+        actor_role: str = "inventory_manager",
     ) -> BatchResponse:
         medicine = self.med_repo.get_by_id(payload.medicine_id)
         if not medicine:
@@ -89,11 +90,21 @@ class InventoryService:
                 detail="Access denied: cannot add batch to another pharmacy's medicine."
             )
 
-        if payload.expiry_date <= date.today():
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"TQM Error Prevention: Cannot accept batch '{payload.batch_number}' because expiry date ({payload.expiry_date}) has already passed."
+        resolved_pharmacy_id = pharmacy_id or medicine.pharmacy_id
+        from app.services.procurement_service import validate_grn_shelf_life
+        try:
+            validate_grn_shelf_life(
+                self.db,
+                pharmacy_id=resolved_pharmacy_id,
+                expiry_date=payload.expiry_date,
+                batch_label=f"{medicine.name} ({payload.batch_number})",
+                actor_role=actor_role,
+                actor_username=performed_by,
+                owner_exception_approval=bool(getattr(payload, "owner_exception_approval", False)),
+                exception_reason=getattr(payload, "exception_reason", None),
             )
+        except ValueError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
         existing = self.repo.get_by_medicine_and_batch_number(payload.medicine_id, payload.batch_number)
         if existing:
@@ -102,7 +113,6 @@ class InventoryService:
                 detail=f"Batch number '{payload.batch_number}' already exists for medicine '{medicine.name}'"
             )
 
-        resolved_pharmacy_id = pharmacy_id or medicine.pharmacy_id
         new_batch = MedicineBatch(
             pharmacy_id=resolved_pharmacy_id,
             medicine_id=payload.medicine_id,
@@ -409,6 +419,7 @@ class InventoryService:
         payload: AddStockRequest,
         performed_by: str = "inventory",
         pharmacy_id: Optional[uuid.UUID] = None,
+        actor_role: str = "inventory_manager",
     ) -> BatchResponse:
         if payload.quantity_to_add <= 0:
             raise HTTPException(
@@ -528,11 +539,20 @@ class InventoryService:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Batch number and expiry date are required when adding a new batch.",
             )
-        if payload.expiry_date <= date.today():
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Expiry date must be strictly in the future.",
+        from app.services.procurement_service import validate_grn_shelf_life
+        try:
+            validate_grn_shelf_life(
+                self.db,
+                pharmacy_id=resolved_p_id,
+                expiry_date=payload.expiry_date,
+                batch_label=f"{medicine.name} ({payload.batch_number})",
+                actor_role=actor_role,
+                actor_username=performed_by,
+                owner_exception_approval=bool(getattr(payload, "owner_exception_approval", False)),
+                exception_reason=getattr(payload, "exception_reason", None),
             )
+        except ValueError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
         sell_p = payload.selling_price if payload.selling_price is not None else payload.cost_price
         new_batch = MedicineBatch(
             pharmacy_id=resolved_p_id,
@@ -624,6 +644,8 @@ class InventoryService:
             f"Reduced batch {batch.batch_number}: {prev_qty} -> {batch.quantity} (-{payload.quantity_to_reduce}). Reason: {payload.reason}",
             pharmacy_id=resolved_p_id,
         )
+        from app.services.procurement_service import check_and_notify_low_stock
+        check_and_notify_low_stock(self.db, medicine_id=batch.medicine_id, pharmacy_id=resolved_p_id, auto_commit=False)
         self.db.commit()
         return {
             "batch_id": str(batch.id),
@@ -691,6 +713,8 @@ class InventoryService:
             f"Physical adjustment on batch {batch.batch_number}: {old_qty} -> {new_quantity}. Reason: {reason}",
             pharmacy_id=resolved_p_id
         )
+        from app.services.procurement_service import check_and_notify_low_stock
+        check_and_notify_low_stock(self.db, medicine_id=batch.medicine_id, pharmacy_id=resolved_p_id, auto_commit=True)
 
         return {
             "batch_id": str(batch.id),

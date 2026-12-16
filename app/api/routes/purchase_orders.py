@@ -1,13 +1,15 @@
 import uuid
 from typing import Optional, List
 from pydantic import BaseModel
+from datetime import date as date_type
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
-from app.core.permissions import require_roles, resolve_tenant_pharmacy_id
+from app.core.permissions import normalize_role, require_roles, resolve_tenant_pharmacy_id
 from app.models.user import User
 from app.services.purchase_order_service import PurchaseOrderService
 from app.services.inventory_service import InventoryService
+from app.services.procurement_service import CycleCountService
 
 router = APIRouter(prefix="/api/v1/purchase-orders", tags=["Purchase Orders & Wholesale"])
 
@@ -36,6 +38,26 @@ class ReceivePOItemInput(BaseModel):
 
 class ReceivePORequest(BaseModel):
     batches: List[ReceivePOItemInput]
+    owner_exception_approval: bool = False
+    exception_reason: Optional[str] = None
+
+
+class CycleCountCreateRequest(BaseModel):
+    scheduled_date: Optional[date_type] = None
+    batch_ids: Optional[List[str]] = None
+    notes: Optional[str] = None
+
+
+class CycleCountEntryInput(BaseModel):
+    item_id: Optional[str] = None
+    batch_id: Optional[str] = None
+    counted_quantity: int
+    variance_reason: Optional[str] = None
+
+
+class CycleCountReconcileRequest(BaseModel):
+    entries: List[CycleCountEntryInput]
+    auto_reconcile: bool = True
 
 
 class StockAdjustmentRequest(BaseModel):
@@ -95,6 +117,77 @@ def create_purchase_order(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
+@router.post("/auto-draft")
+def generate_auto_po_drafts(
+    pharmacy_id: Optional[str] = None,
+    current_user: User = Depends(require_roles("super_admin", "owner", "inventory_manager")),
+    db: Session = Depends(get_db),
+):
+    p_id = resolve_tenant_pharmacy_id(current_user, pharmacy_id)
+    if not p_id:
+        raise HTTPException(status_code=400, detail="Pharmacy scope is required.")
+    svc = PurchaseOrderService(db)
+    try:
+        drafts = svc.generate_auto_po_drafts(pharmacy_id=p_id, actor_username=current_user.username)
+        return {"drafts_created": len(drafts), "drafts": drafts}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/cycle-counts")
+def list_cycle_counts(
+    pharmacy_id: Optional[str] = None,
+    current_user: User = Depends(require_roles("super_admin", "owner", "inventory_manager")),
+    db: Session = Depends(get_db),
+):
+    p_id = resolve_tenant_pharmacy_id(current_user, pharmacy_id)
+    return CycleCountService(db).list_cycle_counts(pharmacy_id=p_id)
+
+
+@router.post("/cycle-counts", status_code=status.HTTP_201_CREATED)
+def create_cycle_count(
+    req: CycleCountCreateRequest,
+    pharmacy_id: Optional[str] = None,
+    current_user: User = Depends(require_roles("super_admin", "owner", "inventory_manager")),
+    db: Session = Depends(get_db),
+):
+    p_id = resolve_tenant_pharmacy_id(current_user, pharmacy_id)
+    if not p_id:
+        raise HTTPException(status_code=400, detail="Pharmacy scope is required.")
+    try:
+        return CycleCountService(db).create_cycle_count(
+            pharmacy_id=p_id,
+            actor_username=current_user.username,
+            scheduled_date=req.scheduled_date,
+            batch_ids=req.batch_ids,
+            notes=req.notes,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/cycle-counts/{cc_id}/reconcile")
+def reconcile_cycle_count(
+    cc_id: str,
+    req: CycleCountReconcileRequest,
+    current_user: User = Depends(require_roles("super_admin", "owner", "inventory_manager")),
+    db: Session = Depends(get_db),
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    try:
+        return CycleCountService(db).reconcile_cycle_count(
+            cc_id,
+            [e.model_dump() for e in req.entries],
+            pharmacy_id=p_id,
+            actor_username=current_user.username,
+            auto_reconcile=req.auto_reconcile,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @router.get("/{po_id}")
 def get_order_details(
     po_id: str,
@@ -112,6 +205,23 @@ def get_order_details(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
+@router.post("/{po_id}/submit")
+def submit_draft_order(
+    po_id: str,
+    current_user: User = Depends(require_roles("super_admin", "owner", "inventory_manager")),
+    db: Session = Depends(get_db),
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    try:
+        return PurchaseOrderService(db).submit_draft_order(
+            po_id, pharmacy_id=p_id, actor_username=current_user.username
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @router.post("/{po_id}/receive")
 def receive_order_goods(
     po_id: str,
@@ -126,7 +236,10 @@ def receive_order_goods(
             po_id,
             [b.model_dump() for b in req.batches],
             actor_username=current_user.username,
-            pharmacy_id=p_id
+            pharmacy_id=p_id,
+            actor_role=normalize_role(current_user.role),
+            owner_exception_approval=req.owner_exception_approval,
+            exception_reason=req.exception_reason,
         )
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))

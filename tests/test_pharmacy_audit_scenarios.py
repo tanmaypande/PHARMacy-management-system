@@ -123,7 +123,7 @@ def test_scenario_02_03_04_05_billing_mrp_fefo_expired_and_insufficient_stock():
     b_early = owner.post("/api/v1/batches", json={
         "medicine_id": med_id,
         "batch_number": f"LOT-EARLY-{tag}",
-        "expiry_date": (today + timedelta(days=45)).isoformat(),
+        "expiry_date": (today + timedelta(days=75)).isoformat(),
         "cost_price": 20.00,
         "selling_price": 40.00,
         "quantity": 20,

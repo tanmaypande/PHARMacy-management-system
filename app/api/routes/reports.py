@@ -125,5 +125,20 @@ def update_store_settings(
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
     for k, v in req.settings.items():
+        if k == "supervisor_pin":
+            clean_pin = str(v).strip()
+            if clean_pin:
+                if len(clean_pin) < 4:
+                    raise HTTPException(status_code=400, detail="Supervisor PIN must be at least 4 characters.")
+                from app.core.security import hash_password
+                repo.set_value("supervisor_pin_hash", hash_password(clean_pin), pharmacy_id=p_id)
+            continue
+        if k == "min_shelf_life_days":
+            try:
+                days = int(str(v).strip())
+                if days < 1 or days > 730:
+                    raise ValueError
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Minimum shelf-life days must be an integer between 1 and 730.")
         repo.set_value(k, str(v), pharmacy_id=p_id)
-    return {"status": "success", "settings": repo.get_all(pharmacy_id=p_id)}
+    return {"status": "success", "settings": {k: val for k, val in repo.get_all(pharmacy_id=p_id).items() if k != "supervisor_pin_hash"}}

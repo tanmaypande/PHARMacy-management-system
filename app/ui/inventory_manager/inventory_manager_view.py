@@ -99,12 +99,14 @@ class InventoryManagerView(ctk.CTkFrame):
 
         self.tab_overview = self.tabview.add("Inventory Status & Alerts")
         self.tab_pos = self.tabview.add("Wholesale Purchase Orders")
+        self.tab_cycle_counts = self.tabview.add("Cycle Counts")
         self.tab_movements = self.tabview.add("Stock Movement History")
         self.tab_inventory = self.tabview.add("Batch Inventory & Lots")
         self.tab_suppliers = self.tabview.add("Supplier Overview")
 
         self._build_overview_tab()
         self._build_po_tab()
+        self._build_cycle_counts_tab()
         self._build_movements_tab()
         self._build_inventory_tab()
         self._build_suppliers_tab()
@@ -151,7 +153,7 @@ class InventoryManagerView(ctk.CTkFrame):
         toolbar.grid(row=0, column=0, sticky="ew", padx=10, pady=(6, 8))
 
         ctk.CTkLabel(toolbar, text="Order Status:", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=(0, 8))
-        self.cmb_po_status = ctk.CTkComboBox(toolbar, values=["All", "Pending", "Confirmed", "Shipped", "Received", "Rejected"], width=130, **Theme.combobox_style(), command=lambda _v: self.load_data())
+        self.cmb_po_status = ctk.CTkComboBox(toolbar, values=["All", "Draft", "Pending", "Confirmed", "Shipped", "Received", "Rejected"], width=130, **Theme.combobox_style(), command=lambda _v: self.load_data())
         self.cmb_po_status.pack(side="left")
 
         ctk.CTkButton(
@@ -165,6 +167,18 @@ class InventoryManagerView(ctk.CTkFrame):
             command=self._on_receive_selected_po
         ).pack(side="right")
 
+        ctk.CTkButton(
+            toolbar,
+            text="🔄 Auto-PO Drafts",
+            height=32,
+            corner_radius=6,
+            font=accessibility_manager.get_font(11, weight="bold"),
+            fg_color=Theme.SECONDARY,
+            text_color=Theme.SECONDARY_TEXT,
+            hover_color=Theme.SECONDARY_HOVER,
+            command=self._generate_auto_po_drafts
+        ).pack(side="right", padx=(0, 8))
+
         cols = [
             {"key": "po_number", "title": "PO #", "weight": 1, "align": "w"},
             {"key": "supplier_name", "title": "Supplier", "weight": 2, "align": "w"},
@@ -175,10 +189,49 @@ class InventoryManagerView(ctk.CTkFrame):
             {"key": "notes", "title": "Notes", "weight": 2, "align": "w"},
         ]
         po_actions = [
+            {"icon": "Submit", "width": 64, "fg_color": Theme.SECONDARY, "text_color": Theme.SECONDARY_TEXT, "command": self._submit_po_draft},
             {"icon": "Receive", "width": 70, "fg_color": Theme.SUCCESS_BG, "text_color": Theme.SUCCESS_TEXT, "command": lambda r: ReceiveGoodsModal(self.winfo_toplevel(), self.api_client, r, on_received=self.load_data)},
         ]
         self.tbl_pos = DataTable(tab, columns=cols, actions=po_actions, on_row_select=self._on_select_po, show_search=True, search_placeholder="Search PO # or supplier...")
         self.tbl_pos.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
+
+    def _build_cycle_counts_tab(self):
+        tab = self.tab_cycle_counts
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(1, weight=1)
+
+        bar = ctk.CTkFrame(tab, fg_color="transparent")
+        bar.grid(row=0, column=0, sticky="ew", padx=10, pady=(6, 8))
+        self.lbl_cc_info = ctk.CTkLabel(
+            bar,
+            text="Scheduled physical stock cycle counts & variance reconciliation",
+            font=accessibility_manager.get_font(12),
+            text_color=Theme.TEXT_MUTED,
+        )
+        self.lbl_cc_info.pack(side="left")
+        ctk.CTkButton(
+            bar,
+            text="+ Schedule Cycle Count",
+            height=32,
+            fg_color=Theme.PRIMARY,
+            hover_color=Theme.PRIMARY_HOVER,
+            font=accessibility_manager.get_font(11, weight="bold"),
+            command=self._create_cycle_count,
+        ).pack(side="right")
+
+        cols = [
+            {"key": "count_number", "title": "Count #", "weight": 2, "align": "w"},
+            {"key": "scheduled_date", "title": "Scheduled Date", "weight": 1, "align": "center"},
+            {"key": "items_count", "title": "Batches", "weight": 1, "align": "center"},
+            {"key": "total_absolute_variance", "title": "Abs Variance", "weight": 1, "align": "e"},
+            {"key": "status", "title": "Status", "weight": 1, "align": "center", "badge": True},
+            {"key": "created_by", "title": "Scheduled By", "weight": 1, "align": "w"},
+        ]
+        actions = [
+            {"icon": "Count / Reconcile", "width": 120, "fg_color": Theme.PRIMARY, "text_color": "#FFFFFF", "command": self._open_reconcile_cc_modal},
+        ]
+        self.tbl_cycle_counts = DataTable(tab, columns=cols, actions=actions, show_search=True, search_placeholder="Search cycle count #...")
+        self.tbl_cycle_counts.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
 
     def _build_movements_tab(self):
         tab = self.tab_movements
@@ -249,6 +302,7 @@ class InventoryManagerView(ctk.CTkFrame):
                 "metrics": self.api_client.get_inventory_manager_dashboard(),
                 "supps": self.api_client.list_suppliers(),
                 "orders": self.api_client.list_purchase_orders(status=st),
+                "cycle_counts": self.api_client.list_cycle_counts(),
                 "movements": self.api_client.list_stock_movements(),
                 "batches": self.api_client.list_inventory_register(),
             }
@@ -335,6 +389,8 @@ class InventoryManagerView(ctk.CTkFrame):
         ])
 
         self.tbl_pos.set_data(payload.get("orders") or [])
+        if hasattr(self, "tbl_cycle_counts"):
+            self.tbl_cycle_counts.set_data(payload.get("cycle_counts") or [])
         self.tbl_movements.set_data(payload.get("movements") or [])
 
         batches = payload.get("batches") or []
@@ -372,6 +428,81 @@ class InventoryManagerView(ctk.CTkFrame):
 
     def _open_adjustment_modal(self):
         AdjustStockModal(self.winfo_toplevel(), self.api_client, on_adjusted=self.load_data)
+
+    def _generate_auto_po_drafts(self):
+        run_in_background(
+            lambda: self.api_client.generate_auto_po_drafts(),
+            on_success=lambda res: (
+                self.page_header.lbl_sub.configure(
+                    text=f"✓ Auto-PO scanner generated {res.get('drafts_created', 0)} Draft Purchase Order(s).",
+                    text_color=Theme.SUCCESS_TEXT,
+                ),
+                self.load_data(),
+            ),
+            on_error=lambda err: self.page_header.lbl_sub.configure(text=str(err).replace("RuntimeError: ", ""), text_color=Theme.DANGER_TEXT),
+            widget=self,
+        )
+
+    def _submit_po_draft(self, row: Dict[str, Any]):
+        if str(row.get("status", "")) != "Draft":
+            self.page_header.lbl_sub.configure(text="Only 'Draft' POs can be submitted to suppliers.", text_color=Theme.WARNING_TEXT)
+            return
+        run_in_background(
+            lambda: self.api_client.submit_po_draft(row["id"]),
+            on_success=lambda _r: self.load_data(),
+            on_error=lambda err: self.page_header.lbl_sub.configure(text=str(err).replace("RuntimeError: ", ""), text_color=Theme.DANGER_TEXT),
+            widget=self,
+        )
+
+    def _create_cycle_count(self):
+        run_in_background(
+            lambda: self.api_client.create_cycle_count({"notes": "Scheduled audit cycle count"}),
+            on_success=lambda res: (
+                self.lbl_cc_info.configure(text=f"✓ Created Cycle Count {res.get('count_number')}", text_color=Theme.SUCCESS_TEXT),
+                self.load_data(),
+            ),
+            on_error=lambda err: self.lbl_cc_info.configure(text=str(err).replace("RuntimeError: ", ""), text_color=Theme.DANGER_TEXT),
+            widget=self,
+        )
+
+    def _open_reconcile_cc_modal(self, row: Dict[str, Any]):
+        items = row.get("items") or []
+        if not items or str(row.get("status", "")) == "Completed":
+            self.lbl_cc_info.configure(text=f"Cycle count {row.get('count_number')} is already finalized.", text_color=Theme.TEXT_MUTED)
+            return
+        win = ctk.CTkToplevel(self.winfo_toplevel())
+        win.title(f"Reconcile Cycle Count — {row.get('count_number')}")
+        win.geometry("560x480")
+        Theme.style_modal(win)
+        win.grab_set()
+
+        ctk.CTkLabel(win, text=f"Physical Count Verification ({row.get('count_number')})", font=accessibility_manager.get_font(15, weight="bold")).pack(anchor="w", padx=18, pady=(14, 6))
+        scroll = ctk.CTkScrollableFrame(win, fg_color=Theme.BG_MUTED)
+        scroll.pack(fill="both", expand=True, padx=16, pady=6)
+
+        inputs = []
+        for it in items[:25]:
+            rf = ctk.CTkFrame(scroll, fg_color=Theme.BG_CARD, corner_radius=6)
+            rf.pack(fill="x", pady=3, padx=4)
+            ctk.CTkLabel(rf, text=f"{it['medicine_name']} ({it['batch_number']}) | Sys: {it['system_quantity']}", font=accessibility_manager.get_font(11, weight="bold"), anchor="w").pack(side="left", padx=8, pady=6)
+            ent = ctk.CTkEntry(rf, width=80, height=28)
+            ent.insert(0, str(it["system_quantity"]))
+            ent.pack(side="right", padx=8, pady=4)
+            inputs.append((it["id"], ent))
+
+        lbl_e = ctk.CTkLabel(win, text="", text_color=Theme.DANGER_TEXT, font=accessibility_manager.get_font(11))
+        lbl_e.pack()
+
+        def _commit():
+            try:
+                entries = [{"item_id": iid, "counted_quantity": int(e.get().strip()), "variance_reason": "Cycle count verification"} for iid, e in inputs]
+                self.api_client.reconcile_cycle_count(row["id"], entries, auto_reconcile=True)
+                win.destroy()
+                self.load_data()
+            except Exception as exc:
+                lbl_e.configure(text=str(exc).replace("RuntimeError: ", "")[:75])
+
+        ctk.CTkButton(win, text="Save & Reconcile Variances", height=36, fg_color=Theme.PRIMARY, command=_commit).pack(fill="x", padx=16, pady=(6, 14))
 
 
 class CreatePurchaseOrderModal(ctk.CTkToplevel):
@@ -509,6 +640,9 @@ class ReceiveGoodsModal(ctk.CTkToplevel):
         self.txt_exp.pack(fill="x", padx=24, pady=(0, 6))
         self.txt_exp.insert(0, "2028-12-31")
 
+        self.lbl_rcv_err = ctk.CTkLabel(container, text="", font=accessibility_manager.get_font(10), text_color=Theme.DANGER_TEXT, wraplength=400)
+        self.lbl_rcv_err.pack(anchor="w", padx=24)
+
         ctk.CTkButton(
             container,
             text="Confirm Goods Receiving & Restock Inventory",
@@ -518,7 +652,7 @@ class ReceiveGoodsModal(ctk.CTkToplevel):
             fg_color=Theme.PRIMARY,
             hover_color=Theme.PRIMARY_HOVER,
             command=self._submit
-        ).pack(fill="x", padx=24, pady=(14, 16))
+        ).pack(fill="x", padx=24, pady=(8, 16))
 
     def _submit(self):
         po_id = self.po_data.get("id")
@@ -548,8 +682,9 @@ class ReceiveGoodsModal(ctk.CTkToplevel):
             self.api_client.receive_purchase_order_goods(po_id, batches_payload)
             self.destroy()
             self.on_received()
-        except Exception:
-            pass
+        except Exception as e:
+            if hasattr(self, "lbl_rcv_err"):
+                self.lbl_rcv_err.configure(text=str(e).replace("RuntimeError: ", "")[:90])
 
 
 class AdjustStockModal(ctk.CTkToplevel):

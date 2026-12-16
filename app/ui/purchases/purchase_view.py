@@ -329,6 +329,11 @@ class PurchaseView(ctk.CTkFrame):
         self.page_header.pack(fill="x", padx=20, pady=(16, 10))
         self.lbl_count = self.page_header.lbl_sub
 
+        self.tabview = ctk.CTkTabview(self, fg_color=Theme.BG_CARD, corner_radius=10, border_width=1, border_color=Theme.BORDER)
+        self.tabview.pack(fill="both", expand=True, padx=20, pady=(4, 15))
+        self.tab_purchases = self.tabview.add("Inbound Purchases")
+        self.tab_returns = self.tabview.add("Purchase Returns & Debit Notes")
+
         self.columns = [
             {"key": "invoice", "title": "Invoice #", "weight": 2, "align": "w"},
             {"key": "supplier", "title": "Supplier / Distributor", "weight": 3, "align": "w"},
@@ -338,20 +343,38 @@ class PurchaseView(ctk.CTkFrame):
             {"key": "payment", "title": "Payment", "weight": 1, "align": "center", "badge": True},
             {"key": "status", "title": "Status", "weight": 1, "align": "center", "badge": True},
         ]
-        self.table = DataTable(self, columns=self.columns, page_size=12, show_search=True, search_placeholder="Search invoice # or supplier...")
-        self.table.pack(fill="both", expand=True, padx=20, pady=(4, 15))
+        self.table = DataTable(self.tab_purchases, columns=self.columns, page_size=12, show_search=True, search_placeholder="Search invoice # or supplier...")
+        self.table.pack(fill="both", expand=True, padx=10, pady=10)
+
+        ret_bar = ctk.CTkFrame(self.tab_returns, fg_color="transparent")
+        ret_bar.pack(fill="x", padx=12, pady=(8, 4))
+        self.lbl_ret_info = ctk.CTkLabel(ret_bar, text="Return damaged, expired, or incorrect stock to suppliers & generate Debit Notes.", font=accessibility_manager.get_font(12), text_color=Theme.TEXT_MUTED)
+        self.lbl_ret_info.pack(side="left")
+        ctk.CTkButton(ret_bar, text="+ Record Purchase Return", height=32, fg_color=Theme.PRIMARY, hover_color=Theme.PRIMARY_HOVER, font=accessibility_manager.get_font(11, weight="bold"), command=self._open_return_modal).pack(side="right")
+
+        ret_cols = [
+            {"key": "return_number", "title": "Return #", "weight": 2, "align": "w"},
+            {"key": "supplier_name", "title": "Supplier", "weight": 2, "align": "w"},
+            {"key": "reason_category", "title": "Reason", "weight": 1, "align": "center"},
+            {"key": "debit_note_number", "title": "Debit Note #", "weight": 2, "align": "w"},
+            {"key": "total_return_amount", "title": "Credit (₹)", "weight": 1, "align": "e"},
+            {"key": "debit_note_status", "title": "DN Status", "weight": 1, "align": "center", "badge": True},
+        ]
+        self.ret_table = DataTable(self.tab_returns, columns=ret_cols, page_size=12, show_search=True, search_placeholder="Search return # or debit note...")
+        self.ret_table.pack(fill="both", expand=True, padx=10, pady=(0, 10))
 
     def load_purchases(self):
         self.lbl_count.configure(text="Fetching purchase orders...")
         run_in_background(
-            lambda: self.api_client.list_purchases(),
+            lambda: (self.api_client.list_purchases(), self.api_client.list_purchase_returns()),
             on_success=self._on_loaded,
             on_error=lambda err: self.lbl_count.configure(text=f"Error: {err}")
         )
 
-    def _on_loaded(self, purchases):
+    def _on_loaded(self, payload):
+        purchases, returns = payload if isinstance(payload, tuple) else (payload, [])
         self.purchases_list = purchases or []
-        self.lbl_count.configure(text=f"Total: {len(self.purchases_list)} recorded consignments")
+        self.lbl_count.configure(text=f"Total: {len(self.purchases_list)} recorded consignments | {len(returns or [])} purchase returns")
         rows = []
         for p in self.purchases_list:
             rows.append({
@@ -365,6 +388,77 @@ class PurchaseView(ctk.CTkFrame):
                 "_raw": p
             })
         self.table.set_data(rows)
+        self.ret_table.set_data([
+            {
+                "return_number": r.get("return_number", ""),
+                "supplier_name": r.get("supplier_name", ""),
+                "reason_category": r.get("reason_category", ""),
+                "debit_note_number": r.get("debit_note_number") or "—",
+                "total_return_amount": f"₹{float(r.get('total_return_amount', 0)):.2f}",
+                "debit_note_status": r.get("debit_note_status") or "Issued",
+            }
+            for r in (returns or [])
+        ])
 
     def _open_receive_modal(self):
         NewPurchaseModal(self.winfo_toplevel(), self.api_client, on_success=self.load_purchases)
+
+    def _open_return_modal(self):
+        win = ctk.CTkToplevel(self.winfo_toplevel())
+        win.title("Record Purchase Return & Issue Supplier Debit Note")
+        win.geometry("500x460")
+        Theme.style_modal(win)
+        win.grab_set()
+
+        box = ctk.CTkFrame(win, fg_color="transparent")
+        box.pack(fill="both", expand=True, padx=20, pady=16)
+
+        suppliers = self.api_client.list_suppliers()
+        batches = self.api_client.list_batches(active_only=True)
+        sup_opts = [s["name"] for s in suppliers] or ["No Suppliers"]
+        bat_opts = [f"{b.get('medicine_name')} ({b.get('batch_number')}) — {b.get('quantity')}u" for b in batches] or ["No Batches"]
+
+        ctk.CTkLabel(box, text="Supplier *", font=accessibility_manager.get_font(11, weight="bold")).pack(anchor="w")
+        cmb_sup = ctk.CTkOptionMenu(box, values=sup_opts, height=32)
+        cmb_sup.pack(fill="x", pady=(2, 8))
+
+        ctk.CTkLabel(box, text="Inventory Batch to Return *", font=accessibility_manager.get_font(11, weight="bold")).pack(anchor="w")
+        cmb_bat = ctk.CTkOptionMenu(box, values=bat_opts, height=32)
+        cmb_bat.pack(fill="x", pady=(2, 8))
+
+        ctk.CTkLabel(box, text="Return Quantity *", font=accessibility_manager.get_font(11, weight="bold")).pack(anchor="w")
+        ent_qty = ctk.CTkEntry(box, placeholder_text="e.g. 10", height=32)
+        ent_qty.pack(fill="x", pady=(2, 8))
+
+        ctk.CTkLabel(box, text="Reason Category *", font=accessibility_manager.get_font(11, weight="bold")).pack(anchor="w")
+        cmb_rsn = ctk.CTkOptionMenu(box, values=["Damaged", "Expired", "Incorrect Stock", "Near-Expiry", "Other"], height=32)
+        cmb_rsn.pack(fill="x", pady=(2, 8))
+
+        ctk.CTkLabel(box, text="Notes", font=accessibility_manager.get_font(11, weight="bold")).pack(anchor="w")
+        ent_notes = ctk.CTkEntry(box, placeholder_text="Optional seal / damage remark", height=32)
+        ent_notes.pack(fill="x", pady=(2, 8))
+
+        lbl_e = ctk.CTkLabel(box, text="", text_color=Theme.DANGER_TEXT, font=accessibility_manager.get_font(11))
+        lbl_e.pack(anchor="w")
+
+        def _submit_ret():
+            if not suppliers or not batches:
+                lbl_e.configure(text="Supplier and batch are required.")
+                return
+            try:
+                qty = int(ent_qty.get().strip())
+                s_idx = sup_opts.index(cmb_sup.get())
+                b_idx = bat_opts.index(cmb_bat.get())
+                res = self.api_client.create_purchase_return({
+                    "supplier_id": suppliers[s_idx]["id"],
+                    "reason_category": cmb_rsn.get(),
+                    "notes": ent_notes.get().strip() or None,
+                    "items": [{"batch_id": batches[b_idx]["id"], "quantity": qty}],
+                })
+                win.destroy()
+                self.lbl_ret_info.configure(text=f"✓ Issued Debit Note {res.get('debit_note_number')} for {res.get('return_number')}", text_color=Theme.SUCCESS_TEXT)
+                self.load_purchases()
+            except Exception as exc:
+                lbl_e.configure(text=str(exc).replace("RuntimeError: ", "")[:85])
+
+        ctk.CTkButton(box, text="Confirm Purchase Return & Issue Debit Note", height=38, fg_color=Theme.PRIMARY, command=_submit_ret).pack(fill="x", pady=(10, 0))

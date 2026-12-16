@@ -21,7 +21,8 @@ class BatchBase(BaseModel):
 
 
 class BatchCreate(BatchBase):
-    pass
+    owner_exception_approval: bool = Field(False, description="Pharmacy Owner approval for < min shelf-life intake")
+    exception_reason: Optional[str] = Field(None, max_length=255, description="Mandatory justification when Owner approves short shelf-life GRN")
 
 
 class BatchUpdate(BaseModel):
@@ -51,6 +52,8 @@ class AddStockRequest(BaseModel):
     purchase_reference: Optional[str] = Field(None, max_length=80)
     stock_entry_date: Optional[date] = None
     notes: Optional[str] = Field(None, max_length=255)
+    owner_exception_approval: bool = Field(False, description="Pharmacy Owner approval for < min shelf-life intake")
+    exception_reason: Optional[str] = Field(None, max_length=255, description="Mandatory justification for short shelf-life GRN")
 
 
 class ReduceStockRequest(BaseModel):

@@ -179,8 +179,17 @@ class BillingService:
             if earlier_batch:
                 override_reason = (
                     (item_data.get("batch_override_reason") or sale_data.get("fefo_override_reason") or "").strip()
-                    or "Manual batch selection"
                 )
+                if len(override_reason) < 3:
+                    raise ValueError(
+                        f"FEFO BLOCK: Earlier-expiring batch '{earlier_batch[0]}' (exp {earlier_batch[1]}) exists for '{med_name}'. "
+                        "A mandatory override reason and Supervisor PIN are required."
+                    )
+                from app.services.procurement_service import verify_supervisor_pin
+                if not verify_supervisor_pin(db, inferred_pharmacy_id or batch.pharmacy_id, sale_data.get("supervisor_pin")):
+                    raise ValueError(
+                        f"FEFO BLOCK: Invalid or missing Supervisor PIN to override FEFO for '{med_name}' (batch '{earlier_batch[0]}')."
+                    )
                 fefo_note = f"FEFO_OVERRIDE:{med_name}({batch.batch_number}>{earlier_batch[0]}):{override_reason}"
 
             item_subtotal = (Decimal(qty) * unit_price).quantize(
@@ -427,6 +436,13 @@ class BillingService:
                 reference_number=invoice_number,
                 reason=f"Counter Sale {invoice_number}",
                 performed_by=cashier_name,
+                pharmacy_id=inferred_pharmacy_id,
+                auto_commit=False,
+            )
+            from app.services.procurement_service import check_and_notify_low_stock
+            check_and_notify_low_stock(
+                db,
+                medicine_id=item_dict["medicine_id"],
                 pharmacy_id=inferred_pharmacy_id,
                 auto_commit=False,
             )

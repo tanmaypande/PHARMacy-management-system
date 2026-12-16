@@ -156,6 +156,18 @@ class POSCheckoutPanel(ctk.CTkFrame):
 
         ctk.CTkButton(
             s_bar,
+            text="📷 Scan GS1",
+            width=82,
+            height=34,
+            corner_radius=6,
+            fg_color=Theme.PRIMARY,
+            hover_color=Theme.PRIMARY_HOVER,
+            font=accessibility_manager.get_font(11, weight="bold"),
+            command=self._scan_gs1_barcode,
+        ).pack(side="left", padx=(0, 6))
+
+        ctk.CTkButton(
+            s_bar,
             text="Clear",
             width=56,
             height=34,
@@ -802,8 +814,37 @@ class POSCheckoutPanel(ctk.CTkFrame):
         if hasattr(self, "entry_payment_ref"):
             self.entry_payment_ref.delete(0, "end")
         self._pending_clinical_override = None
+        self._pending_fefo_override = None
         self.lbl_pos_status.configure(text="")
         self._render_cart()
+
+    def _scan_gs1_barcode(self):
+        code = self.entry_pos_search.get().strip()
+        if not code:
+            self.lbl_pos_status.configure(text="Enter or scan a GS1-128 / SKU / batch barcode first.", text_color=Theme.WARNING_TEXT)
+            return
+        try:
+            res = self.api_client.scan_barcode(code)
+            batch_info = res.get("batch")
+            if batch_info:
+                match = next((b for b in self.available_batches if str(b.get("id")) == str(batch_info["id"])), None)
+                if match:
+                    self._add_to_cart(match)
+                    self.lbl_pos_status.configure(
+                        text=f"✓ Scanned {res.get('parsed', {}).get('format', 'CODE')}: added {match.get('medicine_name')} ({match.get('batch_number')})",
+                        text_color=Theme.SUCCESS_TEXT,
+                    )
+                    return
+            med_info = res.get("medicine")
+            if med_info:
+                self.entry_pos_search.delete(0, "end")
+                self.entry_pos_search.insert(0, med_info.get("medicine_code") or med_info.get("name") or "")
+                self._render_catalog_list()
+                self.lbl_pos_status.configure(text=f"✓ Matched catalog item: {med_info.get('name')}", text_color=Theme.INFO_TEXT)
+            else:
+                self.lbl_pos_status.configure(text=f"No active inventory matched barcode '{code}'.", text_color=Theme.DANGER_TEXT)
+        except Exception as exc:
+            self.lbl_pos_status.configure(text=f"Scan error: {str(exc).replace('RuntimeError: ', '')}", text_color=Theme.DANGER_TEXT)
 
     def _run_clinical_check_ui(self):
         if not self.cart_items:
@@ -956,6 +997,7 @@ class POSCheckoutPanel(ctk.CTkFrame):
         user = self.api_client.current_user or {}
         rx_val = self.entry_rx_id.get().strip() if hasattr(self, "entry_rx_id") else ""
         ovr = getattr(self, "_pending_clinical_override", None) or {}
+        fefo_ovr = getattr(self, "_pending_fefo_override", None) or {}
         payload = {
             "customer_id": selected_cust.get("id") if selected_cust else None,
             "customer_name": self.entry_cust_name.get().strip() or "Walk-in Patient",
@@ -965,6 +1007,8 @@ class POSCheckoutPanel(ctk.CTkFrame):
             "tax_percent": tax_pct,
             "amount_paid": paid_amt,
             "prescription_id": rx_val or None,
+            "fefo_override_reason": fefo_ovr.get("reason"),
+            "supervisor_pin": fefo_ovr.get("supervisor_pin"),
             "clinical_override_reason": ovr.get("reason"),
             "pharmacist_username": ovr.get("pharmacist_username"),
             "pharmacist_pin": ovr.get("pharmacist_pin"),
@@ -1010,4 +1054,43 @@ class POSCheckoutPanel(ctk.CTkFrame):
         self.btn_save_bill.configure(state="normal", text="💾 Save Bill")
         self.btn_complete_payment.configure(state="normal")
         clean_err = str(exc).replace("RuntimeError: ", "")
+        if "FEFO BLOCK" in clean_err:
+            self._prompt_fefo_override(clean_err)
         self.lbl_pos_status.configure(text=f"⚠ {clean_err}", text_color=Theme.DANGER_TEXT)
+
+    def _prompt_fefo_override(self, message: str):
+        win = ctk.CTkToplevel(self.winfo_toplevel())
+        win.title("FEFO Supervisor PIN Override")
+        win.geometry("430x290")
+        win.resizable(False, False)
+        Theme.style_modal(win)
+        win.grab_set()
+        win.bind("<Escape>", lambda _e: win.destroy())
+
+        box = ctk.CTkFrame(win, fg_color="transparent")
+        box.pack(fill="both", expand=True, padx=18, pady=14)
+        ctk.CTkLabel(box, text="FEFO Batch Exception Authorization", font=accessibility_manager.get_font(15, weight="bold"), text_color=Theme.WARNING_TEXT).pack(anchor="w")
+        ctk.CTkLabel(box, text=message, font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED, wraplength=390, justify="left").pack(anchor="w", pady=(4, 10))
+
+        ctk.CTkLabel(box, text="Supervisor PIN *", font=accessibility_manager.get_font(11, weight="bold")).pack(anchor="w")
+        ent_pin = ctk.CTkEntry(box, show="•", height=32, **Theme.input_style())
+        ent_pin.pack(fill="x", pady=(2, 8))
+
+        ctk.CTkLabel(box, text="Mandatory Override Reason *", font=accessibility_manager.get_font(11, weight="bold")).pack(anchor="w")
+        ent_reason = ctk.CTkEntry(box, placeholder_text="e.g. Patient requested intact outer carton", height=32, **Theme.input_style())
+        ent_reason.pack(fill="x", pady=(2, 8))
+
+        lbl_e = ctk.CTkLabel(box, text="", text_color=Theme.DANGER_TEXT, font=accessibility_manager.get_font(10))
+        lbl_e.pack(anchor="w")
+
+        def _apply():
+            pin = ent_pin.get().strip()
+            rsn = ent_reason.get().strip()
+            if len(pin) < 4 or len(rsn) < 3:
+                lbl_e.configure(text="Enter valid Supervisor PIN and reason (min 3 chars).")
+                return
+            self._pending_fefo_override = {"supervisor_pin": pin, "reason": rsn}
+            win.destroy()
+            self.save_bill()
+
+        ctk.CTkButton(box, text="Authorize & Retry Save Bill", height=36, fg_color=Theme.PRIMARY, command=_apply).pack(fill="x", pady=(8, 0))

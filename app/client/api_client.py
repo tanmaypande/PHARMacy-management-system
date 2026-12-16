@@ -1075,6 +1075,60 @@ class APIClient:
 
     def reconcile_delivery_cod(self, delivery_id: str) -> Dict[str, Any]:
         url = f"{self.base_url}/api/v1/deliveries/{delivery_id}/reconcile-cod"
+        res = self._session().post(url, json={}, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    # ---- Procurement / Barcode / Cycle Counts / Purchase Returns ----
+    def scan_barcode(self, barcode: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/medicines/scan-barcode"
+        res = self._session().post(url, json={"barcode": barcode}, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def generate_auto_po_drafts(self) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/purchase-orders/auto-draft"
+        res = self._session().post(url, json={}, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def submit_po_draft(self, po_id: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/purchase-orders/{po_id}/submit"
+        res = self._session().post(url, json={}, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def list_cycle_counts(self) -> List[Dict[str, Any]]:
+        url = f"{self.base_url}/api/v1/purchase-orders/cycle-counts"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def create_cycle_count(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/purchase-orders/cycle-counts"
+        res = self._session().post(url, json=payload, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def reconcile_cycle_count(self, cc_id: str, entries: List[Dict[str, Any]], auto_reconcile: bool = True) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/purchase-orders/cycle-counts/{cc_id}/reconcile"
+        res = self._session().post(
+            url, json={"entries": entries, "auto_reconcile": auto_reconcile}, headers=self._headers(), timeout=self.timeout
+        )
+        return self._handle_response(res)
+
+    def list_purchase_returns(self) -> List[Dict[str, Any]]:
+        url = f"{self.base_url}/api/v1/purchases/returns"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def create_purchase_return(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/purchases/returns"
+        res = self._session().post(url, json=payload, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def list_debit_notes(self, supplier_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        url = f"{self.base_url}/api/v1/purchases/debit-notes"
+        params = {"supplier_id": supplier_id} if supplier_id else {}
+        res = self._session().get(url, params=params, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def reconcile_delivery_cod(self, delivery_id: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/deliveries/{delivery_id}/reconcile-cod"
         res = self._session().post(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 

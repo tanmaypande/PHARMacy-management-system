@@ -46,7 +46,8 @@ class PurchaseService:
         self,
         data: Dict[str, Any],
         actor: str = "system",
-        pharmacy_id: Optional[uuid.UUID] = None
+        pharmacy_id: Optional[uuid.UUID] = None,
+        actor_role: str = "inventory_manager",
     ) -> Dict[str, Any]:
         supplier_id_str = data.get("supplier_id")
         if not supplier_id_str:
@@ -99,10 +100,18 @@ class PurchaseService:
                 exp_date = today.replace(year=today.year + 1)
             else:
                 exp_date = datetime.strptime(exp_date_str, "%Y-%m-%d").date()
-            if exp_date <= today:
-                raise ValueError(
-                    f"Line {idx}: Expired consignment rejected! '{medicine.name}' expiry {exp_date} must be in the future."
-                )
+
+            from app.services.procurement_service import validate_grn_shelf_life
+            validate_grn_shelf_life(
+                self.db,
+                pharmacy_id=resolved_p_id,
+                expiry_date=exp_date,
+                batch_label=f"Line {idx}: {medicine.name} ({batch_num})",
+                actor_role=actor_role,
+                actor_username=actor,
+                owner_exception_approval=bool(data.get("owner_exception_approval", False)),
+                exception_reason=data.get("exception_reason"),
+            )
 
             subtotal = cost * Decimal(qty)
             total_amount += subtotal

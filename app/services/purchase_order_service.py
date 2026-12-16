@@ -199,12 +199,168 @@ class PurchaseOrderService:
             "supplier_notes": updated.supplier_quotation_notes
         }
 
+    def generate_auto_po_drafts(
+        self,
+        *,
+        pharmacy_id: uuid.UUID,
+        actor_username: str = "inventory",
+    ) -> List[Dict[str, Any]]:
+        """Scans low/out-of-stock active medicines and groups them into Draft POs per supplier."""
+        from sqlalchemy import func
+        from app.models.purchase import Purchase
+        from app.models.pharmacy import Notification
+
+        today = date.today()
+        meds = (
+            self.db.query(Medicine)
+            .filter(Medicine.pharmacy_id == pharmacy_id, Medicine.is_active == True)
+            .all()
+        )
+        fallback_supp = (
+            self.db.query(Supplier)
+            .filter(Supplier.pharmacy_id == pharmacy_id, Supplier.is_active == True)
+            .first()
+        )
+        if not fallback_supp:
+            raise ValueError("Cannot generate auto-PO drafts without at least one active Supplier.")
+
+        grouped: Dict[uuid.UUID, List[Dict[str, Any]]] = {}
+        for med in meds:
+            total_qty = (
+                self.db.query(func.coalesce(func.sum(MedicineBatch.quantity), 0))
+                .filter(
+                    MedicineBatch.medicine_id == med.id,
+                    MedicineBatch.pharmacy_id == pharmacy_id,
+                    MedicineBatch.is_active == True,
+                    MedicineBatch.expiry_date >= today,
+                )
+                .scalar()
+                or 0
+            )
+            reorder = int(med.reorder_level or 10)
+            if int(total_qty) > reorder:
+                continue
+
+            # Skip if already present in an open Draft / Pending PO for this pharmacy
+            open_po_exists = (
+                self.db.query(PurchaseOrderItem.id)
+                .join(PurchaseOrder, PurchaseOrderItem.purchase_order_id == PurchaseOrder.id)
+                .filter(
+                    PurchaseOrder.pharmacy_id == pharmacy_id,
+                    PurchaseOrder.status.in_(["Draft", "Pending", "Confirmed"]),
+                    PurchaseOrderItem.medicine_id == med.id,
+                )
+                .first()
+            )
+            if open_po_exists:
+                continue
+
+            last_batch = (
+                self.db.query(MedicineBatch)
+                .filter(MedicineBatch.medicine_id == med.id, MedicineBatch.pharmacy_id == pharmacy_id)
+                .order_by(MedicineBatch.created_at.desc())
+                .first()
+            )
+            supp_id = (last_batch.supplier_id if last_batch and last_batch.supplier_id else None) or fallback_supp.id
+            unit_cost = (
+                last_batch.cost_price
+                if last_batch and last_batch.cost_price and last_batch.cost_price > 0
+                else (med.mrp * Decimal("0.70") if med.mrp else Decimal("25.00"))
+            )
+            order_qty = max(reorder * 2 - int(total_qty), reorder, 10)
+            grouped.setdefault(supp_id, []).append({
+                "medicine": med,
+                "quantity": int(order_qty),
+                "unit_cost": Decimal(str(unit_cost)).quantize(Decimal("0.01")),
+            })
+
+        created_drafts: List[Dict[str, Any]] = []
+        for supp_id, lines in grouped.items():
+            seq = self.po_repo.count_orders() + 1
+            po_num = f"PO-DRAFT-{datetime.now(timezone.utc).year}-{seq:04d}-{uuid.uuid4().hex[:4].upper()}"
+            total_amt = sum(l["unit_cost"] * l["quantity"] for l in lines)
+            po_items = [
+                PurchaseOrderItem(
+                    medicine_id=l["medicine"].id,
+                    quantity_ordered=l["quantity"],
+                    quantity_received=0,
+                    unit_cost_price=l["unit_cost"],
+                    subtotal=l["unit_cost"] * l["quantity"],
+                )
+                for l in lines
+            ]
+            po = PurchaseOrder(
+                po_number=po_num,
+                pharmacy_id=pharmacy_id,
+                supplier_id=supp_id,
+                status="Draft",
+                total_amount=total_amt,
+                notes=f"[AUTO-DRAFT] Generated from reorder levels ({len(lines)} low-stock items)",
+                created_by=actor_username,
+                items=po_items,
+            )
+            self.db.add(po)
+            self.db.flush()
+            created_drafts.append({
+                "id": str(po.id),
+                "po_number": po.po_number,
+                "supplier_id": str(supp_id),
+                "status": po.status,
+                "items_count": len(lines),
+                "total_amount": float(total_amt),
+            })
+
+        if created_drafts:
+            self.db.add(
+                Notification(
+                    pharmacy_id=pharmacy_id,
+                    recipient_role="inventory_manager",
+                    title=f"Auto-PO Drafts Ready ({len(created_drafts)})",
+                    message=f"Generated {len(created_drafts)} draft Purchase Order(s) for medicines below reorder threshold.",
+                    is_read=False,
+                )
+            )
+            self.db.commit()
+            self.audit_repo.log_action(
+                actor_username,
+                "AUTO_DRAFT_PO",
+                "PurchaseOrder",
+                "batch",
+                f"Generated {len(created_drafts)} auto-PO drafts from low-stock items",
+                pharmacy_id=pharmacy_id,
+            )
+        return created_drafts
+
+    def submit_draft_order(
+        self,
+        po_id: str,
+        *,
+        pharmacy_id: Optional[uuid.UUID] = None,
+        actor_username: str = "inventory",
+    ) -> Dict[str, Any]:
+        po = self.po_repo.get_by_id(uuid.UUID(str(po_id)))
+        if not po:
+            raise ValueError("Purchase Order not found.")
+        if pharmacy_id is not None and po.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied.")
+        if po.status != "Draft":
+            raise ValueError(f"Only 'Draft' orders can be submitted (current status: {po.status}).")
+        po.status = "Pending"
+        self.db.commit()
+        self.audit_repo.log_action(
+            actor_username, "SUBMIT_PO_DRAFT", "PurchaseOrder", str(po.id), f"Submitted {po.po_number} to supplier", pharmacy_id=po.pharmacy_id
+        )
+        return {"id": str(po.id), "po_number": po.po_number, "status": po.status}
+
     def receive_order_goods(
         self,
         po_id: str,
         received_batches: List[Dict[str, Any]],
         actor_username: str = "inventory",
-        pharmacy_id: Optional[uuid.UUID] = None
+        pharmacy_id: Optional[uuid.UUID] = None,
+        actor_role: str = "inventory_manager",
+        owner_exception_approval: bool = False,
+        exception_reason: Optional[str] = None,
     ) -> Dict[str, Any]:
         po = self.db.execute(
             select(PurchaseOrder)
@@ -242,10 +398,17 @@ class PurchaseOrderService:
             if cost < 0 or selling < 0:
                 raise ValueError(f"Line {idx}: Prices for {med.name} cannot be negative.")
             exp_date = datetime.strptime(b_info.get("expiry_date") or "2027-12-31", "%Y-%m-%d").date()
-            if exp_date <= today:
-                raise ValueError(
-                    f"Line {idx}: Expired consignment rejected! '{med.name}' expiry {exp_date} must be in the future."
-                )
+            from app.services.procurement_service import validate_grn_shelf_life
+            validate_grn_shelf_life(
+                self.db,
+                pharmacy_id=resolved_p_id,
+                expiry_date=exp_date,
+                batch_label=f"Line {idx}: {med.name}",
+                actor_role=actor_role,
+                actor_username=actor_username,
+                owner_exception_approval=owner_exception_approval,
+                exception_reason=exception_reason,
+            )
             batch_num = (b_info.get("batch_number") or f"LOT-{datetime.now(timezone.utc).strftime('%m%d%H%M')}").strip()
             validated_rows.append({
                 "med_id": med_id,
