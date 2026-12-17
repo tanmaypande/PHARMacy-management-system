@@ -11,6 +11,7 @@ from app.ui.components import (
     StatusBadge,
     ResponsiveGrid,
 )
+from app.ui.components.patient_messages_panel import PharmacyPatientMessagesPanel
 from app.client.api_client import APIClient
 
 
@@ -59,6 +60,11 @@ class PharmacistView(ctk.CTkFrame):
         self.page_header.add_secondary_button("Dispense Rx", self._on_dispense_click, width=106)
         self.page_header.add_secondary_button("Search Medicine", lambda: self._nav("medicines"), width=124)
         self.page_header.add_secondary_button("View Customers", lambda: self._nav("customers"), width=120)
+        self.btn_msg_shortcut = self.page_header.add_secondary_button(
+            "Messages (0)",
+            lambda: self.tabview.set("Patient Messages & Inquiries"),
+            width=114,
+        )
         self.page_header.grid(row=0, column=0, sticky="ew", padx=24, pady=(18, 10))
 
         # 2. 4 Clinical KPI Cards
@@ -97,6 +103,7 @@ class PharmacistView(ctk.CTkFrame):
         self.tab_history = self.tabview.add("Patient Medication Profiles")
         self.tab_recent_sales = self.tabview.add("Recent Sales")
         self.tab_clinical_cdss = self.tabview.add("CDSS & Clinical Audit")
+        self.tab_messages = self.tabview.add("Patient Messages & Inquiries")
 
         self._build_queue_tab()
         self._build_activity_tab()
@@ -104,6 +111,7 @@ class PharmacistView(ctk.CTkFrame):
         self._build_history_tab()
         self._build_recent_sales_tab()
         self._build_clinical_cdss_tab()
+        self._build_messages_tab()
 
     def on_viewport_resize(self, width: int):
         if self._kpi_grid:
@@ -259,6 +267,25 @@ class PharmacistView(ctk.CTkFrame):
         self.tbl_clin_logs = DataTable(tab, columns=log_cols, show_search=True, search_placeholder="Filter safety audit logs...")
         self.tbl_clin_logs.grid(row=1, column=1, sticky="nsew", padx=(6, 10), pady=(0, 10))
 
+    def _build_messages_tab(self):
+        tab = self.tab_messages
+        tab.grid_rowconfigure(0, weight=1)
+        tab.grid_columnconfigure(0, weight=1)
+        self.messages_panel = PharmacyPatientMessagesPanel(
+            tab,
+            self.api_client,
+            on_unread_changed=self._update_unread_msg_badge,
+        )
+        self.messages_panel.grid(row=0, column=0, sticky="nsew")
+
+    def _update_unread_msg_badge(self, unread_cnt: int):
+        if hasattr(self, "btn_msg_shortcut") and self.btn_msg_shortcut.winfo_exists():
+            self.btn_msg_shortcut.configure(
+                text=f"Messages ({unread_cnt})",
+                fg_color=Theme.WARNING_BG if unread_cnt > 0 else Theme.SECONDARY,
+                text_color=Theme.WARNING_TEXT if unread_cnt > 0 else Theme.SECONDARY_TEXT,
+            )
+
     def load_data(self):
         if getattr(self, "_is_loading", False):
             return
@@ -268,11 +295,17 @@ class PharmacistView(ctk.CTkFrame):
         status_f = self.cmb_status_filter.get()
 
         def _fetch():
+            msgs = []
+            try:
+                msgs = self.api_client.list_pharmacy_messages()
+            except Exception:
+                msgs = []
             return {
                 "metrics": self.api_client.get_pharmacist_dashboard(),
                 "rxs": self.api_client.list_pharmacist_prescriptions(status=status_f),
                 "ddis": self.api_client.list_drug_interactions(),
                 "clin_logs": self.api_client.list_clinical_safety_logs(limit=80),
+                "messages": msgs,
             }
 
         run_in_background(_fetch, on_success=self._on_data_loaded, on_error=self._on_data_error, widget=self)
@@ -335,6 +368,8 @@ class PharmacistView(ctk.CTkFrame):
             self.tbl_ddi_ref.set_data(payload.get("ddis") or [])
         if hasattr(self, "tbl_clin_logs"):
             self.tbl_clin_logs.set_data(payload.get("clin_logs") or [])
+        if hasattr(self, "messages_panel"):
+            self.messages_panel.set_threads(payload.get("messages") or [])
 
     def _on_select_rx(self, row: Dict[str, Any]):
         self.selected_rx = row

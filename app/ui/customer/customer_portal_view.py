@@ -57,6 +57,16 @@ class CustomerPortalView(ctk.CTkFrame):
             on_refresh=self.load_data,
         )
         self.page_header.add_secondary_button("My Invoices", lambda: self.tabview.set("My Orders & Invoices"), width=102)
+        self.btn_header_deliveries = self.page_header.add_secondary_button(
+            "Deliveries & OTP",
+            lambda: self.tabview.set("My Deliveries & OTP"),
+            width=122,
+        )
+        self.btn_header_messages = self.page_header.add_secondary_button(
+            "Messages",
+            lambda: self.tabview.set("Contact Pharmacy"),
+            width=98,
+        )
         self.page_header.grid(row=0, column=0, sticky="ew", padx=24, pady=(18, 10))
 
         # 2. 4 Personal KPI Cards
@@ -93,12 +103,14 @@ class CustomerPortalView(ctk.CTkFrame):
         self.tab_profile = self.tabview.add("My Profile")
         self.tab_prescriptions = self.tabview.add("My Prescriptions")
         self.tab_invoices = self.tabview.add("My Orders & Invoices")
+        self.tab_deliveries = self.tabview.add("My Deliveries & OTP")
         self.tab_contact = self.tabview.add("Contact Pharmacy")
 
         self._build_overview_tab()
         self._build_profile_tab()
         self._build_prescriptions_tab()
         self._build_invoices_tab()
+        self._build_deliveries_tab()
         self._build_contact_tab()
 
     def on_viewport_resize(self, width: int):
@@ -260,32 +272,145 @@ class CustomerPortalView(ctk.CTkFrame):
         self.tbl_invoices = DataTable(tab, columns=cols, actions=actions, show_search=True, search_placeholder="Search invoice # or date...")
         self.tbl_invoices.grid(row=1, column=0, sticky="nsew", padx=10, pady=(4, 10))
 
+    def _build_deliveries_tab(self):
+        tab = self.tab_deliveries
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(1, weight=1)
+
+        info = ctk.CTkFrame(tab, fg_color=Theme.INFO_BG, corner_radius=8)
+        info.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 6))
+        self.lbl_dlv_channel_info = ctk.CTkLabel(
+            info,
+            text="Delivery Verification Security: Share your 4-digit OTP with the courier ONLY when your medicines are handed over.",
+            font=accessibility_manager.get_font(11, weight="bold"),
+            text_color=Theme.INFO_TEXT,
+            anchor="w",
+        )
+        self.lbl_dlv_channel_info.pack(side="left", padx=12, pady=8, fill="x", expand=True)
+        ctk.CTkButton(
+            info,
+            text="Refresh OTP & Status",
+            width=142,
+            height=28,
+            fg_color=Theme.PRIMARY,
+            hover_color=Theme.PRIMARY_HOVER,
+            font=accessibility_manager.get_font(11, weight="bold"),
+            command=self.load_data,
+        ).pack(side="right", padx=10, pady=6)
+
+        self.scroll_patient_deliveries = ctk.CTkScrollableFrame(tab, fg_color="transparent")
+        self.scroll_patient_deliveries.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
+        self.lbl_dlv_tab_status = ctk.CTkLabel(
+            tab, text="", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.SUCCESS_TEXT, anchor="w"
+        )
+        self.lbl_dlv_tab_status.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 6))
+
     def _build_contact_tab(self):
         tab = self.tab_contact
-        container = SectionCard(tab, title="Contact Pharmacy Dispensary", subtitle="Ask a licensed pharmacist about refills, dosing, or delivery")
-        container.pack(fill="x", padx=20, pady=20)
+        tab.grid_rowconfigure(0, weight=1)
+        tab.grid_columnconfigure(0, weight=4)
+        tab.grid_columnconfigure(1, weight=6)
+        self._is_sending_msg = False
+        self._is_sending_followup = False
+        self.patient_threads: List[Dict[str, Any]] = []
+        self.selected_patient_thread: Optional[Dict[str, Any]] = None
 
-        self.txt_contact_name = self._make_input(container.body, "Your Name *", "")
-        self.txt_contact_email = self._make_input(container.body, "Email Address *", "")
-        self.txt_contact_subj = self._make_input(container.body, "Inquiry Subject *", "Question about dosage / refill")
+        # Left Card: Compose & Send Message
+        compose_card = SectionCard(
+            tab,
+            title="Message Your Pharmacy",
+            subtitle="Ask a pharmacist about refills, dosing, side effects, or delivery",
+        )
+        compose_card.grid(row=0, column=0, sticky="nsew", padx=(10, 5), pady=10)
 
-        ctk.CTkLabel(container.body, text="Message / Details *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", pady=(6, 2))
-        self.txt_contact_msg = ctk.CTkTextbox(container.body, height=90, font=accessibility_manager.get_font(12))
-        self.txt_contact_msg.pack(fill="x", pady=(0, 10))
+        self.txt_contact_name = self._make_input(compose_card.body, "Your Name *", "")
+        self.txt_contact_email = self._make_input(compose_card.body, "Email Address *", "")
+        self.txt_contact_subj = self._make_input(compose_card.body, "Subject *", "Question about dosage / refill")
 
-        self.lbl_contact_res = ctk.CTkLabel(container.body, text="", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.SUCCESS_TEXT)
-        self.lbl_contact_res.pack(pady=2)
+        ctk.CTkLabel(compose_card.body, text="Message *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", pady=(6, 2))
+        self.txt_contact_msg = ctk.CTkTextbox(compose_card.body, height=110, font=accessibility_manager.get_font(12))
+        self.txt_contact_msg.pack(fill="x", pady=(0, 8))
 
-        ctk.CTkButton(
-            container.body,
-            text="Transmit Inquiry to Dispensary",
+        self.lbl_contact_res = ctk.CTkLabel(compose_card.body, text="", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.SUCCESS_TEXT, wraplength=340, justify="left")
+        self.lbl_contact_res.pack(anchor="w", pady=2)
+
+        self.btn_send_message = ctk.CTkButton(
+            compose_card.body,
+            text="Send Message",
             height=36,
             corner_radius=Theme.RADIUS_BUTTON,
             font=accessibility_manager.get_font(12, weight="bold"),
             fg_color=Theme.PRIMARY,
             hover_color=Theme.PRIMARY_HOVER,
-            command=self._submit_contact_ticket
-        ).pack(anchor="e", pady=(6, 4))
+            command=self._submit_contact_ticket,
+        )
+        self.btn_send_message.pack(fill="x", pady=(6, 4))
+
+        # Right Card: Message History & Pharmacy Replies
+        hist_card = SectionCard(
+            tab,
+            title="Message History & Pharmacy Replies",
+            subtitle="Select a conversation below to read replies or send a follow-up",
+            action_text="Refresh",
+            action_command=self._refresh_patient_messages,
+        )
+        hist_card.grid(row=0, column=1, sticky="nsew", padx=(5, 10), pady=10)
+        hist_card.body.grid_rowconfigure(0, weight=2)
+        hist_card.body.grid_rowconfigure(2, weight=3)
+        hist_card.body.grid_columnconfigure(0, weight=1)
+
+        self.scroll_msg_threads = ctk.CTkScrollableFrame(hist_card.body, fg_color=Theme.BG_MUTED, corner_radius=6, height=130)
+        self.scroll_msg_threads.grid(row=0, column=0, sticky="nsew", pady=(0, 6))
+
+        th_bar = ctk.CTkFrame(hist_card.body, fg_color="transparent")
+        th_bar.grid(row=1, column=0, sticky="ew", pady=(0, 4))
+        self.lbl_pat_thread_title = ctk.CTkLabel(
+            th_bar,
+            text="Conversation Timeline",
+            font=accessibility_manager.get_font(11, weight="bold"),
+            text_color=Theme.TEXT_MAIN,
+            anchor="w",
+        )
+        self.lbl_pat_thread_title.pack(side="left", fill="x", expand=True)
+        self.btn_pat_mark_read = ctk.CTkButton(
+            th_bar,
+            text="Mark Read",
+            width=88,
+            height=24,
+            fg_color=Theme.SECONDARY,
+            hover_color=Theme.SECONDARY_HOVER,
+            text_color=Theme.SECONDARY_TEXT,
+            font=accessibility_manager.get_font(10, weight="bold"),
+            command=self._mark_selected_patient_msg_read,
+        )
+        self.btn_pat_mark_read.pack(side="right")
+
+        self.scroll_msg_timeline = ctk.CTkScrollableFrame(hist_card.body, fg_color=Theme.BG_MUTED, corner_radius=6, height=150)
+        self.scroll_msg_timeline.grid(row=2, column=0, sticky="nsew", pady=(0, 6))
+
+        fup_row = ctk.CTkFrame(hist_card.body, fg_color="transparent")
+        fup_row.grid(row=3, column=0, sticky="ew")
+        self.entry_pat_followup = ctk.CTkEntry(
+            fup_row,
+            placeholder_text="Write a follow-up reply in this conversation...",
+            height=34,
+            fg_color=Theme.BG_INPUT,
+            border_color=Theme.BORDER,
+            font=accessibility_manager.get_font(11),
+        )
+        self.entry_pat_followup.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.entry_pat_followup.bind("<Return>", lambda _e: self._send_patient_followup())
+        self.btn_send_followup = ctk.CTkButton(
+            fup_row,
+            text="Send Reply",
+            width=102,
+            height=34,
+            fg_color=Theme.PRIMARY,
+            hover_color=Theme.PRIMARY_HOVER,
+            font=accessibility_manager.get_font(11, weight="bold"),
+            command=self._send_patient_followup,
+        )
+        self.btn_send_followup.pack(side="right")
 
     def _make_input(self, parent, label: str, val: str):
         ctk.CTkLabel(parent, text=label, font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", pady=(6, 2))
@@ -311,12 +436,24 @@ class CustomerPortalView(ctk.CTkFrame):
         search = self.txt_catalog_search.get().strip() or None
 
         def _fetch():
+            deliveries = []
+            try:
+                deliveries = self.api_client.list_my_deliveries()
+            except Exception:
+                deliveries = []
+            messages = []
+            try:
+                messages = self.api_client.list_my_messages()
+            except Exception:
+                messages = []
             return {
                 "metrics": self.api_client.get_customer_dashboard(),
                 "prof": self.api_client.get_customer_profile(),
                 "catalog": self.api_client.get_customer_catalog(search=search),
                 "rxs": self.api_client.list_my_prescriptions(),
                 "invoices": self.api_client.list_my_orders(),
+                "deliveries": deliveries,
+                "messages": messages,
             }
 
         run_in_background(_fetch, on_success=self._on_data_loaded, on_error=self._on_data_error, widget=self)
@@ -399,6 +536,10 @@ class CustomerPortalView(ctk.CTkFrame):
                 ctk.CTkLabel(rf, text=f"{rx.get('rx_number')} • {rx.get('doctor_name')}", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=10, pady=5)
                 StatusBadge(rf, text=rx.get("status", "Pending"), variant=rx.get("status", "pending")).pack(side="right", padx=6, pady=3)
 
+        self._render_patient_deliveries(payload.get("deliveries") or [])
+        self._render_patient_messages(payload.get("messages") or [])
+        self._sync_header_bell()
+
     def _save_profile(self):
         ok_ph, clean_phone, err_msg = self.txt_prof_phone.validate(required=True)
         if not ok_ph:
@@ -432,7 +573,7 @@ class CustomerPortalView(ctk.CTkFrame):
             return
         try:
             tracking = self.api_client.track_my_order_delivery(sale_id)
-            CustomerDeliveryTrackModal(self.winfo_toplevel(), tracking)
+            CustomerDeliveryTrackModal(self.winfo_toplevel(), tracking, api_client=self.api_client, on_updated=self.load_data)
         except Exception as e:
             err_msg = str(e).replace("RuntimeError: ", "")
             if "No home delivery" in err_msg or "404" in err_msg:
@@ -568,28 +709,360 @@ class CustomerPortalView(ctk.CTkFrame):
 
         ctk.CTkButton(box, text="Submit Repayment", height=36, fg_color=Theme.PRIMARY, command=_submit).pack(fill="x", pady=(8, 0))
 
+    def _render_patient_deliveries(self, deliveries: List[Dict[str, Any]]):
+        if not hasattr(self, "scroll_patient_deliveries"):
+            return
+        for w in self.scroll_patient_deliveries.winfo_children():
+            w.destroy()
+
+        active_otp_cnt = sum(1 for d in deliveries if d.get("otp_status") == "Pending" and d.get("customer_delivery_otp"))
+        if hasattr(self, "btn_header_deliveries") and self.btn_header_deliveries.winfo_exists():
+            self.btn_header_deliveries.configure(
+                text=f"Deliveries & OTP ({active_otp_cnt})" if active_otp_cnt > 0 else "Deliveries & OTP",
+                fg_color=Theme.WARNING_BG if active_otp_cnt > 0 else Theme.SECONDARY,
+                text_color=Theme.WARNING_TEXT if active_otp_cnt > 0 else Theme.SECONDARY_TEXT,
+            )
+
+        if not deliveries:
+            ctk.CTkLabel(
+                self.scroll_patient_deliveries,
+                text="No scheduled home deliveries yet.\nWhen pharmacy dispatches an order for delivery, your tracking status and 4-digit OTP appear here.",
+                font=accessibility_manager.get_font(12),
+                text_color=Theme.TEXT_MUTED,
+                justify="center",
+            ).pack(pady=36)
+            return
+
+        for d in deliveries:
+            card = ctk.CTkFrame(
+                self.scroll_patient_deliveries,
+                fg_color=Theme.BG_CARD,
+                corner_radius=8,
+                border_width=1,
+                border_color=Theme.BORDER,
+            )
+            card.pack(fill="x", pady=5, padx=2)
+
+            top = ctk.CTkFrame(card, fg_color="transparent")
+            top.pack(fill="x", padx=14, pady=(10, 4))
+            ctk.CTkLabel(
+                top,
+                text=f"{d.get('tracking_number', '')}  •  Bill {d.get('invoice_number', '')}",
+                font=accessibility_manager.get_font(13, weight="bold"),
+                text_color=Theme.PRIMARY,
+            ).pack(side="left")
+            StatusBadge(top, text=d.get("status", "Packed"), variant=d.get("status", "info")).pack(side="right")
+
+            ctk.CTkLabel(
+                card,
+                text=f"Courier: {d.get('courier_name') or 'Pending assignment'}  •  Address: {d.get('delivery_address') or '-'}",
+                font=accessibility_manager.get_font(11),
+                text_color=Theme.TEXT_MAIN,
+                anchor="w",
+            ).pack(fill="x", padx=14)
+
+            otp_st = d.get("otp_status", "Pending")
+            otp_val = d.get("customer_delivery_otp")
+            otp_bar = ctk.CTkFrame(
+                card,
+                fg_color=Theme.SUCCESS_BG if otp_st == "Verified" else (Theme.WARNING_BG if otp_st == "Pending" else Theme.DANGER_BG),
+                corner_radius=6,
+            )
+            otp_bar.pack(fill="x", padx=14, pady=(8, 4))
+
+            if otp_st == "Pending" and otp_val:
+                otp_txt = f"Your 4-Digit Handover OTP:  {otp_val}   •   Expires: {d.get('otp_expires_at') or '—'}   •   Channel: {d.get('otp_channel', 'Patient Portal')}"
+            elif otp_st == "Verified":
+                otp_txt = f"✓ Delivery OTP Verified at {d.get('otp_verified_at') or d.get('delivered_at') or ''} (OTP invalidated after use)"
+            else:
+                otp_txt = f"OTP Status: {otp_st}. Click 'Resend OTP' to receive a fresh 4-digit code."
+
+            ctk.CTkLabel(
+                otp_bar,
+                text=otp_txt,
+                font=accessibility_manager.get_font(12, weight="bold"),
+                text_color=Theme.SUCCESS_TEXT if otp_st == "Verified" else (Theme.WARNING_TEXT if otp_st == "Pending" else Theme.DANGER_TEXT),
+                anchor="w",
+            ).pack(side="left", padx=10, pady=8, fill="x", expand=True)
+
+            btn_row = ctk.CTkFrame(card, fg_color="transparent")
+            btn_row.pack(fill="x", padx=14, pady=(2, 10))
+            ctk.CTkLabel(
+                btn_row,
+                text=d.get("otp_channel_notice", ""),
+                font=accessibility_manager.get_font(10),
+                text_color=Theme.TEXT_MUTED,
+                wraplength=540,
+                justify="left",
+            ).pack(side="left", fill="x", expand=True)
+
+            ctk.CTkButton(
+                btn_row,
+                text="Timeline & Details",
+                width=120,
+                height=28,
+                fg_color=Theme.SECONDARY,
+                hover_color=Theme.SECONDARY_HOVER,
+                text_color=Theme.SECONDARY_TEXT,
+                font=accessibility_manager.get_font(11, weight="bold"),
+                command=lambda dlv=d: CustomerDeliveryTrackModal(
+                    self.winfo_toplevel(), dlv, api_client=self.api_client, on_updated=self.load_data
+                ),
+            ).pack(side="right", padx=(6, 0))
+
+            if d.get("status") not in ("Delivered", "Returned", "Cancelled"):
+                ctk.CTkButton(
+                    btn_row,
+                    text="Resend OTP",
+                    width=102,
+                    height=28,
+                    fg_color=Theme.PRIMARY,
+                    hover_color=Theme.PRIMARY_HOVER,
+                    font=accessibility_manager.get_font(11, weight="bold"),
+                    command=lambda did=d["id"]: self._resend_patient_otp(did),
+                ).pack(side="right")
+
+    def _resend_patient_otp(self, delivery_id: str):
+        self.lbl_dlv_tab_status.configure(text="Requesting a fresh 4-digit OTP...", text_color=Theme.TEXT_MUTED)
+
+        def _done(updated):
+            self.lbl_dlv_tab_status.configure(
+                text=f"✓ Fresh OTP generated for {updated.get('tracking_number')}: {updated.get('customer_delivery_otp') or 'Updated'}",
+                text_color=Theme.SUCCESS_TEXT,
+            )
+            self.load_data()
+
+        def _err(exc):
+            self.lbl_dlv_tab_status.configure(
+                text=f"⚠ {str(exc).replace('RuntimeError: ', '')}",
+                text_color=Theme.DANGER_TEXT,
+            )
+
+        run_in_background(
+            lambda: self.api_client.resend_my_delivery_otp(delivery_id),
+            on_success=_done,
+            on_error=_err,
+            widget=self,
+        )
+
+    def _refresh_patient_messages(self):
+        run_in_background(
+            lambda: self.api_client.list_my_messages(),
+            on_success=self._render_patient_messages,
+            on_error=lambda exc: self.lbl_contact_res.configure(
+                text=str(exc).replace("RuntimeError: ", "")[:75],
+                text_color=Theme.DANGER_TEXT,
+            ),
+            widget=self,
+        )
+
+    def _render_patient_messages(self, threads: List[Dict[str, Any]]):
+        self.patient_threads = threads or []
+        unread = sum(1 for t in self.patient_threads if not t.get("is_read_by_customer", True))
+        if hasattr(self, "btn_header_messages") and self.btn_header_messages.winfo_exists():
+            self.btn_header_messages.configure(
+                text=f"Messages ({unread})" if unread > 0 else "Messages",
+                fg_color=Theme.WARNING_BG if unread > 0 else Theme.SECONDARY,
+                text_color=Theme.WARNING_TEXT if unread > 0 else Theme.SECONDARY_TEXT,
+            )
+
+        for w in self.scroll_msg_threads.winfo_children():
+            w.destroy()
+
+        if not self.patient_threads:
+            ctk.CTkLabel(
+                self.scroll_msg_threads,
+                text="No messages sent yet. Use the form on the left to contact your pharmacy.",
+                font=accessibility_manager.get_font(11),
+                text_color=Theme.TEXT_MUTED,
+            ).pack(pady=24)
+            self.selected_patient_thread = None
+            self._render_patient_thread_timeline()
+            return
+
+        sel_id = str(self.selected_patient_thread.get("id")) if self.selected_patient_thread else None
+        matched = next((t for t in self.patient_threads if str(t.get("id")) == sel_id), None)
+        self.selected_patient_thread = matched or self.patient_threads[0]
+
+        for t in self.patient_threads:
+            is_sel = bool(self.selected_patient_thread and str(t.get("id")) == str(self.selected_patient_thread.get("id")))
+            has_unread_reply = not bool(t.get("is_read_by_customer", True))
+            bg = Theme.PRIMARY_LIGHT if is_sel else (Theme.WARNING_BG if has_unread_reply else Theme.BG_CARD)
+            card = ctk.CTkFrame(self.scroll_msg_threads, fg_color=bg, corner_radius=6)
+            card.pack(fill="x", pady=3, padx=4)
+
+            top = ctk.CTkFrame(card, fg_color="transparent")
+            top.pack(fill="x", padx=8, pady=(5, 2))
+            ctk.CTkLabel(
+                top,
+                text=f"{t.get('subject', 'Inquiry')}  •  {t.get('ticket_number', '')}",
+                font=accessibility_manager.get_font(11, weight="bold"),
+                text_color=Theme.TEXT_MAIN,
+                anchor="w",
+            ).pack(side="left", fill="x", expand=True)
+            StatusBadge(
+                top,
+                text="New Reply" if has_unread_reply else t.get("status", "Open"),
+                variant="warning" if has_unread_reply else t.get("status", "info"),
+            ).pack(side="right")
+
+            ctk.CTkLabel(
+                card,
+                text=f"{t.get('last_message_preview', '')}  •  {t.get('updated_at', t.get('created_at', ''))}",
+                font=accessibility_manager.get_font(10),
+                text_color=Theme.TEXT_MUTED,
+                anchor="w",
+            ).pack(fill="x", padx=8, pady=(0, 5))
+
+            for w in card.winfo_children() + [card]:
+                w.bind("<Button-1>", lambda _e, th=t: self._select_patient_thread(th), add="+")
+
+        self._render_patient_thread_timeline()
+
+    def _select_patient_thread(self, thread: Dict[str, Any]):
+        self.selected_patient_thread = thread
+        self._render_patient_thread_timeline()
+        if not thread.get("is_read_by_customer", True):
+            self._mark_selected_patient_msg_read()
+
+    def _render_patient_thread_timeline(self):
+        for w in self.scroll_msg_timeline.winfo_children():
+            w.destroy()
+        t = self.selected_patient_thread
+        if not t:
+            self.lbl_pat_thread_title.configure(text="Conversation Timeline")
+            return
+        self.lbl_pat_thread_title.configure(text=f"{t.get('subject', '')} ({t.get('status', 'Open')})")
+        for m in (t.get("messages") or []):
+            is_cust = m.get("sender_role") == "customer"
+            bubble = ctk.CTkFrame(
+                self.scroll_msg_timeline,
+                fg_color=Theme.BG_CARD if is_cust else Theme.INFO_BG,
+                corner_radius=6,
+            )
+            bubble.pack(fill="x", padx=4, pady=3)
+            who = "You" if is_cust else f"Pharmacy ({m.get('sender_name', 'Staff')})"
+            ctk.CTkLabel(
+                bubble,
+                text=f"{who}  •  {m.get('created_at', '')}",
+                font=accessibility_manager.get_font(10, weight="bold"),
+                text_color=Theme.TEXT_MAIN if is_cust else Theme.PRIMARY,
+                anchor="w",
+            ).pack(fill="x", padx=8, pady=(5, 1))
+            ctk.CTkLabel(
+                bubble,
+                text=m.get("body", ""),
+                font=accessibility_manager.get_font(11),
+                text_color=Theme.TEXT_MAIN,
+                wraplength=440,
+                justify="left",
+                anchor="w",
+            ).pack(fill="x", padx=8, pady=(0, 5))
+
+    def _mark_selected_patient_msg_read(self):
+        if not self.selected_patient_thread:
+            return
+        tid = str(self.selected_patient_thread.get("id"))
+        try:
+            updated = self.api_client.mark_my_message_read(tid)
+            for idx, item in enumerate(self.patient_threads):
+                if str(item.get("id")) == tid:
+                    self.patient_threads[idx] = updated
+                    break
+            self.selected_patient_thread = updated
+            self._render_patient_messages(self.patient_threads)
+            self._sync_header_bell()
+        except Exception:
+            pass
+
+    def _send_patient_followup(self):
+        if self._is_sending_followup or not self.selected_patient_thread:
+            return
+        body = self.entry_pat_followup.get().strip()
+        if not body:
+            self.lbl_contact_res.configure(text="Enter a follow-up message before clicking Send Reply.", text_color=Theme.DANGER_TEXT)
+            return
+        tid = str(self.selected_patient_thread.get("id"))
+        self._is_sending_followup = True
+        self.btn_send_followup.configure(state="disabled", text="Sending...")
+
+        def _done(updated):
+            self._is_sending_followup = False
+            self.btn_send_followup.configure(state="normal", text="Send Reply")
+            self.entry_pat_followup.delete(0, "end")
+            for idx, item in enumerate(self.patient_threads):
+                if str(item.get("id")) == tid:
+                    self.patient_threads[idx] = updated
+                    break
+            self.selected_patient_thread = updated
+            self._render_patient_messages(self.patient_threads)
+            self.lbl_contact_res.configure(text="✓ Follow-up sent to pharmacy.", text_color=Theme.SUCCESS_TEXT)
+
+        def _err(exc):
+            self._is_sending_followup = False
+            self.btn_send_followup.configure(state="normal", text="Send Reply")
+            self.lbl_contact_res.configure(text=str(exc).replace("RuntimeError: ", "")[:80], text_color=Theme.DANGER_TEXT)
+
+        run_in_background(
+            lambda: self.api_client.reply_my_message(tid, body),
+            on_success=_done,
+            on_error=_err,
+            widget=self,
+        )
+
+    def _sync_header_bell(self):
+        try:
+            top = self.winfo_toplevel()
+            hdr = getattr(top, "top_header", None)
+            if hdr and hasattr(hdr, "refresh_notifications"):
+                hdr.refresh_notifications()
+        except Exception:
+            pass
+
     def _submit_contact_ticket(self):
+        if getattr(self, "_is_sending_msg", False):
+            return
         name = self.txt_contact_name.get().strip()
         email = self.txt_contact_email.get().strip()
         subj = self.txt_contact_subj.get().strip()
         msg = self.txt_contact_msg.get("1.0", "end").strip()
 
-        if not all([name, email, subj, msg]):
-            self.lbl_contact_res.configure(text="Please complete all inquiry fields.", text_color=Theme.DANGER_TEXT)
+        if not msg or not subj:
+            self.lbl_contact_res.configure(text="Please enter both a subject and a message before sending.", text_color=Theme.DANGER_TEXT)
             return
 
-        try:
-            self.api_client.submit_customer_support_ticket({
-                "sender_name": name,
-                "sender_email": email,
-                "subject": subj,
-                "message": msg
-            })
-            self.lbl_contact_res.configure(text="✓ Inquiry submitted successfully. Dispensary staff will follow up.", text_color=Theme.SUCCESS_TEXT)
-            self.txt_contact_subj.delete(0, "end")
+        self._is_sending_msg = True
+        self.btn_send_message.configure(state="disabled", text="Sending...")
+        self.lbl_contact_res.configure(text="Sending message to pharmacy...", text_color=Theme.TEXT_MUTED)
+
+        def _done(created):
+            self._is_sending_msg = False
+            self.btn_send_message.configure(state="normal", text="Send Message")
+            self.lbl_contact_res.configure(
+                text=f"✓ Message sent ({created.get('ticket_number', '')}). Pharmacy staff have been notified.",
+                text_color=Theme.SUCCESS_TEXT,
+            )
             self.txt_contact_msg.delete("1.0", "end")
-        except Exception as e:
-            self.lbl_contact_res.configure(text=str(e)[:45], text_color=Theme.DANGER_TEXT)
+            self.selected_patient_thread = created
+            self._refresh_patient_messages()
+            self._sync_header_bell()
+
+        def _err(exc):
+            self._is_sending_msg = False
+            self.btn_send_message.configure(state="normal", text="Send Message")
+            self.lbl_contact_res.configure(text=str(exc).replace("RuntimeError: ", "")[:85], text_color=Theme.DANGER_TEXT)
+
+        run_in_background(
+            lambda: self.api_client.send_message_to_pharmacy({
+                "sender_name": name or None,
+                "sender_email": email or None,
+                "subject": subj,
+                "message": msg,
+            }),
+            on_success=_done,
+            on_error=_err,
+            widget=self,
+        )
 
 
 class UploadPrescriptionModal(ctk.CTkToplevel):
@@ -662,13 +1135,15 @@ class UploadPrescriptionModal(ctk.CTkToplevel):
 
 
 class CustomerDeliveryTrackModal(ctk.CTkToplevel):
-    """Patient-facing outbound home delivery status & timeline modal."""
+    """Patient-facing outbound home delivery status, secure 4-digit OTP box, resend action & timeline modal."""
 
-    def __init__(self, parent, tracking: Dict[str, Any]):
+    def __init__(self, parent, tracking: Dict[str, Any], api_client: Optional[APIClient] = None, on_updated: Optional[Callable[[], None]] = None):
         super().__init__(parent)
         self.tracking = tracking
-        self.title(f"Delivery Tracking — {tracking.get('tracking_number') or tracking.get('invoice_number') or 'Order'}")
-        self.geometry("540x480")
+        self.api_client = api_client
+        self.on_updated = on_updated
+        self.title(f"Delivery Tracking & Handover OTP — {tracking.get('tracking_number') or tracking.get('invoice_number') or 'Order'}")
+        self.geometry("580x590")
         self.resizable(False, False)
         Theme.style_modal(self)
         self.transient(parent)
@@ -684,9 +1159,51 @@ class CustomerDeliveryTrackModal(ctk.CTkToplevel):
             ctk.CTkButton(box, text="Close", width=110, fg_color=Theme.PRIMARY, command=self.destroy).pack(pady=24)
             return
 
-        ctk.CTkLabel(box, text=f"{tracking.get('tracking_number', '')}  •  Status: {tracking.get('status', '')}", font=accessibility_manager.get_font(16, weight="bold"), text_color=Theme.PRIMARY).pack(anchor="w", padx=18, pady=(16, 4))
+        ctk.CTkLabel(box, text=f"{tracking.get('tracking_number', '')}  •  Status: {tracking.get('status', '')}", font=accessibility_manager.get_font(16, weight="bold"), text_color=Theme.PRIMARY).pack(anchor="w", padx=18, pady=(14, 4))
         ctk.CTkLabel(box, text=f"Courier: {tracking.get('courier_name') or 'Pending assignment'}  •  Contact: {tracking.get('contact_phone') or ''}", font=accessibility_manager.get_font(12), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=18)
-        ctk.CTkLabel(box, text=f"Address: {tracking.get('delivery_address') or '-'}", font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED, wraplength=480, justify="left").pack(anchor="w", padx=18, pady=(2, 8))
+        ctk.CTkLabel(box, text=f"Address: {tracking.get('delivery_address') or '-'}", font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED, wraplength=520, justify="left").pack(anchor="w", padx=18, pady=(2, 8))
+
+        # Patient-Only Secure Handover OTP Panel
+        otp_st = tracking.get("otp_status", "Pending")
+        otp_val = tracking.get("customer_delivery_otp")
+        otp_card = ctk.CTkFrame(
+            box,
+            fg_color=Theme.SUCCESS_BG if otp_st == "Verified" else (Theme.WARNING_BG if otp_st == "Pending" else Theme.DANGER_BG),
+            corner_radius=8,
+        )
+        otp_card.pack(fill="x", padx=18, pady=(0, 8))
+        self.lbl_modal_otp = ctk.CTkLabel(
+            otp_card,
+            text=(
+                f"🔐 Delivery Handover OTP:   {otp_val}   (Expires: {tracking.get('otp_expires_at') or '—'})"
+                if (otp_st == "Pending" and otp_val)
+                else (
+                    f"✓ OTP Verified at {tracking.get('otp_verified_at') or tracking.get('delivered_at') or ''} — Single-use OTP invalidated"
+                    if otp_st == "Verified"
+                    else f"OTP Status: {otp_st} — Click 'Resend OTP' to receive a new code."
+                )
+            ),
+            font=accessibility_manager.get_font(13, weight="bold"),
+            text_color=Theme.SUCCESS_TEXT if otp_st == "Verified" else (Theme.WARNING_TEXT if otp_st == "Pending" else Theme.DANGER_TEXT),
+            anchor="w",
+        )
+        self.lbl_modal_otp.pack(anchor="w", padx=12, pady=(8, 2))
+        ctk.CTkLabel(
+            otp_card,
+            text=tracking.get("otp_security_warning", "Share this OTP with the delivery person ONLY when your order is received."),
+            font=accessibility_manager.get_font(10, weight="bold"),
+            text_color=Theme.TEXT_MAIN,
+            wraplength=510,
+            justify="left",
+        ).pack(anchor="w", padx=12, pady=(0, 2))
+        ctk.CTkLabel(
+            otp_card,
+            text=f"Delivery Channel: {tracking.get('otp_channel', 'Patient Portal (In-App)')}  •  {tracking.get('otp_channel_notice', '')}",
+            font=accessibility_manager.get_font(9),
+            text_color=Theme.TEXT_MUTED,
+            wraplength=510,
+            justify="left",
+        ).pack(anchor="w", padx=12, pady=(0, 8))
 
         if float(tracking.get("cod_amount") or 0) > 0:
             cod_txt = f"COD Amount: ₹{float(tracking.get('cod_amount', 0)):.2f} ({'Collected & Settled' if tracking.get('cod_reconciled') or tracking.get('otp_verified') else 'Payable on Delivery'})"
@@ -701,8 +1218,8 @@ class CustomerDeliveryTrackModal(ctk.CTkToplevel):
             ).pack(anchor="w", padx=18, pady=(0, 8))
 
         ctk.CTkLabel(box, text="Live Delivery Timeline", font=accessibility_manager.get_font(12, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=18, pady=(4, 4))
-        scroll = ctk.CTkScrollableFrame(box, fg_color=Theme.BG_MUTED, corner_radius=8, height=220)
-        scroll.pack(fill="both", expand=True, padx=18, pady=(0, 10))
+        scroll = ctk.CTkScrollableFrame(box, fg_color=Theme.BG_MUTED, corner_radius=8, height=180)
+        scroll.pack(fill="both", expand=True, padx=18, pady=(0, 8))
 
         events = tracking.get("events") or []
         if not events:
@@ -713,6 +1230,44 @@ class CustomerDeliveryTrackModal(ctk.CTkToplevel):
                 row.pack(fill="x", pady=3, padx=4)
                 ctk.CTkLabel(row, text=f"{ev.get('status')} — {ev.get('timestamp', '')}", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=8, pady=(4, 0))
                 if ev.get("notes"):
-                    ctk.CTkLabel(row, text=ev.get("notes"), font=accessibility_manager.get_font(10), text_color=Theme.TEXT_MUTED, wraplength=440, justify="left").pack(anchor="w", padx=8, pady=(0, 4))
+                    ctk.CTkLabel(row, text=ev.get("notes"), font=accessibility_manager.get_font(10), text_color=Theme.TEXT_MUTED, wraplength=480, justify="left").pack(anchor="w", padx=8, pady=(0, 4))
 
-        ctk.CTkButton(box, text="Close (Esc)", width=110, fg_color=Theme.PRIMARY, command=self.destroy).pack(pady=(0, 14))
+        self.lbl_modal_msg = ctk.CTkLabel(box, text="", font=accessibility_manager.get_font(10, weight="bold"), text_color=Theme.DANGER_TEXT)
+        self.lbl_modal_msg.pack(anchor="w", padx=18)
+
+        act_bar = ctk.CTkFrame(box, fg_color="transparent")
+        act_bar.pack(fill="x", padx=18, pady=(4, 14))
+        if self.api_client and tracking.get("id") and tracking.get("status") not in ("Delivered", "Returned", "Cancelled"):
+            self.btn_modal_resend = ctk.CTkButton(
+                act_bar,
+                text="Resend Delivery OTP",
+                width=154,
+                height=32,
+                fg_color=Theme.SECONDARY,
+                hover_color=Theme.SECONDARY_HOVER,
+                text_color=Theme.SECONDARY_TEXT,
+                font=accessibility_manager.get_font(11, weight="bold"),
+                command=self._resend_otp,
+            )
+            self.btn_modal_resend.pack(side="left")
+        ctk.CTkButton(act_bar, text="Close (Esc)", width=110, height=32, fg_color=Theme.PRIMARY, command=self.destroy).pack(side="right")
+
+    def _resend_otp(self):
+        if not self.api_client or not self.tracking.get("id"):
+            return
+        self.btn_modal_resend.configure(state="disabled", text="Sending...")
+        try:
+            updated = self.api_client.resend_my_delivery_otp(self.tracking["id"])
+            self.tracking = updated
+            self.lbl_modal_otp.configure(
+                text=f"🔐 Delivery Handover OTP:   {updated.get('customer_delivery_otp')}   (Expires: {updated.get('otp_expires_at') or '—'})",
+                text_color=Theme.WARNING_TEXT,
+            )
+            self.lbl_modal_msg.configure(text="✓ Fresh OTP generated and updated above.", text_color=Theme.SUCCESS_TEXT)
+            if self.on_updated:
+                self.on_updated()
+        except Exception as exc:
+            self.lbl_modal_msg.configure(text=f"⚠ {str(exc).replace('RuntimeError: ', '')}", text_color=Theme.DANGER_TEXT)
+        finally:
+            if hasattr(self, "btn_modal_resend") and self.btn_modal_resend.winfo_exists():
+                self.btn_modal_resend.configure(state="normal", text="Resend Delivery OTP")

@@ -51,10 +51,14 @@ class Delivery(Base):
     cod_collected_amount: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False, default=Decimal("0.00"))
     cod_reconciled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
-    # Secure 4-digit OTP (hashed via PBKDF2-HMAC-SHA256)
+    # Secure 4-digit OTP (hashed via PBKDF2-HMAC-SHA256; patient-only Fernet ciphertext cleared upon verify)
     otp_hash: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    otp_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     otp_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     otp_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    otp_last_sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    otp_resend_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    otp_channel: Mapped[str] = mapped_column(String(50), nullable=False, default="Patient Portal")
     otp_verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # Proof of delivery & failure/quarantine handling

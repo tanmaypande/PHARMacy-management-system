@@ -140,7 +140,8 @@ def test_complete_8_stakeholder_end_to_end_journey():
         },
     ).json()
     assert dlv["requires_cold_chain"] is True
-    otp = dlv["delivery_otp_for_customer"]
+    assert "delivery_otp_for_customer" not in dlv
+    otp = customer.get(f"/api/v1/customer-portal/orders/{sale_data['id']}/delivery").json()["customer_delivery_otp"]
     assert courier.post(
         f"/api/v1/deliveries/{dlv['id']}/status",
         json={"status": "Out for Delivery", "cold_chain_checked": True},

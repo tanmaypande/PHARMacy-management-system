@@ -373,6 +373,11 @@ class SupportTicket(Base):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True
     )
+    customer_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey("customers.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True
+    )
     sender_name: Mapped[str] = mapped_column(
         String(100),
         nullable=False
@@ -404,9 +409,35 @@ class SupportTicket(Base):
         Text,
         nullable=True
     )
+    replied_by: Mapped[Optional[str]] = mapped_column(
+        String(80),
+        nullable=True
+    )
+    replied_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+    is_read_by_pharmacy: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        nullable=False,
+        index=True
+    )
+    is_read_by_customer: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        nullable=False,
+        index=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
+        nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
         nullable=False
     )
 
@@ -414,6 +445,37 @@ class SupportTicket(Base):
         "Pharmacy",
         back_populates="support_tickets"
     )
+    messages: Mapped[List["SupportTicketMessage"]] = relationship(
+        "SupportTicketMessage",
+        back_populates="ticket",
+        cascade="all, delete-orphan",
+        order_by="SupportTicketMessage.created_at",
+    )
+
+
+class SupportTicketMessage(Base):
+    """
+    Individual message entry within a Patient <-> Pharmacy inquiry conversation thread.
+    """
+    __tablename__ = "support_ticket_messages"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    ticket_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("support_tickets.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    sender_role: Mapped[str] = mapped_column(String(30), nullable=False, doc="customer | pharmacy | super_admin")
+    sender_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    sender_username: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+    ticket: Mapped["SupportTicket"] = relationship("SupportTicket", back_populates="messages")
 
 
 class Notification(Base):

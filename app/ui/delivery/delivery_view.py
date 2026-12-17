@@ -254,6 +254,7 @@ class DeliveryView(ctk.CTkFrame):
             {"key": "courier_name", "title": "Courier", "weight": 2, "align": "w"},
             {"key": "created_at", "title": "Date / Time", "weight": 2, "align": "center"},
             {"key": "payment_label", "title": "Payment", "weight": 1, "align": "center"},
+            {"key": "otp_status", "title": "OTP", "weight": 1, "align": "center", "badge": True},
             {"key": "status", "title": "Status", "weight": 2, "align": "center", "badge": True},
         ]
         actions = [
@@ -704,6 +705,16 @@ class DeliveryView(ctk.CTkFrame):
                 "Delivery Address": r.get("delivery_address") or "—",
                 "Assigned Courier": f"{r.get('courier_name', 'Unassigned')} {('(' + r.get('courier_phone') + ')') if r.get('courier_phone') else ''}".strip(),
                 "Cold-Chain 2–8°C": "Required" if r.get("requires_cold_chain") else "Ambient",
+                "OTP Verification Status": (
+                    f"{r.get('otp_status', 'Pending')}  •  "
+                    f"Channel: {r.get('otp_channel', 'Patient Portal')}  •  "
+                    f"Attempts: {r.get('otp_attempts', 0)}/5"
+                    + (f"  •  Verified At: {r.get('otp_verified_at')}" if r.get("otp_verified_at") else f"  •  Expires: {r.get('otp_expires_at') or '—'}")
+                ),
+                "OTP Verification History": "\n".join(
+                    f"{h.get('timestamp', '')} • {h.get('actor', '')}: {h.get('notes', '')}"
+                    for h in (r.get("otp_verification_history") or [])
+                ) or "No OTP events yet.",
                 "Created / Dispatched": f"{r.get('created_at', '—')} / {r.get('dispatched_at') or '—'}",
                 "Delivered To / Proof": f"{r.get('delivered_to_name') or '—'} • {r.get('proof_of_delivery_notes') or '—'}",
                 "Failure / Cancel Reason": r.get("failure_reason") or "None",
@@ -722,9 +733,9 @@ class DeliveryView(ctk.CTkFrame):
 
     def _on_delivery_created(self, created: Optional[Dict[str, Any]] = None):
         if isinstance(created, dict):
-            otp_val = created.get("delivery_otp_for_customer") or "issued"
+            chan = created.get("otp_channel") or "Patient Portal (In-App)"
             self.page_header.lbl_sub.configure(
-                text=f"✓ Delivery {created.get('tracking_number', '')} scheduled (Customer Handover OTP: {otp_val})",
+                text=f"✓ Delivery {created.get('tracking_number', '')} scheduled. Patient verification OTP dispatched via {chan}.",
                 text_color=Theme.SUCCESS_TEXT,
             )
         self.load_data()
@@ -850,7 +861,7 @@ class DeliveryView(ctk.CTkFrame):
             lambda: self.api_client.regenerate_delivery_otp(dlv_id),
             on_success=lambda res: (
                 self.page_header.lbl_sub.configure(
-                    text=f"✓ Fresh OTP generated for {res.get('tracking_number')}: {res.get('delivery_otp_for_customer', '')}",
+                    text=f"✓ Fresh OTP generated for {res.get('tracking_number')} & dispatched via {res.get('otp_channel', 'Patient Portal')}.",
                     text_color=Theme.SUCCESS_TEXT,
                 ),
                 self.load_data(),

@@ -23,6 +23,7 @@ from app.api.routes.supplier_portal import router as supplier_portal_router
 from app.api.routes.customer_portal import router as customer_portal_router
 from app.api.routes.deliveries import router as deliveries_router
 from app.api.routes.notifications import router as notifications_router
+from app.api.routes.messages import router as messages_router
 from app.core.db_migration import init_db_and_seed
 from contextlib import asynccontextmanager
 
@@ -63,6 +64,7 @@ app.include_router(supplier_portal_router)
 app.include_router(customer_portal_router)
 app.include_router(deliveries_router)
 app.include_router(notifications_router)
+app.include_router(messages_router)
 
 
 @app.get("/health", tags=["Health & Monitoring"])

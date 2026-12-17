@@ -536,47 +536,80 @@ class CustomerPortalService:
 
     def submit_support_ticket(
         self,
-        sender_name: str,
-        sender_email: str,
+        sender_name: Optional[str],
+        sender_email: Optional[str],
         subject: str,
         message: str,
         customer_id: Optional[str] = None,
-        pharmacy_id: Optional[uuid.UUID] = None
+        pharmacy_id: Optional[uuid.UUID] = None,
+        user: Optional[User] = None,
     ) -> Dict[str, Any]:
+        clean_msg = (message or "").strip()
+        if len(clean_msg) < 2:
+            raise ValueError("Message cannot be empty.")
+        if user is not None and customer_id:
+            from app.services.support_messaging_service import SupportMessagingService
+            return SupportMessagingService(self.db).create_patient_inquiry(
+                customer_id=uuid.UUID(str(customer_id)),
+                user=user,
+                subject=subject,
+                message=clean_msg,
+                sender_name=sender_name,
+                sender_email=sender_email,
+                pharmacy_id=pharmacy_id,
+            )
+
         p_id = pharmacy_id
-        if not p_id and customer_id:
-            cust = self.db.query(Customer).filter(Customer.id == uuid.UUID(str(customer_id))).first()
+        cust_uuid = uuid.UUID(str(customer_id)) if customer_id else None
+        if not p_id and cust_uuid:
+            cust = self.db.query(Customer).filter(Customer.id == cust_uuid).first()
             p_id = cust.pharmacy_id if cust else None
 
         seq = self.db.query(SupportTicket).count() + 1
-        tck_num = f"TCK-PAT-{seq:04d}-{uuid.uuid4().hex[:3].upper()}"
+        tck_num = f"TCK-PAT-{seq:04d}-{uuid.uuid4().hex[:4].upper()}"
 
+        clean_name = (sender_name or "Patient").strip()
+        clean_email = (sender_email or "patient@local").strip()
+        clean_subj = (subject or "").strip() or "Patient Inquiry"
         ticket = SupportTicket(
             ticket_number=tck_num,
             pharmacy_id=p_id,
-            sender_name=sender_name.strip(),
-            sender_email=sender_email.strip(),
-            subject=subject.strip(),
-            message=message.strip(),
-            priority="Low",
-            status="Open"
+            customer_id=cust_uuid,
+            sender_name=clean_name,
+            sender_email=clean_email,
+            subject=clean_subj,
+            message=clean_msg,
+            priority="Medium",
+            status="Open",
+            is_read_by_pharmacy=False,
+            is_read_by_customer=True,
         )
         self.db.add(ticket)
         self.db.flush()
+        from app.models.pharmacy import SupportTicketMessage
+        self.db.add(
+            SupportTicketMessage(
+                ticket_id=ticket.id,
+                sender_role="customer",
+                sender_name=clean_name,
+                body=clean_msg,
+            )
+        )
         if p_id:
             from app.services.notification_service import NotificationService
-            NotificationService(self.db).emit(
-                pharmacy_id=p_id,
-                recipient_role="owner",
-                category="support",
-                severity="info",
-                entity_type="SupportTicket",
-                entity_id=str(ticket.id),
-                title=f"New Patient Support Ticket: {tck_num}",
-                message=f"From {sender_name.strip()}: {subject.strip()}",
-                dedupe_unread=False,
-                auto_commit=False,
-            )
+            for r_role in ("owner", "pharmacist"):
+                NotificationService(self.db).emit(
+                    pharmacy_id=p_id,
+                    recipient_role=r_role,
+                    category="support",
+                    severity="info",
+                    entity_type="SupportTicket",
+                    entity_id=str(ticket.id),
+                    title=f"Patient Message: {clean_subj[:65]}",
+                    message=f"From {clean_name} ({tck_num}): {clean_msg[:160]}",
+                    dedupe_unread=False,
+                    auto_commit=False,
+                )
         self.db.commit()
         self.db.refresh(ticket)
         return {"id": str(ticket.id), "ticket_number": ticket.ticket_number, "status": ticket.status}

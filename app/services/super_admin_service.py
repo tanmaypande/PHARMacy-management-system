@@ -596,8 +596,23 @@ class SuperAdminService:
         ticket = self.ticket_repo.get_by_id(uuid.UUID(ticket_id))
         if not ticket:
             raise ValueError("Ticket not found.")
-        ticket.response = response.strip()
+        from app.models.pharmacy import SupportTicketMessage
+        clean_resp = response.strip()
+        ticket.response = clean_resp
+        ticket.replied_by = actor_username
+        ticket.replied_at = datetime.now(timezone.utc)
         ticket.status = status
+        ticket.is_read_by_pharmacy = True
+        ticket.is_read_by_customer = False
+        self.db.add(
+            SupportTicketMessage(
+                ticket_id=ticket.id,
+                sender_role="super_admin",
+                sender_name=actor_username,
+                sender_username=actor_username,
+                body=clean_resp,
+            )
+        )
         updated = self.ticket_repo.update(ticket)
         self.audit_repo.log_action(
             actor_username,

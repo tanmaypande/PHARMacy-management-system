@@ -10,15 +10,22 @@ Handles:
 - Failed / cancelled delivery handling with automatic SalesReturn Quarantine on Returned medicines
 - Customer-scoped live tracking & notifications
 """
+import base64
+import hashlib
+import logging
 import secrets
+import smtplib
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
+from email.message import EmailMessage
 from typing import Any, Dict, List, Optional
 
+from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy import func
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.config import settings
 from app.core.permissions import normalize_role
 from app.core.security import hash_password, verify_password
 from app.core.validators import validate_indian_mobile
@@ -28,6 +35,44 @@ from app.models.pharmacy import Notification
 from app.models.sale import Sale
 from app.models.user import User
 from app.repositories.audit_repository import AuditRepository
+
+
+OTP_TTL_HOURS = 12
+OTP_RESEND_COOLDOWN_SECONDS = 60
+OTP_MAX_RESENDS = 5
+
+
+def _otp_fernet() -> Fernet:
+    digest = hashlib.sha256(f"medicare-delivery-otp::{settings.SECRET_KEY}".encode("utf-8")).digest()
+    return Fernet(base64.urlsafe_b64encode(digest))
+
+
+def _encrypt_otp_for_patient(raw_otp: str) -> str:
+    return _otp_fernet().encrypt(raw_otp.encode("utf-8")).decode("utf-8")
+
+
+def _decrypt_otp_for_patient(token: Optional[str]) -> Optional[str]:
+    if not token:
+        return None
+    try:
+        return _otp_fernet().decrypt(token.encode("utf-8")).decode("utf-8")
+    except (InvalidToken, Exception):
+        return None
+
+
+def _external_gateway_status() -> Dict[str, Any]:
+    smtp_ok = bool(settings.SMTP_HOST and (settings.SMTP_FROM or settings.SMTP_USER))
+    sms_ok = bool(settings.SMS_PROVIDER and settings.SMS_API_KEY)
+    return {
+        "email_configured": smtp_ok,
+        "sms_configured": sms_ok,
+        "config_requirements": (
+            "External SMS/Email gateways are not configured. Set SMTP_HOST, SMTP_PORT, SMTP_USER, "
+            "SMTP_PASSWORD, SMTP_FROM and/or SMS_PROVIDER, SMS_API_KEY in .env to enable SMS/Email dispatch."
+            if not (smtp_ok and sms_ok)
+            else "External messaging gateways configured."
+        ),
+    }
 
 
 DELIVERY_STATUSES = [
@@ -75,16 +120,119 @@ class DeliveryService:
         *,
         level: str = "info",
         recipient_role: Optional[str] = None,
+        recipient_username: Optional[str] = None,
+        user_id: Optional[uuid.UUID] = None,
+        entity_id: Optional[str] = None,
     ) -> None:
         self.db.add(
             Notification(
                 pharmacy_id=pharmacy_id,
+                user_id=user_id,
                 recipient_role=recipient_role,
+                recipient_username=recipient_username,
+                category="delivery",
+                severity=level,
+                entity_type="Delivery",
+                entity_id=entity_id,
                 title=title[:150],
                 message=message,
                 is_read=False,
             )
         )
+
+    @staticmethod
+    def _compute_otp_status(d: Delivery) -> str:
+        if d.otp_verified_at is not None or d.status == "Delivered":
+            return "Verified"
+        if d.status in ("Returned", "Cancelled"):
+            return "Invalidated"
+        if int(d.otp_attempts or 0) >= 5:
+            return "Locked"
+        if not d.otp_hash:
+            return "Invalidated"
+        if d.otp_expires_at:
+            exp = d.otp_expires_at
+            if exp.tzinfo is None:
+                exp = exp.replace(tzinfo=timezone.utc)
+            if exp < datetime.now(timezone.utc):
+                return "Expired"
+        return "Pending"
+
+    def _find_patient_user(self, customer_id: Optional[uuid.UUID]) -> Optional[User]:
+        if not customer_id:
+            return None
+        return (
+            self.db.query(User)
+            .filter(User.customer_id == customer_id, User.is_active == True)
+            .first()
+        )
+
+    def _dispatch_otp_channels(
+        self,
+        delivery: Delivery,
+        raw_otp: str,
+        invoice_number: str,
+        *,
+        is_resend: bool = False,
+    ) -> Dict[str, Any]:
+        gw = _external_gateway_status()
+        channels = ["Patient Portal (In-App)"]
+        patient_user = self._find_patient_user(delivery.customer_id)
+        cust = self.db.get(Customer, delivery.customer_id) if delivery.customer_id else None
+        target_email = (patient_user.email if patient_user and patient_user.email else (cust.email if cust else None))
+
+        if gw["email_configured"] and target_email:
+            try:
+                msg = EmailMessage()
+                msg["Subject"] = f"MediCare Delivery Verification OTP ({delivery.tracking_number})"
+                msg["From"] = settings.SMTP_FROM or settings.SMTP_USER
+                msg["To"] = target_email
+                msg.set_content(
+                    f"Hello {delivery.recipient_name},\n\n"
+                    f"Your verification OTP for delivery {delivery.tracking_number} "
+                    f"(Invoice {invoice_number}) is: {raw_otp}\n\n"
+                    f"Valid for {OTP_TTL_HOURS} hours. Share this OTP with the delivery courier "
+                    f"ONLY after physically receiving your order."
+                )
+                with smtplib.SMTP(settings.SMTP_HOST, int(settings.SMTP_PORT), timeout=5) as server:
+                    if settings.SMTP_USE_TLS:
+                        server.starttls()
+                    if settings.SMTP_USER and settings.SMTP_PASSWORD:
+                        server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
+                    server.send_message(msg)
+                channels.append("Email (SMTP)")
+            except Exception as exc:
+                logging.getLogger("pharmacy.delivery.otp").warning("SMTP OTP dispatch failed: %s", exc)
+
+        delivery.otp_channel = " + ".join(channels)
+        delivery.otp_last_sent_at = datetime.now(timezone.utc)
+
+        if patient_user:
+            action_lbl = "Refreshed" if is_resend else "Scheduled"
+            self._emit_notification(
+                delivery.pharmacy_id,
+                f"Delivery {action_lbl}: {delivery.tracking_number}",
+                (
+                    f"Your order {invoice_number} ({delivery.tracking_number}) is {delivery.status}. "
+                    f"Open My Orders -> Track Delivery in your Patient Portal to view your 4-digit handover OTP. "
+                    f"Share ONLY with the courier when your order is handed over."
+                ),
+                level="info",
+                recipient_role="customer",
+                recipient_username=patient_user.username,
+                user_id=patient_user.id,
+                entity_id=str(delivery.id),
+            )
+
+        return {
+            "otp_channel": delivery.otp_channel,
+            "external_gateway_configured": gw["email_configured"] or gw["sms_configured"],
+            "channel_notice": (
+                gw["config_requirements"]
+                if not (gw["email_configured"] and gw["sms_configured"])
+                else "Dispatched via configured Email/SMS and In-App Patient Portal."
+            ),
+        }
 
     def _serialize(
         self,
@@ -95,6 +243,18 @@ class DeliveryService:
     ) -> Dict[str, Any]:
         courier = courier_map.get(d.courier_id) if (courier_map and d.courier_id) else (self.db.get(User, d.courier_id) if d.courier_id else None)
         sale = sale_map.get(d.sale_id) if sale_map else self.db.get(Sale, d.sale_id)
+        otp_status = self._compute_otp_status(d)
+        ordered_events = sorted(d.events or [], key=lambda ev: ev.created_at) if include_events else []
+        otp_history = [
+            {
+                "status": ev.status,
+                "actor": ev.actor_username,
+                "notes": ev.notes or "",
+                "timestamp": ev.created_at.strftime("%Y-%m-%d %H:%M:%S") if ev.created_at else "",
+            }
+            for ev in ordered_events
+            if "otp" in (ev.notes or "").lower() or ev.status in ("Packed", "Delivered")
+        ]
         payload = {
             "id": str(d.id),
             "pharmacy_id": str(d.pharmacy_id),
@@ -119,8 +279,15 @@ class DeliveryService:
             "cod_amount": float(d.cod_amount or 0),
             "cod_collected_amount": float(d.cod_collected_amount or 0),
             "cod_reconciled": bool(d.cod_reconciled),
-            "otp_verified": d.otp_verified_at is not None,
+            "otp_verified": otp_status == "Verified",
+            "otp_status": otp_status,
             "otp_attempts": int(d.otp_attempts or 0),
+            "otp_expires_at": d.otp_expires_at.strftime("%Y-%m-%d %H:%M") if d.otp_expires_at else None,
+            "otp_verified_at": d.otp_verified_at.strftime("%Y-%m-%d %H:%M") if d.otp_verified_at else None,
+            "otp_last_sent_at": d.otp_last_sent_at.strftime("%Y-%m-%d %H:%M") if getattr(d, "otp_last_sent_at", None) else None,
+            "otp_resend_count": int(getattr(d, "otp_resend_count", 0) or 0),
+            "otp_channel": getattr(d, "otp_channel", None) or "Patient Portal (In-App)",
+            "otp_verification_history": otp_history,
             "proof_of_delivery_notes": d.proof_of_delivery_notes or "",
             "delivered_to_name": d.delivered_to_name or "",
             "failure_reason": d.failure_reason or "",
@@ -135,7 +302,6 @@ class DeliveryService:
             "created_at": d.created_at.strftime("%Y-%m-%d %H:%M") if d.created_at else "",
         }
         if include_events:
-            ordered = sorted(d.events or [], key=lambda ev: ev.created_at)
             payload["events"] = [
                 {
                     "status": ev.status,
@@ -143,7 +309,7 @@ class DeliveryService:
                     "notes": ev.notes or "",
                     "timestamp": ev.created_at.strftime("%Y-%m-%d %H:%M:%S") if ev.created_at else "",
                 }
-                for ev in ordered
+                for ev in ordered_events
             ]
         return payload
 
@@ -484,6 +650,7 @@ class DeliveryService:
 
         raw_otp = f"{secrets.randbelow(10000):04d}"
         tracking_no = f"DLV-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+        now = datetime.now(timezone.utc)
 
         delivery = Delivery(
             pharmacy_id=resolved_p_id,
@@ -500,7 +667,10 @@ class DeliveryService:
             cod_amount=cod_amt,
             cod_reconciled=(mode == "Prepaid" and balance_due == Decimal("0.00")),
             otp_hash=hash_password(raw_otp),
-            otp_expires_at=datetime.now(timezone.utc) + timedelta(hours=24),
+            otp_encrypted=_encrypt_otp_for_patient(raw_otp),
+            otp_expires_at=now + timedelta(hours=OTP_TTL_HOURS),
+            otp_last_sent_at=now,
+            otp_resend_count=0,
             assigned_at=assigned_ts,
         )
         self.db.add(delivery)
@@ -511,14 +681,16 @@ class DeliveryService:
                 delivery_id=delivery.id,
                 status=init_status,
                 actor_username=actor_username,
-                notes=f"Order packed for {delivery.recipient_name}. Cold-chain={'YES' if cold_flag else 'NO'}. Payment={mode}.",
+                notes=f"Order packed for {delivery.recipient_name}. Cold-chain={'YES' if cold_flag else 'NO'}. Payment={mode}. 4-digit OTP issued securely to patient.",
             )
         )
+        chan_info = self._dispatch_otp_channels(delivery, raw_otp, sale.invoice_number, is_resend=False)
         self._emit_notification(
             resolved_p_id,
             f"Delivery Scheduled: {tracking_no}",
-            f"Order {sale.invoice_number} for {delivery.recipient_name} is {init_status}. Customer Handover OTP: {raw_otp}",
+            f"Order {sale.invoice_number} for {delivery.recipient_name} is {init_status}. Handover OTP dispatched via {chan_info['otp_channel']}.",
             level="info",
+            entity_id=str(delivery.id),
         )
         self.db.commit()
         self.db.refresh(delivery)
@@ -532,7 +704,7 @@ class DeliveryService:
             pharmacy_id=resolved_p_id,
         )
         res = self._serialize(delivery, include_events=True)
-        res["delivery_otp_for_customer"] = raw_otp
+        res["otp_channel_notice"] = chan_info["channel_notice"]
         return res
 
     def assign_courier(
@@ -693,27 +865,36 @@ class DeliveryService:
             raise ValueError("Delivery order not found.")
         if pharmacy_id is not None and d.pharmacy_id != pharmacy_id:
             raise PermissionError("Access denied.")
-        if d.status in ("Delivered", "Returned"):
+        if d.status in ("Delivered", "Returned", "Cancelled"):
             raise ValueError(f"Cannot regenerate OTP for finalized ({d.status}) delivery.")
+        now = datetime.now(timezone.utc)
         raw_otp = f"{secrets.randbelow(10000):04d}"
         d.otp_hash = hash_password(raw_otp)
-        d.otp_expires_at = datetime.now(timezone.utc) + timedelta(hours=24)
+        d.otp_encrypted = _encrypt_otp_for_patient(raw_otp)
+        d.otp_expires_at = now + timedelta(hours=OTP_TTL_HOURS)
         d.otp_attempts = 0
+        sale = self.db.get(Sale, d.sale_id)
+        inv_no = sale.invoice_number if sale else ""
+        chan_info = self._dispatch_otp_channels(d, raw_otp, inv_no, is_resend=True)
         self.db.add(
             DeliveryEvent(
                 delivery_id=d.id,
                 status=d.status,
                 actor_username=actor_username,
-                notes="New 4-digit delivery confirmation OTP generated and queued for customer.",
+                notes=f"New 4-digit delivery confirmation OTP generated by staff and dispatched via {chan_info['otp_channel']}.",
             )
         )
         self._emit_notification(
             d.pharmacy_id,
             f"Delivery OTP Reset: {d.tracking_number}",
-            f"New customer handover OTP for {d.recipient_name}: {raw_otp}",
+            f"Handover OTP regenerated for {d.recipient_name} and sent to patient ({chan_info['otp_channel']}).",
+            entity_id=str(d.id),
         )
         self.db.commit()
-        return {"delivery_id": str(d.id), "tracking_number": d.tracking_number, "delivery_otp_for_customer": raw_otp}
+        self.db.refresh(d)
+        res = self._serialize(d, include_events=True)
+        res["otp_channel_notice"] = chan_info["channel_notice"]
+        return res
 
     def verify_otp_and_deliver(
         self,
@@ -736,8 +917,8 @@ class DeliveryService:
         role = normalize_role(actor_user.role)
         if role == "delivery_personnel" and d.courier_id != actor_user.id:
             raise PermissionError("Access denied: delivery is not assigned to you.")
-        if d.status in ("Delivered", "Returned"):
-            raise ValueError(f"Delivery {d.tracking_number} is already finalized ({d.status}).")
+        if d.status in ("Delivered", "Returned", "Cancelled") or d.otp_verified_at is not None:
+            raise ValueError(f"Delivery {d.tracking_number} is already finalized ({d.status}); OTP cannot be reused.")
         if d.status not in ("Assigned", "Dispatched", "Out for Delivery", "Failed"):
             raise ValueError(f"Delivery must be Assigned/Out for Delivery before handover (currently {d.status}).")
 
@@ -745,14 +926,28 @@ class DeliveryService:
             raise ValueError("COLD-CHAIN HANDOVER CHECK REQUIRED: Confirm intact cold-chain delivery before finalizing OTP.")
 
         now = datetime.now(timezone.utc)
-        if not d.otp_hash or (d.otp_expires_at and d.otp_expires_at < now):
-            raise ValueError("Delivery OTP has expired; ask pharmacy staff to regenerate OTP.")
+        if not d.otp_hash:
+            raise ValueError("Delivery OTP is missing or already invalidated; patient or staff must generate a new OTP.")
+        if d.otp_expires_at:
+            exp = d.otp_expires_at if d.otp_expires_at.tzinfo else d.otp_expires_at.replace(tzinfo=timezone.utc)
+            if exp < now:
+                d.otp_encrypted = None
+                self.db.commit()
+                raise ValueError("Delivery OTP has expired; request a new OTP via Patient Portal or pharmacy staff.")
         if int(d.otp_attempts or 0) >= 5:
-            raise ValueError("Maximum OTP attempts (5) exceeded. Staff must reset delivery OTP.")
+            raise ValueError("Maximum OTP attempts (5) exceeded. Staff or patient must generate a new delivery OTP.")
 
         clean_otp = (otp_code or "").strip()
         if not verify_password(clean_otp, d.otp_hash):
             d.otp_attempts = int(d.otp_attempts or 0) + 1
+            self.db.add(
+                DeliveryEvent(
+                    delivery_id=d.id,
+                    status=d.status,
+                    actor_username=actor_user.username,
+                    notes=f"OTP verification attempt failed ({d.otp_attempts}/5).",
+                )
+            )
             self.db.commit()
             raise ValueError(f"Invalid 4-digit customer delivery OTP (attempt {d.otp_attempts}/5).")
 
@@ -772,6 +967,9 @@ class DeliveryService:
 
         d.status = "Delivered"
         d.otp_verified_at = now
+        # Invalidate single-use OTP secrets permanently after verification
+        d.otp_hash = None
+        d.otp_encrypted = None
         d.delivered_at = now
         d.cold_chain_handover_checked = bool(cold_chain_handover_checked)
         d.delivered_to_name = (delivered_to_name or d.recipient_name).strip()
@@ -789,7 +987,20 @@ class DeliveryService:
             f"Delivered: {d.tracking_number}",
             f"Customer {d.recipient_name} OTP-confirmed handover of {sale.invoice_number if sale else ''}.",
             level="success",
+            entity_id=str(d.id),
         )
+        patient_user = self._find_patient_user(d.customer_id)
+        if patient_user:
+            self._emit_notification(
+                d.pharmacy_id,
+                f"Order Delivered: {d.tracking_number}",
+                f"Your delivery {d.tracking_number} was verified via OTP and handed over to {d.delivered_to_name}.",
+                level="success",
+                recipient_role="customer",
+                recipient_username=patient_user.username,
+                user_id=patient_user.id,
+                entity_id=str(d.id),
+            )
         self.db.commit()
         self.db.refresh(d)
         self.audit.log_action(
@@ -832,9 +1043,94 @@ class DeliveryService:
         )
         return self._serialize(d)
 
+    def _serialize_customer_tracking(self, d: Delivery) -> Dict[str, Any]:
+        payload = self._serialize(d, include_events=True)
+        otp_status = payload["otp_status"]
+        gw = _external_gateway_status()
+        now = datetime.now(timezone.utc)
+        cooldown_left = 0
+        if getattr(d, "otp_last_sent_at", None):
+            last_dt = d.otp_last_sent_at if d.otp_last_sent_at.tzinfo else d.otp_last_sent_at.replace(tzinfo=timezone.utc)
+            elapsed = (now - last_dt).total_seconds()
+            if elapsed < OTP_RESEND_COOLDOWN_SECONDS:
+                cooldown_left = int(OTP_RESEND_COOLDOWN_SECONDS - elapsed)
+
+        payload["customer_delivery_otp"] = (
+            _decrypt_otp_for_patient(getattr(d, "otp_encrypted", None))
+            if otp_status == "Pending"
+            else None
+        )
+        payload["otp_cooldown_seconds_left"] = cooldown_left
+        payload["otp_max_resends"] = OTP_MAX_RESENDS
+        payload["external_gateway_configured"] = gw["email_configured"] or gw["sms_configured"]
+        payload["otp_channel_notice"] = gw["config_requirements"]
+        payload["otp_security_warning"] = (
+            "Share this 4-digit OTP with your delivery courier ONLY after receiving and verifying your medicines."
+        )
+        return payload
+
     def get_customer_tracking(self, customer_id: uuid.UUID, sale_id: Optional[str] = None) -> List[Dict[str, Any]]:
-        q = self.db.query(Delivery).filter(Delivery.customer_id == customer_id)
+        q = self.db.query(Delivery).options(selectinload(Delivery.events)).filter(Delivery.customer_id == customer_id)
         if sale_id:
             q = q.filter(Delivery.sale_id == uuid.UUID(str(sale_id)))
         rows = q.order_by(Delivery.created_at.desc()).all()
-        return [self._serialize(d, include_events=True) for d in rows]
+        return [self._serialize_customer_tracking(d) for d in rows]
+
+    def resend_patient_otp(
+        self,
+        delivery_id: str,
+        *,
+        customer_id: uuid.UUID,
+        actor_user: User,
+    ) -> Dict[str, Any]:
+        d = self.db.get(Delivery, uuid.UUID(str(delivery_id)))
+        if not d:
+            raise ValueError("Delivery order not found.")
+        if d.customer_id != customer_id:
+            raise PermissionError("Access denied: delivery belongs to another patient.")
+        if d.status in ("Delivered", "Returned", "Cancelled") or d.otp_verified_at is not None:
+            raise ValueError(f"Delivery {d.tracking_number} is already finalized ({d.status}); OTP cannot be resent.")
+
+        now = datetime.now(timezone.utc)
+        if getattr(d, "otp_last_sent_at", None):
+            last_dt = d.otp_last_sent_at if d.otp_last_sent_at.tzinfo else d.otp_last_sent_at.replace(tzinfo=timezone.utc)
+            elapsed = (now - last_dt).total_seconds()
+            if elapsed < OTP_RESEND_COOLDOWN_SECONDS:
+                wait_s = max(1, int(OTP_RESEND_COOLDOWN_SECONDS - elapsed))
+                raise PermissionError(f"RATE_LIMIT: Please wait {wait_s}s before requesting another handover OTP.")
+
+        cur_resends = int(getattr(d, "otp_resend_count", 0) or 0)
+        if cur_resends >= OTP_MAX_RESENDS:
+            raise PermissionError(
+                f"RATE_LIMIT: Maximum OTP resend limit ({OTP_MAX_RESENDS}) reached for this delivery. Contact pharmacy staff."
+            )
+
+        raw_otp = f"{secrets.randbelow(10000):04d}"
+        d.otp_hash = hash_password(raw_otp)
+        d.otp_encrypted = _encrypt_otp_for_patient(raw_otp)
+        d.otp_expires_at = now + timedelta(hours=OTP_TTL_HOURS)
+        d.otp_attempts = 0
+        d.otp_resend_count = cur_resends + 1
+
+        sale = self.db.get(Sale, d.sale_id)
+        inv_no = sale.invoice_number if sale else ""
+        chan_info = self._dispatch_otp_channels(d, raw_otp, inv_no, is_resend=True)
+        self.db.add(
+            DeliveryEvent(
+                delivery_id=d.id,
+                status=d.status,
+                actor_username=actor_user.username,
+                notes=f"Patient requested fresh handover OTP ({d.otp_resend_count}/{OTP_MAX_RESENDS}) via {chan_info['otp_channel']}; previous OTP invalidated.",
+            )
+        )
+        self.db.commit()
+        self.db.refresh(d)
+        self.audit.log_action(
+            actor_user.username,
+            "PATIENT_RESEND_DELIVERY_OTP",
+            "Delivery",
+            str(d.id),
+            f"Patient resent OTP for {d.tracking_number} via {chan_info['otp_channel']}",
+            pharmacy_id=d.pharmacy_id,
+        )
+        return self._serialize_customer_tracking(d)

@@ -190,7 +190,11 @@ def test_delivery_cold_chain_otp_cod_and_customer_tracking(delivery_env):
     assert r_dlv.status_code == 201, r_dlv.text
     dlv = r_dlv.json()
     dlv_id = dlv["id"]
-    otp_code = dlv["delivery_otp_for_customer"]
+    assert "delivery_otp_for_customer" not in dlv
+    assert "customer_delivery_otp" not in dlv
+    r_cust_trk = customer_client.get(f"/api/v1/customer-portal/orders/{sale_id}/delivery")
+    assert r_cust_trk.status_code == 200, r_cust_trk.text
+    otp_code = r_cust_trk.json()["customer_delivery_otp"]
     assert len(otp_code) == 4 and otp_code.isdigit()
     assert dlv["status"] == "Packed"
     assert dlv["requires_cold_chain"] is True
@@ -611,7 +615,9 @@ def test_complete_delivery_audit_10_scenarios(delivery_env):
     assert r_dlv1.status_code == 201, r_dlv1.text
     dlv1 = r_dlv1.json()
     dlv1_id = dlv1["id"]
-    otp1 = dlv1["delivery_otp_for_customer"]
+    assert "delivery_otp_for_customer" not in dlv1
+    cust_c = make_authed_client(app, "customer", "patient123")
+    otp1 = cust_c.get(f"/api/v1/customer-portal/orders/{sale1_id}/delivery").json()["customer_delivery_otp"]
     assert dlv1["status"] == "Packed"
 
     r_elig_after = owner_client.get("/api/v1/deliveries/eligible-sales")

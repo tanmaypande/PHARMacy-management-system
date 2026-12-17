@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import Optional
 from sqlalchemy import text
 from app.core.database import engine, SessionLocal, Base
-from app.models.pharmacy import Pharmacy, Subscription, PlatformFeeTransaction, Expense, SupportTicket
+from app.models.pharmacy import Pharmacy, Subscription, PlatformFeeTransaction, Expense, SupportTicket, SupportTicketMessage
 from app.models.role import Role, Permission, RolePermission
 from app.models.user import User, AuditLog, UserSession
 from app.models.supplier import Supplier
@@ -165,6 +165,19 @@ def run_migrations():
         "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS read_at TIMESTAMPTZ;",
         "CREATE INDEX IF NOT EXISTS ix_notifications_user_id ON notifications(user_id);",
         "CREATE INDEX IF NOT EXISTS ix_notifications_category ON notifications(category);",
+        # Patient <-> Pharmacy support conversation extensions
+        "ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS customer_id UUID REFERENCES customers(id) ON DELETE SET NULL;",
+        "ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS replied_by VARCHAR(80);",
+        "ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS replied_at TIMESTAMPTZ;",
+        "ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS is_read_by_pharmacy BOOLEAN NOT NULL DEFAULT FALSE;",
+        "ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS is_read_by_customer BOOLEAN NOT NULL DEFAULT TRUE;",
+        "ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();",
+        "CREATE INDEX IF NOT EXISTS ix_support_tickets_customer_id ON support_tickets(customer_id);",
+        # Secure Delivery OTP patient-portal encryption & rate-limit tracking
+        "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS otp_encrypted TEXT;",
+        "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS otp_last_sent_at TIMESTAMPTZ;",
+        "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS otp_resend_count INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS otp_channel VARCHAR(50) NOT NULL DEFAULT 'Patient Portal';",
     ]
 
     for stmt in migration_statements:

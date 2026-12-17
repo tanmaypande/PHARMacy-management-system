@@ -13,6 +13,7 @@ from app.ui.components import (
     ResponsiveGrid,
     MobileNumberEntry,
 )
+from app.ui.components.patient_messages_panel import PharmacyPatientMessagesPanel
 from app.client.api_client import APIClient
 
 
@@ -75,6 +76,11 @@ class OwnerView(ctk.CTkFrame):
         self.page_header.add_secondary_button("+ Supplier", lambda: self._nav("suppliers", open_add=True), width=94)
         self.page_header.add_secondary_button("+ Customer", lambda: self._nav("customers", open_add=True), width=100)
         self.page_header.add_secondary_button("Reports", lambda: self._nav("reports"), width=82)
+        self.btn_msg_shortcut = self.page_header.add_secondary_button(
+            "Messages (0)",
+            lambda: self.tabview.set("Patient Messages & Inquiries"),
+            width=112,
+        )
         self.page_header.grid(row=0, column=0, sticky="ew", padx=24, pady=(18, 10))
 
         # 2. 6 Core Business KPI Cards
@@ -114,12 +120,14 @@ class OwnerView(ctk.CTkFrame):
         self.tab_activity = self.tabview.add("Employee Activity")
         self.tab_expenses = self.tabview.add("Operating Expenses Ledger")
         self.tab_profile = self.tabview.add("Dispensary Profile & License")
+        self.tab_messages = self.tabview.add("Patient Messages & Inquiries")
 
         self._build_overview_tab()
         self._build_pnl_tab()
         self._build_activity_tab()
         self._build_expenses_tab()
         self._build_profile_tab()
+        self._build_messages_tab()
 
     def on_viewport_resize(self, width: int):
         if self._kpi_grid:
@@ -298,6 +306,25 @@ class OwnerView(ctk.CTkFrame):
             command=self._save_profile
         ).pack(anchor="e", pady=(12, 4))
 
+    def _build_messages_tab(self):
+        tab = self.tab_messages
+        tab.grid_rowconfigure(0, weight=1)
+        tab.grid_columnconfigure(0, weight=1)
+        self.messages_panel = PharmacyPatientMessagesPanel(
+            tab,
+            self.api_client,
+            on_unread_changed=self._update_unread_msg_badge,
+        )
+        self.messages_panel.grid(row=0, column=0, sticky="nsew")
+
+    def _update_unread_msg_badge(self, unread_cnt: int):
+        if hasattr(self, "btn_msg_shortcut") and self.btn_msg_shortcut.winfo_exists():
+            self.btn_msg_shortcut.configure(
+                text=f"Messages ({unread_cnt})",
+                fg_color=Theme.WARNING_BG if unread_cnt > 0 else Theme.SECONDARY,
+                text_color=Theme.WARNING_TEXT if unread_cnt > 0 else Theme.SECONDARY_TEXT,
+            )
+
     def _make_input(self, parent, label: str, val: str, state: str = "normal"):
         ctk.CTkLabel(parent, text=label, font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", pady=(6, 2))
         entry = ctk.CTkEntry(
@@ -321,11 +348,17 @@ class OwnerView(ctk.CTkFrame):
         self.page_header.lbl_sub.configure(text="Syncing dispensary KPIs, P&L & analytics...", text_color=Theme.TEXT_MUTED)
 
         def _fetch():
+            msgs = []
+            try:
+                msgs = self.api_client.list_pharmacy_messages()
+            except Exception:
+                msgs = []
             return {
                 "metrics": self.api_client.get_owner_dashboard(),
                 "pnl": self.api_client.get_profit_and_loss(),
                 "expenses": self.api_client.list_expenses(),
                 "profile": self.api_client.get_pharmacy_profile(),
+                "messages": msgs,
             }
 
         run_in_background(_fetch, on_success=self._on_data_loaded, on_error=self._on_data_error, widget=self)
@@ -391,6 +424,8 @@ class OwnerView(ctk.CTkFrame):
         self.txt_prof_email.insert(0, prof.get("email", ""))
         self.txt_prof_addr.delete(0, "end")
         self.txt_prof_addr.insert(0, prof.get("address", ""))
+        if hasattr(self, "messages_panel"):
+            self.messages_panel.set_threads(payload.get("messages") or [])
 
     def _render_charts(self, metrics: Dict[str, Any]):
         daily = metrics.get("daily_sales_trend", [])

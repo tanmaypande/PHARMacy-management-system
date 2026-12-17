@@ -148,6 +148,8 @@ class MainWindow(ctk.CTk):
             ("my_profile", "🪪", "My Profile", "Personal Profile", "Manage your contact details & address"),
             ("my_prescriptions", "📋", "My Prescriptions", "My Prescriptions", "Upload and track verified pharmacy prescriptions"),
             ("my_orders", "🛍️", "My Orders", "My Orders & Bills", "Track orders and view your digital receipts"),
+            ("my_deliveries", "🛵", "Deliveries & OTP", "Home Delivery Tracking & OTP", "Track deliveries and view your 4-digit handover OTP"),
+            ("my_messages", "💬", "Messages", "Contact Pharmacy", "Send inquiries to your pharmacy and view replies"),
             ("settings", "⚙", "Settings", "System Settings", "System preferences"),
         ],
         "delivery_personnel": [
@@ -242,6 +244,8 @@ class MainWindow(ctk.CTk):
         "my_profile": "ACCOUNT",
         "my_prescriptions": "CLINICAL & SALES",
         "my_orders": "CLINICAL & SALES",
+        "my_deliveries": "CLINICAL & SALES",
+        "my_messages": "COMMUNICATION",
         "reports": "ANALYTICS & QUALITY",
         "stock_reports": "ANALYTICS & QUALITY",
         "tqm": "ANALYTICS & QUALITY",
@@ -1054,6 +1058,10 @@ class MainWindow(ctk.CTk):
             return "__customer__", "My Prescriptions"
         if key == "my_orders":
             return "__customer__", "My Orders & Invoices"
+        if key == "my_deliveries":
+            return "__customer__", "My Deliveries & OTP"
+        if key == "my_messages":
+            return "__customer__", "Contact Pharmacy"
         delivery_section_map = {
             "delivery_personnel": "dashboard",
             "deliveries": "dashboard",
@@ -1113,6 +1121,10 @@ class MainWindow(ctk.CTk):
             return CustomerPortalView(self.view_container, self.api_client, initial_tab="My Prescriptions")
         elif key == "my_orders":
             return CustomerPortalView(self.view_container, self.api_client, initial_tab="My Orders & Invoices")
+        elif key == "my_deliveries":
+            return CustomerPortalView(self.view_container, self.api_client, initial_tab="My Deliveries & OTP")
+        elif key == "my_messages":
+            return CustomerPortalView(self.view_container, self.api_client, initial_tab="Contact Pharmacy")
         elif key == "dashboard":
             return DashboardView(self.view_container, self.api_client, on_navigate=self.navigate)
         elif key == "medicines":
@@ -1168,34 +1180,11 @@ class MainWindow(ctk.CTk):
                         consecutive_offline = 0
 
                     alerts_list = []
-                    cur_role = str((self.current_user or {}).get("role", "")).lower()
-                    cur_perms = set((self.current_user or {}).get("permissions", []) or [])
-                    can_poll_metrics = (
-                        bool(self.current_user)
-                        and bool(getattr(self.api_client, "auth_token", None))
-                        and ("dashboard:view" in cur_perms or cur_role in ("owner", "admin", "pharmacist", "inventory_manager"))
-                    )
-                    if can_poll_metrics:
+                    if bool(self.current_user) and bool(getattr(self.api_client, "auth_token", None)):
                         try:
-                            metrics = self.api_client.get_dashboard_metrics()
-                            low_stock = metrics.get("low_stock_medicines", 0)
-                            exp_soon = metrics.get("expiring_soon_batches", 0)
-                            if low_stock > 0:
-                                alerts_list.append({
-                                    "title": "Low Stock Notice",
-                                    "badge": "REORDER",
-                                    "variant": "danger",
-                                    "message": f"{low_stock} pharmaceutical items have fallen below minimum reorder thresholds."
-                                })
-                            if exp_soon > 0:
-                                alerts_list.append({
-                                    "title": "Near Expiry Batches",
-                                    "badge": "EXPIRING",
-                                    "variant": "warning",
-                                    "message": f"{exp_soon} batches will expire within the next 30 days."
-                                })
-                        except Exception as metric_exc:
-                            logging.getLogger("pharmacy.ui.monitor").debug("Alert metric poll skipped: %s", metric_exc)
+                            alerts_list = self.api_client.list_notifications(unread_only=False, sync=False) or []
+                        except Exception as notif_exc:
+                            logging.getLogger("pharmacy.ui.monitor").debug("Notification poll skipped: %s", notif_exc)
                             alerts_list = []
 
                     if not self._monitor_running:

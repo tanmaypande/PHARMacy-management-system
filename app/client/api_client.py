@@ -992,6 +992,56 @@ class APIClient:
         res = self._session().post(url, json=payload, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
+    def list_my_messages(self) -> List[Dict[str, Any]]:
+        url = f"{self.base_url}/api/v1/customer-portal/messages"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def get_my_unread_messages_count(self) -> int:
+        url = f"{self.base_url}/api/v1/customer-portal/messages/unread-count"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return int((self._handle_response(res) or {}).get("unread_count", 0))
+
+    def send_message_to_pharmacy(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/customer-portal/messages"
+        res = self._session().post(url, json=payload, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def reply_my_message(self, ticket_id: str, message: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/customer-portal/messages/{ticket_id}/reply"
+        res = self._session().post(url, json={"message": message}, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def mark_my_message_read(self, ticket_id: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/customer-portal/messages/{ticket_id}/read"
+        res = self._session().post(url, json={}, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def list_pharmacy_messages(self, status: Optional[str] = None, unread_only: bool = False) -> List[Dict[str, Any]]:
+        url = f"{self.base_url}/api/v1/messages"
+        params: Dict[str, Any] = {}
+        if status and status != "All":
+            params["status"] = status
+        if unread_only:
+            params["unread_only"] = "true"
+        res = self._session().get(url, params=params, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def get_pharmacy_unread_messages_count(self) -> int:
+        url = f"{self.base_url}/api/v1/messages/unread-count"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return int((self._handle_response(res) or {}).get("unread_count", 0))
+
+    def mark_pharmacy_message_read(self, ticket_id: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/messages/{ticket_id}/read"
+        res = self._session().post(url, json={}, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def reply_pharmacy_message(self, ticket_id: str, reply: str, status: str = "Answered") -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/messages/{ticket_id}/reply"
+        res = self._session().post(url, json={"reply": reply, "status": status}, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
     def list_my_deliveries(self) -> List[Dict[str, Any]]:
         url = f"{self.base_url}/api/v1/customer-portal/deliveries"
         res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
@@ -1000,6 +1050,11 @@ class APIClient:
     def track_my_order_delivery(self, sale_id: str) -> Dict[str, Any]:
         url = f"{self.base_url}/api/v1/customer-portal/orders/{sale_id}/delivery"
         res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
+    def resend_my_delivery_otp(self, delivery_id: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/customer-portal/deliveries/{delivery_id}/resend-otp"
+        res = self._session().post(url, json={}, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
     # ================= 8. Outbound Patient Delivery =================

@@ -25,6 +25,7 @@ from app.models.pharmacy import (
     Expense,
     StockMovement,
     SupportTicket,
+    SupportTicketMessage,
     Notification
 )
 from app.models.purchase_order import PurchaseOrder, PurchaseOrderItem
@@ -69,6 +70,7 @@ __all__ = [
     "Expense",
     "StockMovement",
     "SupportTicket",
+    "SupportTicketMessage",
     "Notification",
     "PurchaseOrder",
     "PurchaseOrderItem",

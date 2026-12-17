@@ -36,9 +36,14 @@ class UpdateProfileRequest(BaseModel):
 
 
 class CustomerTicketRequest(BaseModel):
-    sender_name: str
-    sender_email: str
-    subject: str
+    sender_name: Optional[str] = None
+    sender_email: Optional[str] = None
+    subject: str = "Patient Inquiry"
+    message: str
+    customer_id: Optional[str] = None
+
+
+class CustomerFollowupRequest(BaseModel):
     message: str
     customer_id: Optional[str] = None
 
@@ -229,6 +234,28 @@ def track_my_order_delivery(
     return tracks[0]
 
 
+@router.post("/deliveries/{delivery_id}/resend-otp")
+def resend_my_delivery_otp(
+    delivery_id: str,
+    customer_id: Optional[str] = None,
+    current_user: User = Depends(require_roles("super_admin", "customer")),
+    db: Session = Depends(get_db),
+):
+    c_id = _resolve_customer_id(current_user, customer_id, db=db)
+    from app.services.delivery_service import DeliveryService
+    try:
+        return DeliveryService(db).resend_patient_otp(
+            delivery_id, customer_id=c_id, actor_user=current_user
+        )
+    except PermissionError as e:
+        msg = str(e)
+        if msg.startswith("RATE_LIMIT:"):
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=msg.replace("RATE_LIMIT:", "").strip())
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=msg)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
 class CustomerSelfCreditPayRequest(BaseModel):
     amount: float
     payment_method: str = "UPI"
@@ -320,6 +347,92 @@ def submit_my_feedback(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
+@router.get("/messages")
+def list_my_messages(
+    customer_id: Optional[str] = None,
+    current_user: User = Depends(require_roles("super_admin", "customer")),
+    db: Session = Depends(get_db),
+):
+    c_id = _resolve_customer_id(current_user, customer_id, db=db)
+    from app.services.support_messaging_service import SupportMessagingService
+    return SupportMessagingService(db).list_patient_messages(c_id)
+
+
+@router.get("/messages/unread-count")
+def get_my_unread_messages_count(
+    customer_id: Optional[str] = None,
+    current_user: User = Depends(require_roles("super_admin", "customer")),
+    db: Session = Depends(get_db),
+):
+    c_id = _resolve_customer_id(current_user, customer_id, db=db)
+    from app.services.support_messaging_service import SupportMessagingService
+    return {"unread_count": SupportMessagingService(db).patient_unread_count(c_id)}
+
+
+@router.post("/messages", status_code=status.HTTP_201_CREATED)
+def send_message_to_pharmacy(
+    req: CustomerTicketRequest,
+    current_user: User = Depends(require_roles("super_admin", "customer")),
+    db: Session = Depends(get_db),
+):
+    c_id = _resolve_customer_id(current_user, req.customer_id, db=db)
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    from app.services.support_messaging_service import SupportMessagingService
+    try:
+        return SupportMessagingService(db).create_patient_inquiry(
+            customer_id=c_id,
+            user=current_user,
+            subject=req.subject,
+            message=req.message,
+            sender_name=req.sender_name,
+            sender_email=req.sender_email,
+            pharmacy_id=p_id,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.post("/messages/{ticket_id}/reply")
+def reply_my_message_thread(
+    ticket_id: str,
+    req: CustomerFollowupRequest,
+    current_user: User = Depends(require_roles("super_admin", "customer")),
+    db: Session = Depends(get_db),
+):
+    c_id = _resolve_customer_id(current_user, req.customer_id, db=db)
+    from app.services.support_messaging_service import SupportMessagingService
+    try:
+        return SupportMessagingService(db).add_patient_followup(
+            ticket_id=ticket_id,
+            customer_id=c_id,
+            user=current_user,
+            message=req.message,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.post("/messages/{ticket_id}/read")
+def mark_my_message_read(
+    ticket_id: str,
+    customer_id: Optional[str] = None,
+    current_user: User = Depends(require_roles("super_admin", "customer")),
+    db: Session = Depends(get_db),
+):
+    c_id = _resolve_customer_id(current_user, customer_id, db=db)
+    from app.services.support_messaging_service import SupportMessagingService
+    try:
+        return SupportMessagingService(db).mark_patient_read(ticket_id, c_id, actor_user=current_user)
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
 @router.post("/support", status_code=status.HTTP_201_CREATED)
 def submit_support_ticket(
     req: CustomerTicketRequest,
@@ -329,11 +442,17 @@ def submit_support_ticket(
     c_id = _resolve_customer_id(current_user, req.customer_id, db=db)
     p_id = resolve_tenant_pharmacy_id(current_user)
     svc = CustomerPortalService(db)
-    return svc.submit_support_ticket(
-        sender_name=req.sender_name,
-        sender_email=req.sender_email,
-        subject=req.subject,
-        message=req.message,
-        customer_id=str(c_id),
-        pharmacy_id=p_id
-    )
+    try:
+        return svc.submit_support_ticket(
+            sender_name=req.sender_name,
+            sender_email=req.sender_email,
+            subject=req.subject,
+            message=req.message,
+            customer_id=str(c_id),
+            pharmacy_id=p_id,
+            user=current_user,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
