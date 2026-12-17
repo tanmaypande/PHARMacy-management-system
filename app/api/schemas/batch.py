@@ -67,10 +67,12 @@ class BatchResponse(BatchBase):
     created_at: datetime
     updated_at: datetime
     medicine_name: Optional[str] = None
+    generic_name: Optional[str] = None
     medicine_code: Optional[str] = None
     category_name: Optional[str] = None
     manufacturer: Optional[str] = None
     reorder_level: int = 10
+    prescription_required: bool = False
     supplier_name: Optional[str] = None
     is_expired: bool = False
     days_until_expiry: int = 0

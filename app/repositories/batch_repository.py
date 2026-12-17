@@ -14,7 +14,7 @@ class BatchRepository:
     def get_by_id(self, batch_id: uuid.UUID) -> Optional[MedicineBatch]:
         stmt = (
             select(MedicineBatch)
-            .options(joinedload(MedicineBatch.medicine), joinedload(MedicineBatch.supplier))
+            .options(joinedload(MedicineBatch.medicine).joinedload(Medicine.category), joinedload(MedicineBatch.supplier))
             .where(MedicineBatch.id == batch_id)
         )
         return self.db.execute(stmt).scalar_one_or_none()
@@ -33,7 +33,10 @@ class BatchRepository:
         active_only: bool = True,
         pharmacy_id: Optional[uuid.UUID] = None
     ) -> List[MedicineBatch]:
-        stmt = select(MedicineBatch).options(joinedload(MedicineBatch.medicine), joinedload(MedicineBatch.supplier))
+        stmt = select(MedicineBatch).options(
+            joinedload(MedicineBatch.medicine).joinedload(Medicine.category),
+            joinedload(MedicineBatch.supplier),
+        )
         if pharmacy_id is not None:
             stmt = stmt.where(MedicineBatch.pharmacy_id == pharmacy_id)
         if active_only:
@@ -49,7 +52,10 @@ class BatchRepository:
     ) -> List[MedicineBatch]:
         stmt = (
             select(MedicineBatch)
-            .options(joinedload(MedicineBatch.supplier))
+            .options(
+                joinedload(MedicineBatch.medicine).joinedload(Medicine.category),
+                joinedload(MedicineBatch.supplier),
+            )
             .where(MedicineBatch.medicine_id == medicine_id)
         )
         if pharmacy_id is not None:

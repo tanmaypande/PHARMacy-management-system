@@ -109,29 +109,64 @@ class BillingService:
         running_subtotal = Decimal("0.00")
         inferred_pharmacy_id = pharmacy_id
 
+        # Parse & lock all requested batches in deterministic UUID order in a single query (deadlock-safe & fast)
+        parsed_items = []
+        batch_uuids = set()
         for item_data in raw_items:
             batch_id_raw = item_data.get("batch_id")
             if not batch_id_raw:
                 raise ValueError("Missing batch identifier for line item.")
-
             try:
                 batch_uuid = uuid.UUID(str(batch_id_raw))
             except ValueError:
                 raise ValueError(f"Invalid UUID for batch: {batch_id_raw}")
-
             qty = int(item_data.get("quantity", 0))
             if qty <= 0:
                 raise ValueError(f"Dispensing quantity must be at least 1 unit. Provided: {qty}")
+            parsed_items.append((item_data, batch_uuid, qty))
+            batch_uuids.add(batch_uuid)
 
-            batch = (
-                db.execute(
-                    select(MedicineBatch)
-                    .where(MedicineBatch.id == batch_uuid)
-                    .with_for_update()
-                )
-                .scalar_one_or_none()
+        locked_batches = (
+            db.execute(
+                select(MedicineBatch)
+                .where(MedicineBatch.id.in_(sorted(batch_uuids, key=str)))
+                .order_by(MedicineBatch.id)
+                .with_for_update()
             )
+            .scalars()
+            .all()
+        )
+        batch_map = {b.id: b for b in locked_batches}
 
+        med_uuids = {b.medicine_id for b in locked_batches if b.medicine_id}
+        med_map = (
+            {m.id: m for m in db.execute(select(Medicine).where(Medicine.id.in_(med_uuids))).scalars().all()}
+            if med_uuids
+            else {}
+        )
+
+        # Single batch query for earliest non-expired in-stock lot per medicine (FEFO check)
+        fefo_earliest_map: Dict[Any, tuple] = {}
+        if med_uuids:
+            fefo_stmt = (
+                select(MedicineBatch.medicine_id, MedicineBatch.pharmacy_id, MedicineBatch.batch_number, MedicineBatch.expiry_date)
+                .where(
+                    MedicineBatch.medicine_id.in_(med_uuids),
+                    MedicineBatch.is_active.is_(True),
+                    MedicineBatch.quantity > 0,
+                    MedicineBatch.expiry_date >= today,
+                )
+                .order_by(MedicineBatch.expiry_date.asc())
+            )
+            if pharmacy_id is not None:
+                fefo_stmt = fefo_stmt.where(MedicineBatch.pharmacy_id == pharmacy_id)
+            for mid, pid_b, bno, bexp in db.execute(fefo_stmt).all():
+                k = (mid, pid_b)
+                if k not in fefo_earliest_map:
+                    fefo_earliest_map[k] = (bno, bexp)
+
+        for item_data, batch_uuid, qty in parsed_items:
+            batch = batch_map.get(batch_uuid)
             if not batch:
                 raise ValueError(f"Inventory batch with ID {batch_uuid} does not exist.")
 
@@ -141,10 +176,7 @@ class BillingService:
             if inferred_pharmacy_id is None and batch.pharmacy_id is not None:
                 inferred_pharmacy_id = batch.pharmacy_id
 
-            medicine = db.execute(
-                select(Medicine).where(Medicine.id == batch.medicine_id)
-            ).scalar_one_or_none()
-
+            medicine = med_map.get(batch.medicine_id)
             med_name = medicine.name if medicine else "Unknown Pharmaceutical"
             med_code = medicine.medicine_code if medicine else "MED-UNKNOWN"
             if medicine and all(str(m.id) != str(medicine.id) for m in cart_medicines):
@@ -178,19 +210,8 @@ class BillingService:
                 )
 
             # FEFO Check: detect if an earlier-expiring active batch with stock exists
-            earlier_batch = db.execute(
-                select(MedicineBatch.batch_number, MedicineBatch.expiry_date)
-                .where(
-                    MedicineBatch.medicine_id == batch.medicine_id,
-                    MedicineBatch.pharmacy_id == batch.pharmacy_id,
-                    MedicineBatch.is_active.is_(True),
-                    MedicineBatch.quantity > 0,
-                    MedicineBatch.expiry_date >= today,
-                    MedicineBatch.expiry_date < batch.expiry_date,
-                )
-                .order_by(MedicineBatch.expiry_date.asc())
-                .limit(1)
-            ).first()
+            earliest_entry = fefo_earliest_map.get((batch.medicine_id, batch.pharmacy_id))
+            earlier_batch = earliest_entry if (earliest_entry and earliest_entry[1] < batch.expiry_date) else None
             fefo_note = None
             if earlier_batch:
                 override_reason = (
@@ -432,6 +453,8 @@ class BillingService:
         if safety.get("lasa_warnings"):
             new_sale.notes = f"{new_sale.notes or ''} [LASA_WARN:{len(safety['lasa_warnings'])}]".strip()
 
+        from app.services.procurement_service import check_and_notify_low_stock
+        checked_med_ids = set()
         for item_dict in sale_items_to_create:
             sale_item = SaleItem(
                 sale_id=new_sale.id,
@@ -459,13 +482,15 @@ class BillingService:
                 pharmacy_id=inferred_pharmacy_id,
                 auto_commit=False,
             )
-            from app.services.procurement_service import check_and_notify_low_stock
-            check_and_notify_low_stock(
-                db,
-                medicine_id=item_dict["medicine_id"],
-                pharmacy_id=inferred_pharmacy_id,
-                auto_commit=False,
-            )
+            mid = item_dict["medicine_id"]
+            if mid not in checked_med_ids:
+                checked_med_ids.add(mid)
+                check_and_notify_low_stock(
+                    db,
+                    medicine_id=mid,
+                    pharmacy_id=inferred_pharmacy_id,
+                    auto_commit=False,
+                )
 
         db.commit()
         db.refresh(new_sale)

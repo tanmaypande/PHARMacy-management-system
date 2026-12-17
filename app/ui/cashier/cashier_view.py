@@ -28,6 +28,11 @@ class CashierView(ctk.CTkFrame):
         self.api_client = api_client
         self.initial_tab = initial_tab
         self._kpi_grid: Optional[ResponsiveGrid] = None
+        self._today_tx_val: int = 0
+        self._today_rev_val: float = 0.0
+        self._total_bills_val: int = 0
+        self._pending_cnt_val: int = 0
+        self._recent_sales_raw: List[Dict[str, Any]] = []
 
         self._build_ui()
         self.load_data()
@@ -132,7 +137,25 @@ class CashierView(ctk.CTkFrame):
         return self.pos_panel.cart_items if hasattr(self, "pos_panel") else []
 
     def _on_pos_sale_saved(self, sale: Dict[str, Any]):
-        self.load_data()
+        if sale:
+            sid = str(sale.get("id") or "")
+            if not any(str(r.get("id") or "") == sid for r in self._recent_sales_raw):
+                self._recent_sales_raw.insert(0, sale)
+                self._today_tx_val += 1
+                self._total_bills_val += 1
+                self._today_rev_val += float(sale.get("total_amount", 0) or 0)
+                if str(sale.get("payment_status", "")).lower() not in ("paid", "refunded"):
+                    self._pending_cnt_val += 1
+                self.card_today_tx.update_value(str(self._today_tx_val))
+                self.card_today_rev.update_value(f"₹{self._today_rev_val:,.2f}")
+                self.card_total_bills.update_value(str(self._total_bills_val))
+                self.card_pending.update_value(str(self._pending_cnt_val))
+                rows = [
+                    {**r, "total_amount": f"₹{float(r.get('total_amount', 0) or 0):,.2f}"}
+                    for r in self._recent_sales_raw[:50]
+                ]
+                self.tbl_tx.set_data(rows)
+                self._render_pending_bills()
         CustomerReceiptModal(self.winfo_toplevel(), sale)
 
     def _build_history_tab(self):
@@ -344,28 +367,23 @@ class CashierView(ctk.CTkFrame):
         self._is_loading = False
         self.page_header.lbl_sub.configure(text=getattr(self, "_default_sub", ""), text_color=Theme.TEXT_MUTED)
         dash = payload.get("dash") or {}
-        self.card_today_tx.update_value(str(dash.get("today_transactions", 0)))
-        self.card_today_rev.update_value(f"₹{float(dash.get('today_revenue', 0) or 0):,.2f}")
-        self.card_total_bills.update_value(str(dash.get("total_bills_generated", 0)))
-        self.card_pending.update_value(str(dash.get("pending_payments", 0)))
+        self._today_tx_val = int(dash.get("today_transactions", 0) or 0)
+        self._today_rev_val = float(dash.get("today_revenue", 0) or 0)
+        self._total_bills_val = int(dash.get("total_bills_generated", 0) or 0)
+        self._pending_cnt_val = int(dash.get("pending_payments", 0) or 0)
+        self._recent_sales_raw = list(dash.get("recent_sales", []) or [])
+
+        self.card_today_tx.update_value(str(self._today_tx_val))
+        self.card_today_rev.update_value(f"₹{self._today_rev_val:,.2f}")
+        self.card_total_bills.update_value(str(self._total_bills_val))
+        self.card_pending.update_value(str(self._pending_cnt_val))
 
         rows = [
             {**r, "total_amount": f"₹{float(r.get('total_amount', 0) or 0):,.2f}"}
-            for r in dash.get("recent_sales", [])
+            for r in self._recent_sales_raw
         ]
         self.tbl_tx.set_data(rows)
-
-        for w in self.sec_pending_bills.body.winfo_children():
-            w.destroy()
-        pending_rows = [r for r in dash.get("recent_sales", []) if str(r.get("payment_status", "")).lower() not in ("paid", "refunded")]
-        if not pending_rows:
-            ctk.CTkLabel(self.sec_pending_bills.body, text="All recent counter invoices are paid and settled.", font=accessibility_manager.get_font(11), text_color=Theme.SUCCESS_TEXT).pack(pady=8)
-        else:
-            for p in pending_rows[:5]:
-                rf = ctk.CTkFrame(self.sec_pending_bills.body, fg_color=Theme.BG_MUTED, corner_radius=6)
-                rf.pack(fill="x", pady=2)
-                ctk.CTkLabel(rf, text=f"{p.get('invoice_number')} • {p.get('customer_name')} (₹{float(p.get('total_amount', 0) or 0):,.2f})", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(side="left", padx=10, pady=5)
-                StatusBadge(rf, text="Pending", variant="pending").pack(side="right", padx=8, pady=4)
+        self._render_pending_bills()
 
         custs = payload.get("customers") or []
         self.pos_panel.set_catalog_and_customers(
@@ -397,3 +415,29 @@ class CashierView(ctk.CTkFrame):
             }
             for c in custs
         ])
+
+    def _render_pending_bills(self):
+        for w in self.sec_pending_bills.body.winfo_children():
+            w.destroy()
+        pending_rows = [
+            r for r in self._recent_sales_raw
+            if str(r.get("payment_status", "")).lower() not in ("paid", "refunded")
+        ]
+        if not pending_rows:
+            ctk.CTkLabel(
+                self.sec_pending_bills.body,
+                text="All recent counter invoices are paid and settled.",
+                font=accessibility_manager.get_font(11),
+                text_color=Theme.SUCCESS_TEXT,
+            ).pack(pady=8)
+            return
+        for p in pending_rows[:5]:
+            rf = ctk.CTkFrame(self.sec_pending_bills.body, fg_color=Theme.BG_MUTED, corner_radius=6)
+            rf.pack(fill="x", pady=2)
+            ctk.CTkLabel(
+                rf,
+                text=f"{p.get('invoice_number')} • {p.get('customer_name')} (₹{float(p.get('total_amount', 0) or 0):,.2f})",
+                font=accessibility_manager.get_font(11, weight="bold"),
+                text_color=Theme.TEXT_MAIN,
+            ).pack(side="left", padx=10, pady=5)
+            StatusBadge(rf, text="Pending", variant="pending").pack(side="right", padx=8, pady=4)

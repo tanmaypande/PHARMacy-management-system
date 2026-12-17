@@ -7,6 +7,7 @@ Enforces TQM Safeguards:
 - Real-time financial calculations (exact decimals, tax, discounts)
 """
 import os
+import uuid
 import tkinter as tk
 from datetime import datetime
 from decimal import Decimal
@@ -294,6 +295,8 @@ class NewBillModal(ctk.CTkToplevel):
         self.available_batches: List[Dict[str, Any]] = []
         self.filtered_batches: List[Dict[str, Any]] = []
         self.cart_items: List[Dict[str, Any]] = []
+        self._idempotency_key: str = uuid.uuid4().hex[:24]
+        self._search_after_id: Optional[str] = None
 
         self.title("New Prescription Dispensation & Bill (Checkout)")
         self.geometry("860x740")
@@ -631,6 +634,15 @@ class NewBillModal(ctk.CTkToplevel):
         self._on_batch_selected(options[0])
 
     def _on_search_key_release(self, event=None):
+        if self._search_after_id:
+            try:
+                self.after_cancel(self._search_after_id)
+            except Exception:
+                pass
+        self._search_after_id = self.after(100, self._apply_med_search_filter)
+
+    def _apply_med_search_filter(self):
+        self._search_after_id = None
         query = self.entry_med_search.get().strip().lower()
         if not query:
             self.filtered_batches = list(self.available_batches)
@@ -640,6 +652,7 @@ class NewBillModal(ctk.CTkToplevel):
                 b for b in self.available_batches
                 if query in (b.get("medicine_name") or "").lower()
                 or query in (b.get("generic_name") or "").lower()
+                or query in (b.get("category_name") or "").lower()
                 or query in (b.get("batch_number") or "").lower()
                 or query in (b.get("medicine_code") or "").lower()
             ]
@@ -657,7 +670,7 @@ class NewBillModal(ctk.CTkToplevel):
 
     def _clear_med_search(self):
         self.entry_med_search.delete(0, "end")
-        self._on_search_key_release()
+        self._apply_med_search_filter()
         self.entry_med_search.focus_set()
 
     def _on_batch_selected(self, choice: str):
@@ -822,6 +835,7 @@ class NewBillModal(ctk.CTkToplevel):
             return
 
         payload = {
+            "idempotency_key": self._idempotency_key,
             "customer_name": cust_name,
             "customer_phone": cust_phone,
             "payment_method": payment_method,
@@ -872,6 +886,10 @@ class BillingView(ctk.CTkFrame):
         self.api_client = api_client
         self.raw_sales: List[Dict[str, Any]] = []
         self._is_loading: bool = False
+        self._search_after_id: Optional[str] = None
+        self._today_rev_val: float = 0.0
+        self._today_bills_val: int = 0
+        self._today_units_val: int = 0
 
         self._build_ui()
         self._load_data()
@@ -939,7 +957,7 @@ class BillingView(ctk.CTkFrame):
             font=accessibility_manager.get_font(12)
         )
         self.search_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
-        self.search_entry.bind("<KeyRelease>", self._apply_filters)
+        self.search_entry.bind("<KeyRelease>", self._schedule_filter)
 
         self.btn_clear_bills_search = ctk.CTkButton(
             search_box,
@@ -1030,8 +1048,27 @@ class BillingView(ctk.CTkFrame):
         )
         self.quarantine_table.pack(fill="both", expand=True, padx=12, pady=(0, 12))
 
+    def _schedule_filter(self, _event=None):
+        if self._search_after_id:
+            try:
+                self.after_cancel(self._search_after_id)
+            except Exception:
+                pass
+        self._search_after_id = self.after(120, self._apply_filters)
+
     def _on_pos_sale_saved(self, created_sale: Dict[str, Any]):
-        self._load_data()
+        if created_sale:
+            sid = str(created_sale.get("id") or "")
+            if not any(str(s.get("id") or "") == sid for s in self.raw_sales):
+                self.raw_sales.insert(0, created_sale)
+                self._today_rev_val += float(created_sale.get("total_amount", 0) or 0)
+                self._today_bills_val += 1
+                units_sold = sum(int(it.get("quantity", 0) or 0) for it in (created_sale.get("items") or []))
+                self._today_units_val += units_sold
+                self.card_revenue.update_value(f"₹{self._today_rev_val:,.2f}")
+                self.card_bills.update_value(f"{self._today_bills_val}")
+                self.card_units.update_value(f"{self._today_units_val}")
+                self._apply_filters()
         CustomerReceiptModal(self.winfo_toplevel(), created_sale)
 
     def _format_inv(self, parent, val, row):
@@ -1077,7 +1114,7 @@ class BillingView(ctk.CTkFrame):
         def _fetch():
             sales = self.api_client.list_sales(limit=100)
             summary = self.api_client.get_today_sales_summary()
-            batches = self.api_client.list_batches(active_only=False)
+            batches = self.api_client.list_batches(active_only=True)
             customers = []
             try:
                 customers = self.api_client.list_customers()
@@ -1125,9 +1162,13 @@ class BillingView(ctk.CTkFrame):
         bills = summary.get("today_bills_count") if summary.get("today_bills_count") is not None else summary.get("total_sales_count", 0)
         units = summary.get("today_units_dispensed") if summary.get("today_units_dispensed") is not None else summary.get("total_units_sold", 0)
 
-        self.card_revenue.update_value(f"₹{float(rev or 0):,.2f}")
-        self.card_bills.update_value(f"{bills}")
-        self.card_units.update_value(f"{units}")
+        self._today_rev_val = float(rev or 0)
+        self._today_bills_val = int(bills or 0)
+        self._today_units_val = int(units or 0)
+
+        self.card_revenue.update_value(f"₹{self._today_rev_val:,.2f}")
+        self.card_bills.update_value(f"{self._today_bills_val}")
+        self.card_units.update_value(f"{self._today_units_val}")
         self._apply_filters()
 
     def _on_load_error(self, err_msg):
