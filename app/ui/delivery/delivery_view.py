@@ -249,6 +249,7 @@ class DeliveryView(ctk.CTkFrame):
             {"key": "invoice_number", "title": "Bill Ref", "weight": 2, "align": "w"},
             {"key": "recipient_name", "title": "Patient", "weight": 2, "align": "w"},
             {"key": "contact_phone", "title": "Mobile", "weight": 1, "align": "center"},
+            {"key": "items_summary", "title": "Order Items", "weight": 2, "align": "w"},
             {"key": "short_address", "title": "Address", "weight": 2, "align": "w"},
             {"key": "amount_label", "title": "Amount", "weight": 1, "align": "e"},
             {"key": "courier_name", "title": "Courier", "weight": 2, "align": "w"},
@@ -690,14 +691,26 @@ class DeliveryView(ctk.CTkFrame):
             f"{ev.get('timestamp', '')} • {ev.get('status', '')} ({ev.get('actor', '')}): {ev.get('notes', '')}"
             for ev in (r.get("events") or [])
         ]
+        items_lines = [
+            f"• {it.get('medicine_name', 'Medicine')} (Lot {it.get('batch_number', '—')})  ×  {it.get('quantity', 0)}  @  ₹{float(it.get('unit_price', 0)):,.2f}  =  ₹{float(it.get('subtotal', 0)):,.2f}"
+            for it in (r.get("order_items") or [])
+        ]
+        bill_breakdown = (
+            f"Subtotal ₹{float(r.get('subtotal', 0)):,.2f}  |  "
+            f"Disc ({float(r.get('discount_percent', 0)):.1f}%): -₹{float(r.get('discount_amount', 0)):,.2f}  |  "
+            f"Tax ({float(r.get('tax_percent', 0)):.1f}%): +₹{float(r.get('tax_amount', 0)):,.2f}  |  "
+            f"Total: ₹{float(r.get('order_amount', 0)):,.2f}  |  "
+            f"Paid: ₹{float(r.get('amount_paid', 0)):,.2f}  |  Due: ₹{float(r.get('balance_due', 0)):,.2f}"
+        )
         DetailModal(
             self.winfo_toplevel(),
             title=f"Delivery {r.get('tracking_number', '')}",
             subtitle=f"Bill Ref: {r.get('invoice_number', '—')} • Status: {r.get('status', '')}",
             data_dict={
                 "Delivery ID": r.get("tracking_number") or "—",
-                "Invoice / Bill Ref": r.get("invoice_number") or "—",
-                "Order Amount": f"₹{float(r.get('order_amount', 0)):,.2f}",
+                "Invoice / Bill Ref": f"{r.get('invoice_number') or '—'} ({r.get('invoice_date') or '—'})",
+                "Order Items": "\n".join(items_lines) if items_lines else "No line items attached.",
+                "Bill Breakdown": bill_breakdown,
                 "Payment Mode / Status": f"{r.get('payment_mode', 'Prepaid')} ({r.get('payment_status', '—')})",
                 "COD Due / Collected": f"₹{float(r.get('cod_amount', 0)):.2f} / ₹{float(r.get('cod_collected_amount', 0)):.2f} ({'Reconciled' if r.get('cod_reconciled') else 'Pending Recon'})",
                 "Customer / Patient": r.get("recipient_name") or "—",
@@ -929,6 +942,15 @@ def _invoke_cb(cb, res=None):
 
 
 class CreateDeliveryModal(ctk.CTkToplevel):
+    """
+    Structured 5-section Outbound Patient Delivery Scheduler:
+    1. Selected Bill
+    2. Customer Details (auto-fetched; manual overrides shown only when needed)
+    3. Order Items (live product, batch, qty, rate & subtotal list from invoice)
+    4. Payment Summary (subtotal, discount, tax, final total, paid, balance/COD)
+    5. Delivery Information (address if missing/overridden, payment mode sync, courier, notes)
+    """
+
     def __init__(
         self,
         parent,
@@ -945,88 +967,267 @@ class CreateDeliveryModal(ctk.CTkToplevel):
         self.on_done = on_done
         self.on_success = on_success
         self._sale_dict = sale_dict
+        self._selected_sale_id: str = str(sale_dict.get("id")) if sale_dict and sale_dict.get("id") else (preset_sale_id or "")
+        self._selected_sale: Optional[Dict[str, Any]] = sale_dict
         self._eligible_sales: List[Dict[str, Any]] = [sale_dict] if sale_dict else []
-        self._customers: List[Dict[str, Any]] = []
         self._sale_label_map: Dict[str, Dict[str, Any]] = {}
-        self._cust_label_map: Dict[str, Dict[str, Any]] = {}
+        self._manual_override_open: bool = False
+        self._is_submitting: bool = False
 
         self.title("Schedule Outbound Patient Home Delivery")
-        self.geometry("540x640")
-        self.minsize(480, 560)
+        self.geometry("680x760")
+        self.minsize(600, 640)
         Theme.style_modal(self)
         self.grab_set()
         self.bind("<Escape>", lambda _e: self.destroy())
 
         scroll = ctk.CTkScrollableFrame(self, fg_color=Theme.BG_CARD, corner_radius=10)
-        scroll.pack(fill="both", expand=True, padx=16, pady=16)
+        scroll.pack(fill="both", expand=True, padx=14, pady=14)
 
         ctk.CTkLabel(
-            scroll, text="Schedule Patient Delivery", font=accessibility_manager.get_font(16, weight="bold"), text_color=Theme.TEXT_MAIN
-        ).pack(anchor="w", padx=16, pady=(12, 4))
-        self.lbl_order_summary = ctk.CTkLabel(
-            scroll, text="Select an eligible pharmacy bill below or paste Sale UUID", font=accessibility_manager.get_font(11), text_color=Theme.TEXT_MUTED
-        )
-        self.lbl_order_summary.pack(anchor="w", padx=16, pady=(0, 8))
+            scroll,
+            text="Schedule Patient Delivery",
+            font=accessibility_manager.get_font(17, weight="bold"),
+            text_color=Theme.TEXT_MAIN,
+        ).pack(anchor="w", padx=14, pady=(10, 2))
+        ctk.CTkLabel(
+            scroll,
+            text="Verify the customer, ordered medicines, and payment breakdown automatically loaded from the bill.",
+            font=accessibility_manager.get_font(11),
+            text_color=Theme.TEXT_MUTED,
+        ).pack(anchor="w", padx=14, pady=(0, 8))
 
-        ctk.CTkLabel(scroll, text="Select Eligible Pharmacy Bill / Order *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
+        # ================= 1. SELECTED BILL =================
+        sec_bill = SectionCard(scroll, title="1. Selected Bill", subtitle="Choose an unscheduled pharmacy invoice")
+        sec_bill.pack(fill="x", padx=12, pady=(0, 8))
+
         self.sale_pick_var = ctk.StringVar(value="Loading eligible bills...")
         self.opt_sale = ctk.CTkOptionMenu(
-            scroll, variable=self.sale_pick_var, values=["Loading eligible bills..."], height=32, **Theme.option_menu_style(),
+            sec_bill.body,
+            variable=self.sale_pick_var,
+            values=["Loading eligible bills..."],
+            height=34,
+            **Theme.option_menu_style(),
+            font=accessibility_manager.get_font(11),
             command=self._on_sale_selected,
         )
-        self.opt_sale.pack(fill="x", padx=16, pady=(2, 6))
+        self.opt_sale.pack(fill="x", pady=(0, 6))
 
-        ctk.CTkLabel(scroll, text="Sale Invoice UUID *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
-        self.ent_sale = ctk.CTkEntry(scroll, placeholder_text="Selected or pasted Sale UUID", height=32, **Theme.input_style())
-        self.ent_sale.pack(fill="x", padx=16, pady=(2, 8))
-
-        ctk.CTkLabel(scroll, text="Select Customer Profile (Auto-fill Contact & Address)", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
-        self.cust_pick_var = ctk.StringVar(value="Use Bill Customer / Manual Entry")
-        self.opt_cust = ctk.CTkOptionMenu(
-            scroll, variable=self.cust_pick_var, values=["Use Bill Customer / Manual Entry"], height=32, **Theme.option_menu_style(),
-            command=self._on_customer_selected,
+        self.lbl_bill_meta = ctk.CTkLabel(
+            sec_bill.body,
+            text="Select a pharmacy invoice above to inspect bill date, items, and cold-chain status.",
+            font=accessibility_manager.get_font(11, weight="bold"),
+            text_color=Theme.PRIMARY,
+            anchor="w",
         )
-        self.opt_cust.pack(fill="x", padx=16, pady=(2, 8))
+        self.lbl_bill_meta.pack(fill="x")
 
-        ctk.CTkLabel(scroll, text="Recipient / Patient Name *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
-        self.ent_recipient = ctk.CTkEntry(scroll, placeholder_text="Patient full name", height=32, **Theme.input_style())
-        self.ent_recipient.pack(fill="x", padx=16, pady=(2, 8))
+        # ================= 2. CUSTOMER DETAILS =================
+        sec_cust = SectionCard(
+            scroll,
+            title="2. Customer Details",
+            subtitle="Linked automatically from invoice & patient profile (non-destructive delivery overrides available)",
+        )
+        sec_cust.pack(fill="x", padx=12, pady=(0, 8))
 
-        ctk.CTkLabel(scroll, text="Recipient 10-Digit Mobile *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
+        cust_head = ctk.CTkFrame(sec_cust.body, fg_color=Theme.BG_MUTED, corner_radius=6)
+        cust_head.pack(fill="x", pady=(0, 4))
+        self.lbl_cust_summary = ctk.CTkLabel(
+            cust_head,
+            text="Patient: —   •   Mobile: —\nSaved Address: —",
+            font=accessibility_manager.get_font(11, weight="bold"),
+            text_color=Theme.TEXT_MAIN,
+            justify="left",
+            anchor="w",
+            wraplength=460,
+        )
+        self.lbl_cust_summary.pack(side="left", padx=10, pady=8, fill="x", expand=True)
+
+        self.btn_toggle_override = ctk.CTkButton(
+            cust_head,
+            text="✎ Edit Contact / Address",
+            width=156,
+            height=28,
+            corner_radius=6,
+            fg_color=Theme.SECONDARY,
+            hover_color=Theme.SECONDARY_HOVER,
+            text_color=Theme.SECONDARY_TEXT,
+            font=accessibility_manager.get_font(10, weight="bold"),
+            command=self._toggle_manual_override,
+        )
+        self.btn_toggle_override.pack(side="right", padx=8, pady=6)
+
+        # Contact override frame: hidden by default when invoice already provides name & 10-digit mobile
+        self.contact_fields_frame = ctk.CTkFrame(sec_cust.body, fg_color="transparent")
+
+        self.lbl_recip_cap = ctk.CTkLabel(self.contact_fields_frame, text="Recipient / Patient Name *", font=accessibility_manager.get_font(10, weight="bold"), text_color=Theme.TEXT_MAIN)
+        self.ent_recipient = ctk.CTkEntry(self.contact_fields_frame, placeholder_text="Recipient full name", height=30, **Theme.input_style())
+
+        self.lbl_phone_cap = ctk.CTkLabel(self.contact_fields_frame, text="Delivery Contact 10-Digit Mobile *", font=accessibility_manager.get_font(10, weight="bold"), text_color=Theme.TEXT_MAIN)
         self.ent_phone = MobileNumberEntry(
-            scroll, placeholder_text="10-digit Indian mobile", height=32, **Theme.input_style(), required=True, field_label="Recipient mobile"
+            self.contact_fields_frame, placeholder_text="10-digit Indian mobile", height=30, **Theme.input_style(), required=True, field_label="Delivery contact mobile"
         )
-        self.ent_phone.pack(fill="x", padx=16, pady=(2, 8))
 
-        ctk.CTkLabel(scroll, text="Delivery Address (min 5 chars) *", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
-        self.ent_addr = ctk.CTkEntry(scroll, placeholder_text="House/Flat #, Street, Landmark, Pincode", height=32, **Theme.input_style())
-        self.ent_addr.pack(fill="x", padx=16, pady=(2, 8))
+        # ================= 3. ORDER ITEMS =================
+        sec_items = SectionCard(scroll, title="3. Order Items", subtitle="Exact medicines, batches, quantities & line subtotals from selected bill")
+        sec_items.pack(fill="x", padx=12, pady=(0, 8))
 
-        ctk.CTkLabel(scroll, text="Assign Courier (Optional)", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
+        self.items_container = ctk.CTkFrame(sec_items.body, fg_color=Theme.BG_MUTED, corner_radius=6)
+        self.items_container.pack(fill="x")
+        ctk.CTkLabel(
+            self.items_container,
+            text="No bill selected yet.",
+            font=accessibility_manager.get_font(11),
+            text_color=Theme.TEXT_MUTED,
+        ).pack(pady=10)
+
+        # ================= 4. PAYMENT SUMMARY =================
+        sec_pay = SectionCard(scroll, title="4. Payment Summary", subtitle="Live financial settlement breakdown from selected invoice")
+        sec_pay.pack(fill="x", padx=12, pady=(0, 8))
+
+        pay_box = ctk.CTkFrame(sec_pay.body, fg_color=Theme.BG_MUTED, corner_radius=6)
+        pay_box.pack(fill="x")
+        self.lbl_pay_lines = ctk.CTkLabel(
+            pay_box,
+            text="Subtotal: ₹0.00   |   Discount: -₹0.00   |   Tax/GST: +₹0.00\nFinal Bill Total: ₹0.00   |   Paid: ₹0.00   |   Status: —",
+            font=accessibility_manager.get_font(11),
+            text_color=Theme.TEXT_MAIN,
+            justify="left",
+            anchor="w",
+        )
+        self.lbl_pay_lines.pack(fill="x", padx=10, pady=(8, 2))
+        self.lbl_cod_due = ctk.CTkLabel(
+            pay_box,
+            text="COD Balance Due: ₹0.00",
+            font=accessibility_manager.get_font(12, weight="bold"),
+            text_color=Theme.PRIMARY,
+            anchor="w",
+        )
+        self.lbl_cod_due.pack(fill="x", padx=10, pady=(0, 8))
+
+        # ================= 5. DELIVERY INFORMATION =================
+        sec_dlv = SectionCard(scroll, title="5. Delivery Information", subtitle="Destination, courier assignment & collection mode")
+        sec_dlv.pack(fill="x", padx=12, pady=(0, 8))
+
+        self.addr_field_frame = ctk.CTkFrame(sec_dlv.body, fg_color="transparent")
+        self.lbl_addr_cap = ctk.CTkLabel(
+            self.addr_field_frame,
+            text="Delivery Address (Required when absent or overridden) *",
+            font=accessibility_manager.get_font(10, weight="bold"),
+            text_color=Theme.TEXT_MAIN,
+        )
+        self.lbl_addr_cap.pack(anchor="w")
+        self.ent_addr = ctk.CTkEntry(
+            self.addr_field_frame,
+            placeholder_text="House/Flat #, Street, Landmark, Pincode (min 5 chars)",
+            height=32,
+            **Theme.input_style(),
+        )
+        self.ent_addr.pack(fill="x", pady=(2, 6))
+
+        row_dc = ctk.CTkFrame(sec_dlv.body, fg_color="transparent")
+        row_dc.pack(fill="x", pady=(0, 6))
+        row_dc.grid_columnconfigure((0, 1), weight=1)
+
+        f_cour = ctk.CTkFrame(row_dc, fg_color="transparent")
+        f_cour.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        ctk.CTkLabel(f_cour, text="Assign Courier (Optional)", font=accessibility_manager.get_font(10, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w")
         self.courier_var = ctk.StringVar(value="Unassigned (Pack Only)")
-        self.opt_courier = ctk.CTkOptionMenu(scroll, variable=self.courier_var, values=["Unassigned (Pack Only)"], height=32, **Theme.option_menu_style())
-        self.opt_courier.pack(fill="x", padx=16, pady=(2, 8))
+        self.opt_courier = ctk.CTkOptionMenu(
+            f_cour, variable=self.courier_var, values=["Unassigned (Pack Only)"], height=32, **Theme.option_menu_style()
+        )
+        self.opt_courier.pack(fill="x", pady=(2, 0))
         self._populate_courier_options()
 
-        ctk.CTkLabel(scroll, text="Payment Mode", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w", padx=16)
+        f_mode = ctk.CTkFrame(row_dc, fg_color="transparent")
+        f_mode.grid(row=0, column=1, sticky="ew", padx=(6, 0))
+        ctk.CTkLabel(f_mode, text="Delivery Collection Mode", font=accessibility_manager.get_font(10, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w")
         self.mode_var = ctk.StringVar(value="Prepaid")
-        ctk.CTkOptionMenu(scroll, variable=self.mode_var, values=["Prepaid", "COD"], height=32, **Theme.option_menu_style()).pack(fill="x", padx=16, pady=(2, 8))
+        self.opt_mode = ctk.CTkOptionMenu(
+            f_mode, variable=self.mode_var, values=["Prepaid", "COD"], height=32, **Theme.option_menu_style()
+        )
+        self.opt_mode.pack(fill="x", pady=(2, 0))
 
-        self.lbl_err = ctk.CTkLabel(scroll, text="", font=accessibility_manager.get_font(11), text_color=Theme.DANGER_TEXT)
-        self.lbl_err.pack(anchor="w", padx=16, pady=4)
+        ctk.CTkLabel(sec_dlv.body, text="Delivery Instructions / Landmark Notes (Optional)", font=accessibility_manager.get_font(10, weight="bold"), text_color=Theme.TEXT_MAIN).pack(anchor="w")
+        self.ent_notes = ctk.CTkEntry(
+            sec_dlv.body,
+            placeholder_text="e.g. Call on arrival, leave with security, insulated pack required",
+            height=30,
+            **Theme.input_style(),
+        )
+        self.ent_notes.pack(fill="x", pady=(2, 4))
+
+        self.lbl_err = ctk.CTkLabel(scroll, text="", font=accessibility_manager.get_font(11, weight="bold"), text_color=Theme.DANGER_TEXT, wraplength=600, justify="left")
+        self.lbl_err.pack(anchor="w", padx=14, pady=4)
 
         self.btn_submit = ctk.CTkButton(
-            scroll, text="Create Delivery & Generate 4-Digit OTP", height=38,
-            fg_color=Theme.PRIMARY, hover_color=Theme.PRIMARY_HOVER, command=self._submit
+            scroll,
+            text="Schedule Delivery & Issue Patient OTP",
+            height=40,
+            fg_color=Theme.PRIMARY,
+            hover_color=Theme.PRIMARY_HOVER,
+            font=accessibility_manager.get_font(12, weight="bold"),
+            command=self._submit,
         )
-        self.btn_submit.pack(fill="x", padx=16, pady=(6, 14))
+        self.btn_submit.pack(fill="x", padx=14, pady=(4, 14))
 
         if sale_dict:
             self._apply_sale_dict(sale_dict)
+            self._refresh_specific_bill_preview(str(sale_dict.get("id", "")))
         elif preset_sale_id:
-            self.ent_sale.insert(0, preset_sale_id)
+            self._refresh_specific_bill_preview(preset_sale_id)
 
         self._load_reference_data()
+
+    def _toggle_manual_override(self):
+        self._manual_override_open = not self._manual_override_open
+        self.btn_toggle_override.configure(
+            text="✓ Done Editing Contact/Address" if self._manual_override_open else "✎ Edit Contact / Address"
+        )
+        self._sync_field_visibility()
+
+    def _sync_field_visibility(self):
+        sale = self._selected_sale or {}
+        cname = (sale.get("customer_name") or "").strip()
+        ok_ph, _clean_ph, _err = self._check_raw_mobile(sale.get("customer_phone") or "")
+        addr = (sale.get("customer_address") or "").strip()
+
+        need_name = self._manual_override_open or not bool(cname) or cname.lower() in ("walk-in", "walk-in customer", "walk-in patient")
+        need_phone = self._manual_override_open or not ok_ph
+        need_addr = self._manual_override_open or len(addr) < 5
+
+        if need_name or need_phone:
+            if not self.contact_fields_frame.winfo_manager():
+                self.contact_fields_frame.pack(fill="x", pady=(4, 0))
+            if need_name:
+                self.lbl_recip_cap.pack(anchor="w", pady=(2, 1))
+                self.ent_recipient.pack(fill="x", pady=(0, 6))
+            else:
+                self.lbl_recip_cap.pack_forget()
+                self.ent_recipient.pack_forget()
+            if need_phone:
+                self.lbl_phone_cap.pack(anchor="w", pady=(2, 1))
+                self.ent_phone.pack(fill="x", pady=(0, 4))
+            else:
+                self.lbl_phone_cap.pack_forget()
+                self.ent_phone.pack_forget()
+        else:
+            self.contact_fields_frame.pack_forget()
+
+        if need_addr:
+            if not self.addr_field_frame.winfo_manager():
+                self.addr_field_frame.pack(fill="x", pady=(0, 4), before=self.opt_courier.master.master)
+        else:
+            self.addr_field_frame.pack_forget()
+
+    @staticmethod
+    def _check_raw_mobile(val: Any):
+        from app.core.validators import validate_indian_mobile
+        try:
+            clean = validate_indian_mobile(str(val or ""), required=True, field_label="Mobile")
+            return True, clean, ""
+        except ValueError as e:
+            return False, "", str(e)
 
     def _populate_courier_options(self):
         c_names = ["Unassigned (Pack Only)"] + [
@@ -1043,12 +1244,27 @@ class CreateDeliveryModal(ctk.CTkToplevel):
             return
 
         def _fetch():
-            sales = [self._sale_dict] if self._sale_dict else (self.api_client.list_eligible_delivery_sales() or [])
-            custs = self.api_client.list_customers() or []
+            sales = [self._selected_sale or self._sale_dict] if self._sale_dict else (self.api_client.list_eligible_delivery_sales() or [])
             couriers = self.couriers if self.couriers else (self.api_client.list_delivery_couriers() or [])
-            return {"sales": sales, "customers": custs, "couriers": couriers}
+            return {"sales": sales, "couriers": couriers}
 
         run_in_background(_fetch, on_success=self._on_refs_loaded, on_error=lambda _e: None, widget=self)
+
+    def _refresh_specific_bill_preview(self, sale_id: str):
+        if not sale_id or not getattr(self.api_client, "auth_token", None):
+            return
+        if not hasattr(self.api_client, "get_delivery_bill_preview"):
+            return
+
+        def _fetch():
+            return self.api_client.get_delivery_bill_preview(sale_id)
+
+        run_in_background(
+            _fetch,
+            on_success=lambda full_sale: self._apply_sale_dict(full_sale) if full_sale else None,
+            on_error=lambda _e: None,
+            widget=self,
+        )
 
     def _on_refs_loaded(self, payload: Dict[str, Any]):
         self.couriers = payload.get("couriers") or self.couriers
@@ -1060,79 +1276,176 @@ class CreateDeliveryModal(ctk.CTkToplevel):
             labels = []
             for s in self._eligible_sales:
                 due = float(s.get("balance_due") or 0)
-                lbl = f"{s.get('invoice_number', '')} | {s.get('customer_name', 'Walk-in')} | ₹{float(s.get('total_amount', 0)):,.2f}" + (f" (Due ₹{due:,.2f})" if due > 0 else " (Paid)")
+                st = s.get("payment_status") or ("Pending" if due > 0 else "Paid")
+                lbl = (
+                    f"{s.get('invoice_number', '')} | {s.get('customer_name', 'Walk-in')} | "
+                    f"₹{float(s.get('total_amount', 0)):,.2f} ({st})"
+                )
                 labels.append(lbl)
                 self._sale_label_map[lbl] = s
             self.opt_sale.configure(values=labels)
-            if not self.ent_sale.get().strip() or self._sale_dict:
-                self.sale_pick_var.set(labels[0])
-                self._apply_sale_dict(self._sale_label_map[labels[0]])
+            target_lbl = next(
+                (l for l, s in self._sale_label_map.items() if str(s.get("id")) == self._selected_sale_id),
+                labels[0],
+            )
+            self.sale_pick_var.set(target_lbl)
+            self._apply_sale_dict(self._sale_label_map[target_lbl])
         else:
             self.opt_sale.configure(values=["No unscheduled bills found"])
             self.sale_pick_var.set("No unscheduled bills found")
-
-        self._customers = payload.get("customers") or []
-        self._cust_label_map.clear()
-        c_labels = ["Use Bill Customer / Manual Entry"]
-        for c in self._customers:
-            lbl = f"{c.get('name', '')} ({c.get('phone') or 'No phone'})"
-            c_labels.append(lbl)
-            self._cust_label_map[lbl] = c
-        self.opt_cust.configure(values=c_labels)
+            self.lbl_bill_meta.configure(text="All non-refunded invoices already have deliveries scheduled.", text_color=Theme.WARNING_TEXT)
 
     def _on_sale_selected(self, label: str):
         sale = self._sale_label_map.get(label)
         if sale:
+            self._manual_override_open = False
+            self.btn_toggle_override.configure(text="✎ Edit Contact / Address")
             self._apply_sale_dict(sale)
+            if not sale.get("items"):
+                self._refresh_specific_bill_preview(str(sale.get("id", "")))
 
-    def _on_customer_selected(self, label: str):
-        cust = self._cust_label_map.get(label)
-        if not cust:
+    def _render_order_items(self, items: List[Dict[str, Any]]):
+        for w in self.items_container.winfo_children():
+            w.destroy()
+        if not items:
+            ctk.CTkLabel(
+                self.items_container,
+                text="Line items will appear automatically once loaded from invoice.",
+                font=accessibility_manager.get_font(11),
+                text_color=Theme.TEXT_MUTED,
+            ).pack(pady=10)
             return
-        self.ent_recipient.delete(0, "end")
-        self.ent_recipient.insert(0, cust.get("name") or "")
-        if cust.get("phone"):
-            self.ent_phone.set_value(cust.get("phone"))
-        if cust.get("address"):
-            self.ent_addr.delete(0, "end")
-            self.ent_addr.insert(0, cust.get("address"))
+
+        hdr = ctk.CTkFrame(self.items_container, fg_color=Theme.SECONDARY, corner_radius=4)
+        hdr.pack(fill="x", padx=6, pady=(6, 2))
+        hdr.grid_columnconfigure(0, weight=4)
+        hdr.grid_columnconfigure(1, weight=2)
+        hdr.grid_columnconfigure(2, weight=1)
+        hdr.grid_columnconfigure(3, weight=1)
+        hdr.grid_columnconfigure(4, weight=2)
+        for col_idx, (txt, anc) in enumerate([
+            ("Medicine / Product", "w"),
+            ("Batch #", "w"),
+            ("Qty", "center"),
+            ("Unit ₹", "e"),
+            ("Subtotal ₹", "e"),
+        ]):
+            ctk.CTkLabel(
+                hdr, text=txt, font=accessibility_manager.get_font(10, weight="bold"), text_color=Theme.TEXT_MAIN, anchor=anc
+            ).grid(row=0, column=col_idx, sticky="ew", padx=6, pady=4)
+
+        for it in items:
+            row = ctk.CTkFrame(self.items_container, fg_color=Theme.BG_CARD, corner_radius=4)
+            row.pack(fill="x", padx=6, pady=2)
+            row.grid_columnconfigure(0, weight=4)
+            row.grid_columnconfigure(1, weight=2)
+            row.grid_columnconfigure(2, weight=1)
+            row.grid_columnconfigure(3, weight=1)
+            row.grid_columnconfigure(4, weight=2)
+            vals = [
+                (str(it.get("medicine_name") or "Medicine"), "w"),
+                (str(it.get("batch_number") or "—"), "w"),
+                (str(it.get("quantity") or 0), "center"),
+                (f"₹{float(it.get('unit_price') or 0):,.2f}", "e"),
+                (f"₹{float(it.get('subtotal') or 0):,.2f}", "e"),
+            ]
+            for col_idx, (val, anc) in enumerate(vals):
+                ctk.CTkLabel(
+                    row, text=val, font=accessibility_manager.get_font(10, weight="bold" if col_idx in (0, 4) else "normal"),
+                    text_color=Theme.TEXT_MAIN, anchor=anc
+                ).grid(row=0, column=col_idx, sticky="ew", padx=6, pady=4)
 
     def _apply_sale_dict(self, sale: Dict[str, Any]):
-        self.ent_sale.delete(0, "end")
-        self.ent_sale.insert(0, str(sale.get("id", "")))
-        cname = sale.get("customer_name") or ""
-        if cname:
-            self.ent_recipient.delete(0, "end")
-            self.ent_recipient.insert(0, cname)
-        if sale.get("customer_phone"):
-            self.ent_phone.set_value(sale.get("customer_phone"))
-        if sale.get("customer_address"):
-            self.ent_addr.delete(0, "end")
-            self.ent_addr.insert(0, sale.get("customer_address"))
-        due = float(sale.get("balance_due") or 0)
-        tot = float(sale.get("total_amount") or 0)
-        self.mode_var.set("COD" if due > 0 else "Prepaid")
-        self.lbl_order_summary.configure(
-            text=f"Invoice {sale.get('invoice_number', '')} • Order Total: ₹{tot:,.2f} • Balance Due (COD): ₹{due:,.2f}",
-            text_color=Theme.PRIMARY,
+        self._selected_sale = dict(sale)
+        self._selected_sale_id = str(sale.get("id") or "")
+
+        inv_no = sale.get("invoice_number") or "—"
+        bill_dt = sale.get("created_at") or "—"
+        cold_lbl = "Cold-Chain (2–8°C Required)" if sale.get("requires_cold_chain") else "Ambient"
+        dup_warn = f"   •   ⚠ ALREADY SCHEDULED ({sale.get('existing_tracking_number')})" if sale.get("already_scheduled") else ""
+        self.lbl_bill_meta.configure(
+            text=f"Invoice: {inv_no}   •   Bill Date: {bill_dt}   •   Storage: {cold_lbl}{dup_warn}",
+            text_color=Theme.DANGER_TEXT if sale.get("already_scheduled") else Theme.PRIMARY,
         )
 
+        cname = (sale.get("customer_name") or "").strip()
+        cphone = (sale.get("customer_phone") or "").strip()
+        caddr = (sale.get("customer_address") or "").strip()
+
+        self.ent_recipient.delete(0, "end")
+        if cname:
+            self.ent_recipient.insert(0, cname)
+        self.ent_phone.set_value(cphone or "")
+        self.ent_addr.delete(0, "end")
+        if caddr:
+            self.ent_addr.insert(0, caddr)
+
+        self.lbl_cust_summary.configure(
+            text=(
+                f"Customer: {cname or 'Not specified'}   •   Mobile: {cphone or 'Missing — enter below'}\n"
+                f"Saved Address: {caddr or 'No saved address on invoice — enter delivery address below'}"
+            )
+        )
+
+        self._render_order_items(sale.get("items") or [])
+
+        sub = float(sale.get("subtotal") if sale.get("subtotal") is not None else (sale.get("total_amount") or 0))
+        disc_p = float(sale.get("discount_percent") or 0)
+        disc_a = float(sale.get("discount_amount") or 0)
+        tax_p = float(sale.get("tax_percent") or 0)
+        tax_a = float(sale.get("tax_amount") or 0)
+        tot = float(sale.get("total_amount") or 0)
+        paid = float(sale.get("amount_paid") if sale.get("amount_paid") is not None else (tot - float(sale.get("balance_due") or 0)))
+        due = float(sale.get("balance_due") or 0)
+        p_stat = sale.get("payment_status") or ("Paid" if due == 0 else "Partial")
+        if due == 0 and str(p_stat).lower() in ("pending", "unpaid"):
+            due = tot
+
+        self.lbl_pay_lines.configure(
+            text=(
+                f"Subtotal: ₹{sub:,.2f}   |   Discount ({disc_p:.1f}%): -₹{disc_a:,.2f}   |   Tax/GST ({tax_p:.1f}%): +₹{tax_a:,.2f}\n"
+                f"Final Bill Total: ₹{tot:,.2f}   |   Amount Paid: ₹{paid:,.2f}   |   Status: {p_stat} ({sale.get('payment_method') or 'Cash'})"
+            )
+        )
+        is_cod_due = due > 0 or str(p_stat).lower() in ("pending", "unpaid", "partial")
+        self.lbl_cod_due.configure(
+            text=f"COD Balance to Collect on Delivery: ₹{due:,.2f}" if is_cod_due else "Fully Settled (₹0.00 COD due — Prepaid Delivery)",
+            text_color=Theme.WARNING_TEXT if is_cod_due else Theme.SUCCESS_TEXT,
+        )
+        self.mode_var.set("COD" if is_cod_due else "Prepaid")
+        self.opt_mode.configure(state="disabled" if is_cod_due else "normal")
+        self._sync_field_visibility()
+
     def _submit(self):
-        sale_id = self.ent_sale.get().strip()
+        if self._is_submitting:
+            return
+        sale_id = (self._selected_sale_id or "").strip()
         if not sale_id:
-            self.lbl_err.configure(text="⚠ Please select an eligible Pharmacy Bill or enter a Sale UUID.")
+            self.lbl_err.configure(text="⚠ Select an eligible pharmacy bill before scheduling delivery.")
             return
-        recip = self.ent_recipient.get().strip()
+        if self._selected_sale and self._selected_sale.get("already_scheduled"):
+            self.lbl_err.configure(
+                text=f"⚠ Delivery already scheduled for invoice {self._selected_sale.get('invoice_number')} ({self._selected_sale.get('existing_tracking_number')})."
+            )
+            return
+
+        recip = self.ent_recipient.get().strip() or ((self._selected_sale or {}).get("customer_name") or "").strip()
         if not recip:
-            self.lbl_err.configure(text="⚠ Recipient / Patient name is required.")
+            self.lbl_err.configure(text="⚠ Recipient / patient name is missing on the invoice. Enter it above.")
             return
-        addr = self.ent_addr.get().strip()
-        if len(addr) < 5:
-            self.lbl_err.configure(text="⚠ Delivery address must be at least 5 characters.")
-            return
-        ok_ph, clean_ph, err_ph = self.ent_phone.validate(required=True)
+
+        raw_phone = self.ent_phone.get().strip() or ((self._selected_sale or {}).get("customer_phone") or "").strip()
+        ok_ph, clean_ph, err_ph = self._check_raw_mobile(raw_phone)
         if not ok_ph:
+            self._manual_override_open = True
+            self._sync_field_visibility()
             self.lbl_err.configure(text=f"⚠ {err_ph}")
+            return
+
+        addr = self.ent_addr.get().strip() or ((self._selected_sale or {}).get("customer_address") or "").strip()
+        if len(addr) < 5:
+            self._sync_field_visibility()
+            self.lbl_err.configure(text="⚠ A complete delivery address (min 5 characters) is required.")
             return
 
         c_lbl = self.courier_var.get()
@@ -1140,6 +1453,7 @@ class CreateDeliveryModal(ctk.CTkToplevel):
             (c["id"] for c in self.couriers if c_lbl.startswith(f"{c['full_name']} ({c['username']})")),
             None,
         )
+        notes_txt = self.ent_notes.get().strip() or None
         payload = {
             "sale_id": sale_id,
             "recipient_name": recip,
@@ -1147,17 +1461,21 @@ class CreateDeliveryModal(ctk.CTkToplevel):
             "contact_phone": clean_ph,
             "courier_id": cid,
             "payment_mode": self.mode_var.get(),
+            "delivery_notes": notes_txt,
         }
+        self._is_submitting = True
         self.btn_submit.configure(state="disabled", text="Scheduling Delivery...")
-        self.lbl_err.configure(text="Saving delivery order & generating 4-digit OTP...", text_color=Theme.TEXT_MUTED)
+        self.lbl_err.configure(text="Creating delivery linked to invoice & issuing patient OTP...", text_color=Theme.TEXT_MUTED)
 
         def _done(created):
+            self._is_submitting = False
             self.destroy()
             _invoke_cb(self.on_success, created)
             _invoke_cb(self.on_done, created)
 
         def _err(exc):
-            self.btn_submit.configure(state="normal", text="Create Delivery & Generate 4-Digit OTP")
+            self._is_submitting = False
+            self.btn_submit.configure(state="normal", text="Schedule Delivery & Issue Patient OTP")
             self.lbl_err.configure(text=f"⚠ {str(exc).replace('RuntimeError: ', '')}", text_color=Theme.DANGER_TEXT)
 
         run_in_background(lambda: self.api_client.create_delivery_order(payload), on_success=_done, on_error=_err, widget=self)

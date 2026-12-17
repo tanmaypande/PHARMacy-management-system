@@ -1094,6 +1094,11 @@ class APIClient:
         res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
         return self._handle_response(res)
 
+    def get_delivery_bill_preview(self, sale_id: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/api/v1/deliveries/bill-preview/{sale_id}"
+        res = self._session().get(url, headers=self._headers(), timeout=self.timeout)
+        return self._handle_response(res)
+
     def create_delivery_order(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         url = f"{self.base_url}/api/v1/deliveries"
         res = self._session().post(url, json=payload, headers=self._headers(), timeout=self.timeout)

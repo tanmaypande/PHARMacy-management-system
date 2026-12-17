@@ -20,6 +20,7 @@ class DeliveryCreateRequest(BaseModel):
     courier_id: Optional[str] = None
     requires_cold_chain: Optional[bool] = None
     payment_mode: Optional[str] = None
+    delivery_notes: Optional[str] = None
 
 
 class DeliveryUpdateRequest(BaseModel):
@@ -89,6 +90,21 @@ def list_eligible_sales_for_delivery(
     return DeliveryService(db).list_eligible_sales(pharmacy_id=p_id)
 
 
+@router.get("/bill-preview/{sale_id}")
+def get_bill_preview_for_delivery(
+    sale_id: str,
+    current_user: User = Depends(require_roles("super_admin", "owner", "pharmacist", "cashier")),
+    db: Session = Depends(get_db),
+):
+    p_id = resolve_tenant_pharmacy_id(current_user)
+    try:
+        return DeliveryService(db).get_sale_delivery_preview(sale_id, pharmacy_id=p_id)
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
 @router.get("/reports/summary")
 def get_delivery_report_summary(
     current_user: User = Depends(require_roles("super_admin", "owner", "pharmacist", "cashier", "delivery_personnel")),
@@ -116,6 +132,7 @@ def create_delivery(
             courier_id=req.courier_id,
             requires_cold_chain=req.requires_cold_chain,
             payment_mode=req.payment_mode,
+            delivery_notes=req.delivery_notes,
             pharmacy_id=p_id,
             actor_username=current_user.username,
         )

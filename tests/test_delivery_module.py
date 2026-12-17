@@ -796,3 +796,194 @@ def test_complete_delivery_audit_10_scenarios(delivery_env):
         assert rep["delivered_count"] == sum(1 for r in db_rows if r.status == "Delivered")
         assert rep["cancelled_count"] == sum(1 for r in db_rows if r.status == "Cancelled")
         assert rep["pending_count"] == sum(1 for r in db_rows if r.status == "Packed")
+
+
+def test_schedule_delivery_bill_preview_paid_unpaid_partial_cod_and_ui_parity(delivery_env):
+    """
+    Verifies the complete improved Schedule Patient Delivery flow:
+    - Eligible bills & /bill-preview/{sale_id} return full items, discount, tax, total, paid & balance_due
+    - Paid, Unpaid/Pending (COD), and Partially Paid bills synchronize payment_mode & cod_amount accurately
+    - Contact/address override on Delivery never mutates original Sale or Customer DB records
+    - Duplicate delivery creation for same invoice is rejected (400)
+    - Delivery personnel view exact order_items, payment breakdown & customer details
+    - CreateDeliveryModal removes manual UUID & redundant contact/phone fields unless missing/toggled
+    """
+    import os
+    import sys
+    import pathlib
+    import customtkinter as ctk
+    from app.models.sale import Sale
+    from app.ui.delivery.delivery_view import CreateDeliveryModal, DeliveryView
+
+    owner_c = make_authed_client(app, "owner", "owner123")
+    courier_c = make_authed_client(app, "delivery", "delivery123")
+
+    # Save original Customer DB record snapshot to prove zero mutation after delivery override
+    with SessionLocal() as db:
+        cust_before = db.get(Customer, uuid.UUID(delivery_env["customer_id"]))
+        orig_cust_name = cust_before.name
+        orig_cust_phone = cust_before.phone
+        orig_cust_addr = cust_before.address
+
+    # 1. PAID bill (multi-item with 10% discount + 5% tax)
+    # 2*250 + 1*60 = 560; 10% disc = 56 -> taxable 504; 5% tax = 25.20 -> total 529.20
+    r_paid = owner_c.post(
+        "/api/v1/sales",
+        json={
+            "customer_id": delivery_env["customer_id"],
+            "customer_name": delivery_env["customer_name"],
+            "customer_phone": delivery_env["customer_phone"],
+            "payment_method": "Cash",
+            "discount_percent": 10.0,
+            "tax_percent": 5.0,
+            "items": [
+                {"batch_id": delivery_env["cold_batch_id"], "quantity": 2},
+                {"batch_id": delivery_env["normal_batch_id"], "quantity": 1},
+            ],
+        },
+    )
+    assert r_paid.status_code == 201, r_paid.text
+    paid_sale = r_paid.json()
+
+    # Verify bill-preview returns complete itemized & financial breakdown
+    prev_paid = owner_c.get(f"/api/v1/deliveries/bill-preview/{paid_sale['id']}").json()
+    assert prev_paid["invoice_number"] == paid_sale["invoice_number"]
+    assert len(prev_paid["items"]) == 2
+    assert float(prev_paid["subtotal"]) == pytest.approx(560.00, abs=0.05)
+    assert float(prev_paid["discount_amount"]) == pytest.approx(56.00, abs=0.05)
+    assert float(prev_paid["tax_amount"]) == pytest.approx(25.20, abs=0.05)
+    assert float(prev_paid["total_amount"]) == pytest.approx(529.20, abs=0.05)
+    assert float(prev_paid["balance_due"]) == pytest.approx(0.00, abs=0.01)
+    assert prev_paid["payment_status"] == "Paid"
+    assert prev_paid["already_scheduled"] is False
+
+    # Create delivery with delivery-only recipient/phone override -> verify Sale/Customer unchanged & courier sees items
+    r_dlv_paid = owner_c.post(
+        "/api/v1/deliveries",
+        json={
+            "sale_id": paid_sale["id"],
+            "recipient_name": "Caregiver Proxy",
+            "contact_phone": "9988776655",
+            "delivery_address": "Tower B Apt 901, Viman Nagar, Pune",
+            "courier_id": delivery_env["courier_id"],
+            "payment_mode": "Prepaid",
+            "delivery_notes": "Ring bell twice",
+        },
+    )
+    assert r_dlv_paid.status_code == 201, r_dlv_paid.text
+    dlv_paid = r_dlv_paid.json()
+    assert dlv_paid["payment_mode"] == "Prepaid"
+    assert float(dlv_paid["cod_amount"]) == 0.0
+    assert dlv_paid["items_count"] == 2
+    assert len(dlv_paid["order_items"]) == 2
+    assert "Ring bell twice" in dlv_paid["events"][0]["notes"]
+
+    # Duplicate blocked & preview flags already_scheduled
+    assert owner_c.post("/api/v1/deliveries", json={"sale_id": paid_sale["id"], "delivery_address": "Dup Road 11"}).status_code == 400
+    assert owner_c.get(f"/api/v1/deliveries/bill-preview/{paid_sale['id']}").json()["already_scheduled"] is True
+
+    # Delivery courier fetches assigned order -> sees full order items, financial totals, and delivery contact
+    courier_view = courier_c.get(f"/api/v1/deliveries/{dlv_paid['id']}").json()
+    assert len(courier_view["order_items"]) == 2
+    assert float(courier_view["subtotal"]) == pytest.approx(560.00, abs=0.05)
+    assert float(courier_view["order_amount"]) == pytest.approx(529.20, abs=0.05)
+    assert courier_view["recipient_name"] == "Caregiver Proxy"
+    assert courier_view["contact_phone"] == "9988776655"
+
+    # Original Sale and Customer records must NOT have been mutated by delivery overrides
+    with SessionLocal() as db:
+        sale_chk = db.get(Sale, uuid.UUID(paid_sale["id"]))
+        cust_chk = db.get(Customer, uuid.UUID(delivery_env["customer_id"]))
+        assert sale_chk.customer_name == delivery_env["customer_name"]
+        assert cust_chk.name == orig_cust_name
+        assert cust_chk.phone == orig_cust_phone
+        assert cust_chk.address == orig_cust_addr
+
+    # 2. UNPAID (Pending / Full COD) bill -> balance_due = 120.00 -> even if client asks Prepaid, stays COD ₹120
+    r_unpaid = owner_c.post(
+        "/api/v1/sales",
+        json={
+            "customer_id": delivery_env["customer_id"],
+            "customer_name": delivery_env["customer_name"],
+            "customer_phone": delivery_env["customer_phone"],
+            "payment_method": "Cash",
+            "amount_paid": 0.0,
+            "items": [{"batch_id": delivery_env["normal_batch_id"], "quantity": 2}],
+        },
+    )
+    assert r_unpaid.status_code == 201
+    unpaid_sale = r_unpaid.json()
+    assert unpaid_sale["payment_status"] == "Pending"
+    r_dlv_unpaid = owner_c.post(
+        "/api/v1/deliveries",
+        json={
+            "sale_id": unpaid_sale["id"],
+            "delivery_address": "101 FC Road, Pune",
+            "payment_mode": "Prepaid",
+        },
+    )
+    assert r_dlv_unpaid.status_code == 201
+    assert r_dlv_unpaid.json()["payment_mode"] == "COD"
+    assert float(r_dlv_unpaid.json()["cod_amount"]) == pytest.approx(120.00, abs=0.02)
+
+    # 3. PARTIALLY PAID bill (total 250, paid 100 -> balance_due 150) -> COD collects remaining 150
+    r_part = owner_c.post(
+        "/api/v1/sales",
+        json={
+            "customer_id": delivery_env["customer_id"],
+            "customer_name": delivery_env["customer_name"],
+            "customer_phone": delivery_env["customer_phone"],
+            "payment_method": "Cash",
+            "amount_paid": 100.0,
+            "items": [{"batch_id": delivery_env["cold_batch_id"], "quantity": 1}],
+        },
+    )
+    assert r_part.status_code == 201
+    part_sale = r_part.json()
+    assert part_sale["payment_status"] == "Partial"
+    r_dlv_part = owner_c.post(
+        "/api/v1/deliveries",
+        json={"sale_id": part_sale["id"], "delivery_address": "202 Koregaon Park, Pune"},
+    )
+    assert r_dlv_part.status_code == 201
+    assert r_dlv_part.json()["payment_mode"] == "COD"
+    assert float(r_dlv_part.json()["cod_amount"]) == pytest.approx(150.00, abs=0.02)
+
+    # 4. UI verification of CreateDeliveryModal (no manual UUID, redundant inputs hidden when present, address shown if absent)
+    base_prefix = pathlib.Path(sys.base_prefix)
+    for var, sub in (("TCL_LIBRARY", "tcl8.6"), ("TK_LIBRARY", "tk8.6")):
+        p = base_prefix / "tcl" / sub
+        if p.exists() and var not in os.environ:
+            os.environ[var] = str(p)
+
+    class _StubAPI:
+        auth_token = None
+        current_user = {"username": "owner", "role": "owner", "permissions": ["*"]}
+
+    root = ctk.CTk()
+    root.geometry("900x800")
+    root.withdraw()
+    try:
+        # Case A: Invoice with complete customer name, phone & address -> redundant inputs hidden
+        cdm_full = CreateDeliveryModal(root, _StubAPI(), sale_dict=prev_paid)
+        root.update_idletasks()
+        assert not hasattr(cdm_full, "ent_sale")
+        assert cdm_full._selected_sale_id == paid_sale["id"]
+        assert cdm_full.contact_fields_frame.winfo_manager() == ""
+        assert cdm_full.addr_field_frame.winfo_manager() == ""
+        assert "529.20" in cdm_full.lbl_pay_lines.cget("text")
+        cdm_full.destroy()
+
+        # Case B: Invoice missing saved address -> address field automatically visible & validation blocks short address
+        no_addr_sale = dict(prev_paid, customer_address="", balance_due=150.0, payment_status="Partial")
+        cdm_no_addr = CreateDeliveryModal(root, _StubAPI(), sale_dict=no_addr_sale)
+        root.update_idletasks()
+        assert cdm_no_addr.contact_fields_frame.winfo_manager() == ""
+        assert cdm_no_addr.addr_field_frame.winfo_manager() != ""
+        assert cdm_no_addr.mode_var.get() == "COD"
+        cdm_no_addr._submit()
+        assert "address" in cdm_no_addr.lbl_err.cget("text").lower()
+        cdm_no_addr.destroy()
+    finally:
+        root.destroy()
+

@@ -611,16 +611,26 @@ def test_performance_in_place_sidebar_theme_and_delivery_navigation(app_instance
         "customer_name": "Asha Patient",
         "customer_phone": "9876543210",
         "customer_address": "123 Station Road, Pune",
+        "subtotal": 400.0,
+        "discount_amount": 0.0,
+        "tax_amount": 50.0,
         "total_amount": 450.0,
+        "amount_paid": 0.0,
         "balance_due": 450.0,
+        "payment_status": "Pending",
+        "items": [
+            {"medicine_name": "Amoxicillin 500mg", "batch_number": "LOT-1", "quantity": 2, "unit_price": 200.0, "subtotal": 400.0}
+        ],
     }
     cdm = CreateDeliveryModal(app_instance, app_instance.api_client, sale_dict=sample_sale)
     try:
-        assert cdm.ent_sale.get() == "sale-uuid-1"
+        assert not hasattr(cdm, "ent_sale")
+        assert cdm._selected_sale_id == "sale-uuid-1"
         assert cdm.ent_recipient.get() == "Asha Patient"
         assert cdm.ent_phone.get() == "9876543210"
         assert cdm.ent_addr.get() == "123 Station Road, Pune"
         assert cdm.mode_var.get() == "COD"
+        assert "Amoxicillin 500mg" in cdm._selected_sale["items"][0]["medicine_name"]
     finally:
         try:
             cdm.grab_release()

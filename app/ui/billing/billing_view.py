@@ -1233,7 +1233,7 @@ class BillingView(ctk.CTkFrame):
             sale_dict=sale_dict,
             on_success=lambda res: (
                 self.lbl_count.configure(
-                    text=f"✓ Delivery {res.get('tracking_number')} scheduled (Customer OTP: {res.get('delivery_otp_for_customer') or 'issued'})",
+                    text=f"✓ Delivery {res.get('tracking_number')} scheduled ({res.get('otp_channel', 'Patient Portal')}).",
                     text_color=Theme.SUCCESS_TEXT,
                 ),
                 self._load_data(),

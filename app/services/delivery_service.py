@@ -260,8 +260,31 @@ class DeliveryService:
             "pharmacy_id": str(d.pharmacy_id),
             "sale_id": str(d.sale_id),
             "invoice_number": sale.invoice_number if sale else "",
+            "invoice_date": sale.created_at.strftime("%Y-%m-%d %H:%M") if (sale and sale.created_at) else "",
+            "subtotal": float(sale.subtotal or 0) if sale else 0.0,
+            "discount_percent": float(sale.discount_percent or 0) if sale else 0.0,
+            "discount_amount": float(sale.discount_amount or 0) if sale else 0.0,
+            "tax_percent": float(sale.tax_percent or 0) if sale else 0.0,
+            "tax_amount": float(sale.tax_amount or 0) if sale else 0.0,
             "order_amount": float(sale.total_amount or 0) if sale else 0.0,
+            "amount_paid": float(sale.amount_paid or 0) if sale else 0.0,
+            "balance_due": float(sale.balance_due or 0) if sale else 0.0,
+            "payment_method": sale.payment_method if sale else d.payment_mode,
             "payment_status": sale.payment_status if sale else ("Paid" if d.payment_mode == "Prepaid" else "Pending"),
+            "order_items": [
+                {
+                    "medicine_name": it.medicine_name,
+                    "batch_number": it.batch_number,
+                    "quantity": int(it.quantity),
+                    "unit_price": float(it.unit_price or 0),
+                    "subtotal": float(it.subtotal or 0),
+                }
+                for it in (sale.items or [])
+            ] if sale else [],
+            "items_count": len(sale.items or []) if sale else 0,
+            "items_summary": ", ".join(
+                f"{it.medicine_name} x{it.quantity}" for it in (sale.items or [])[:3]
+            ) + (f" (+{len(sale.items) - 3} more)" if sale and len(sale.items or []) > 3 else "") if sale else "",
             "customer_id": str(d.customer_id) if d.customer_id else None,
             "courier_id": str(d.courier_id) if d.courier_id else None,
             "courier_name": courier.full_name if courier else "Unassigned",
@@ -406,7 +429,10 @@ class DeliveryService:
 
         sale_ids = {r.sale_id for r in rows if r.sale_id}
         c_ids = {r.courier_id for r in rows if r.courier_id}
-        sale_map = {s.id: s for s in self.db.query(Sale).filter(Sale.id.in_(sale_ids)).all()} if sale_ids else {}
+        sale_map = {
+            s.id: s
+            for s in self.db.query(Sale).options(selectinload(Sale.items)).filter(Sale.id.in_(sale_ids)).all()
+        } if sale_ids else {}
         courier_map = {u.id: u for u in self.db.query(User).filter(User.id.in_(c_ids)).all()} if c_ids else {}
         return [self._serialize(d, include_events=True, courier_map=courier_map, sale_map=sale_map) for d in rows]
 
@@ -463,20 +489,61 @@ class DeliveryService:
             "courier_performance": couriers,
         }
 
+    @staticmethod
+    def _serialize_sale_preview(s: Sale, cust: Optional[Customer] = None, existing_dlv: Optional[Delivery] = None) -> Dict[str, Any]:
+        return {
+            "id": str(s.id),
+            "invoice_number": s.invoice_number,
+            "customer_id": str(s.customer_id) if s.customer_id else None,
+            "customer_name": (s.customer_name or (cust.name if cust else None) or "Walk-in Patient"),
+            "customer_phone": (s.customer_phone or (cust.phone if cust else "") or "").strip(),
+            "customer_address": (cust.address if cust and cust.address else "").strip(),
+            "customer_email": (cust.email if cust and cust.email else "").strip(),
+            "customer_code": (cust.patient_code if cust and cust.patient_code else ""),
+            "subtotal": float(s.subtotal or 0),
+            "discount_percent": float(s.discount_percent or 0),
+            "discount_amount": float(s.discount_amount or 0),
+            "tax_percent": float(s.tax_percent or 0),
+            "tax_amount": float(s.tax_amount or 0),
+            "total_amount": float(s.total_amount or 0),
+            "amount_paid": float(s.amount_paid or 0),
+            "balance_due": float(s.balance_due or 0),
+            "payment_method": s.payment_method or "Cash",
+            "payment_status": s.payment_status or "Paid",
+            "requires_cold_chain": _sale_requires_cold_chain(s),
+            "created_at": s.created_at.strftime("%Y-%m-%d %H:%M") if s.created_at else "",
+            "already_scheduled": existing_dlv is not None,
+            "existing_tracking_number": existing_dlv.tracking_number if existing_dlv else None,
+            "items": [
+                {
+                    "medicine_name": it.medicine_name,
+                    "batch_number": it.batch_number,
+                    "quantity": int(it.quantity),
+                    "unit_price": float(it.unit_price or 0),
+                    "subtotal": float(it.subtotal or 0),
+                }
+                for it in (s.items or [])
+            ],
+        }
+
     def list_eligible_sales(
         self,
         *,
         pharmacy_id: Optional[uuid.UUID] = None,
         limit: int = 100,
     ) -> List[Dict[str, Any]]:
-        """List non-cancelled/non-refunded pharmacy bills not yet linked to an outbound Delivery."""
+        """List non-cancelled/non-refunded pharmacy bills not yet linked to an outbound Delivery, with full items & totals."""
         linked_ids = self.db.query(Delivery.sale_id)
         if pharmacy_id is not None:
             linked_ids = linked_ids.filter(Delivery.pharmacy_id == pharmacy_id)
 
-        q = self.db.query(Sale).filter(
-            ~Sale.payment_status.in_(["Cancelled", "Refunded"]),
-            ~Sale.id.in_(linked_ids),
+        q = (
+            self.db.query(Sale)
+            .options(selectinload(Sale.items))
+            .filter(
+                ~Sale.payment_status.in_(["Cancelled", "Refunded"]),
+                ~Sale.id.in_(linked_ids),
+            )
         )
         if pharmacy_id is not None:
             q = q.filter(Sale.pharmacy_id == pharmacy_id)
@@ -486,22 +553,32 @@ class DeliveryService:
 
         cust_ids = {s.customer_id for s in sales if s.customer_id}
         cust_map = {c.id: c for c in self.db.query(Customer).filter(Customer.id.in_(cust_ids)).all()} if cust_ids else {}
-        out = []
-        for s in sales:
-            cust = cust_map.get(s.customer_id) if s.customer_id else None
-            out.append({
-                "id": str(s.id),
-                "invoice_number": s.invoice_number,
-                "customer_id": str(s.customer_id) if s.customer_id else None,
-                "customer_name": (s.customer_name or (cust.name if cust else None) or "Walk-in Patient"),
-                "customer_phone": s.customer_phone or (cust.phone if cust else "") or "",
-                "customer_address": (cust.address if cust and cust.address else "") or "",
-                "total_amount": float(s.total_amount or 0),
-                "balance_due": float(s.balance_due or 0),
-                "payment_status": s.payment_status or "Paid",
-                "created_at": s.created_at.strftime("%Y-%m-%d %H:%M") if s.created_at else "",
-            })
-        return out
+        return [
+            self._serialize_sale_preview(s, cust=cust_map.get(s.customer_id) if s.customer_id else None)
+            for s in sales
+        ]
+
+    def get_sale_delivery_preview(
+        self,
+        sale_id: str,
+        *,
+        pharmacy_id: Optional[uuid.UUID] = None,
+    ) -> Dict[str, Any]:
+        sale = (
+            self.db.query(Sale)
+            .options(selectinload(Sale.items))
+            .filter(Sale.id == uuid.UUID(str(sale_id)))
+            .first()
+        )
+        if not sale:
+            raise ValueError("Selected sales invoice was not found.")
+        if pharmacy_id is not None and sale.pharmacy_id != pharmacy_id:
+            raise PermissionError("Access denied: invoice belongs to another pharmacy.")
+        if sale.payment_status in ("Cancelled", "Refunded"):
+            raise ValueError(f"Cannot schedule delivery for {sale.payment_status} invoice {sale.invoice_number}.")
+        cust = self.db.get(Customer, sale.customer_id) if sale.customer_id else None
+        existing = self.db.query(Delivery).filter(Delivery.sale_id == sale.id).first()
+        return self._serialize_sale_preview(sale, cust=cust, existing_dlv=existing)
 
     def update_delivery_details(
         self,
@@ -595,10 +672,16 @@ class DeliveryService:
         courier_id: Optional[str] = None,
         requires_cold_chain: Optional[bool] = None,
         payment_mode: Optional[str] = None,
+        delivery_notes: Optional[str] = None,
         pharmacy_id: Optional[uuid.UUID] = None,
         actor_username: str = "staff",
     ) -> Dict[str, Any]:
-        sale = self.db.get(Sale, uuid.UUID(str(sale_id)))
+        sale = (
+            self.db.query(Sale)
+            .options(selectinload(Sale.items))
+            .filter(Sale.id == uuid.UUID(str(sale_id)))
+            .first()
+        )
         if not sale:
             raise ValueError("Sale invoice not found.")
         if pharmacy_id is not None and sale.pharmacy_id != pharmacy_id:
@@ -627,11 +710,21 @@ class DeliveryService:
         resolved_p_id = pharmacy_id or sale.pharmacy_id
         cold_flag = bool(requires_cold_chain) if requires_cold_chain is not None else _sale_requires_cold_chain(sale)
         balance_due = Decimal(str(sale.balance_due or 0)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        mode = (payment_mode or ("COD" if balance_due > Decimal("0.00") else "Prepaid")).strip()
+        is_unpaid_bill = balance_due > Decimal("0.00") or str(sale.payment_status or "").lower() in ("pending", "unpaid", "partial")
+        mode = (payment_mode or ("COD" if is_unpaid_bill else "Prepaid")).strip()
         if mode not in ("COD", "Prepaid"):
-            mode = "COD" if balance_due > Decimal("0.00") else "Prepaid"
-        cod_amt = balance_due if mode == "COD" and balance_due > Decimal("0.00") else (
-            Decimal(str(sale.total_amount)) if mode == "COD" and sale.payment_status == "Pending" else Decimal("0.00")
+            mode = "COD" if is_unpaid_bill else "Prepaid"
+        if is_unpaid_bill and mode == "Prepaid":
+            # Keep delivery payment mode synchronized with actual outstanding invoice balance
+            mode = "COD"
+        cod_amt = (
+            balance_due
+            if balance_due > Decimal("0.00")
+            else (
+                Decimal(str(sale.total_amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                if mode == "COD" and str(sale.payment_status or "").lower() in ("pending", "unpaid")
+                else Decimal("0.00")
+            )
         )
 
         assigned_courier_uuid: Optional[uuid.UUID] = None
@@ -676,12 +769,13 @@ class DeliveryService:
         self.db.add(delivery)
         self.db.flush()
 
+        extra_note = f" Note: {delivery_notes.strip()}" if (delivery_notes or "").strip() else ""
         self.db.add(
             DeliveryEvent(
                 delivery_id=delivery.id,
                 status=init_status,
                 actor_username=actor_username,
-                notes=f"Order packed for {delivery.recipient_name}. Cold-chain={'YES' if cold_flag else 'NO'}. Payment={mode}. 4-digit OTP issued securely to patient.",
+                notes=f"Order packed for {delivery.recipient_name}. Cold-chain={'YES' if cold_flag else 'NO'}. Payment={mode}.{extra_note} 4-digit OTP issued securely to patient.",
             )
         )
         chan_info = self._dispatch_otp_channels(delivery, raw_otp, sale.invoice_number, is_resend=False)
